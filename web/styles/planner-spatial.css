@@ -1,0 +1,1208 @@
+/* The planner's look, loaded last over planner-refine.css: a printed form. Ruled lines and
+   square corners, no shadows, pills or floating cards. Dark cream page, BUET red for what
+   matters now, blue for lab work. Rules start with :root:root to beat the older layers. */
+
+/* ── Tokens ─────────────────────────────────────────────── */
+:root:root {
+  --c-red: oklch(.5 .19 26);
+  --c-red-hover: oklch(.55 .19 26);
+  --c-on-red: #fff;
+  --c-olive: oklch(.5 .085 235);
+  --c-olive-deep: oklch(.42 .08 238);
+  --font-display: var(--font-body);
+  --r-card: 0;
+  --r-inner: 2px;
+  --rail: 224px;
+  --out: cubic-bezier(.16, 1, .3, 1);
+
+  /* No near-white and no near-black: cards sit close to the page. This is the app's only colour scheme. */
+  --c-bg: #ae9d79;
+  --c-bad: #660a0d;
+  --c-surface: #c9bb98;
+  --c-inner: #bcac87;
+  --c-inner-hover: #b09f78;
+  --c-ink: #1c1810;
+  --c-mark: #4d412c; --c-on-mark: #f1e7cf;
+  --c-muted: #342d20;
+  --c-line: rgba(50, 38, 16, .3);
+  --c-link: oklch(.33 .125 26);
+  --c-tab: #2e281c;
+  --c-tag-olive-bg: oklch(.75 .045 235); --c-tag-olive: oklch(.3 .075 238);
+  --c-tag-plain-bg: #b3a27b; --c-tag-plain: #453e33;
+  --edge: rgba(50, 38, 16, .5);
+  --slab: 0 0 0 1px var(--edge);
+  --slab-up: 0 0 0 1px var(--c-ink);
+}
+
+/* ── Ground and surfaces ─────────────────────────────────── */
+:root:root body { padding-left: var(--rail); background: var(--c-bg); overflow-x: clip; }
+:root:root :is(.card, .view) input[type=file]:not(#_) { background: var(--c-inner); color: var(--c-ink); }
+:root:root ::selection { background: oklch(.5 .19 26 / .28); }
+:root:root main { max-width: 1240px; padding: 8px 28px 96px; }
+:root:root :is(.card, #handbook-reader) { box-shadow: var(--slab); }
+:root:root .card:hover { box-shadow: var(--slab); }
+/* #_ lifts these over the older dark layer, which tints cards through an id selector. */
+:root:root:root :is(nav, .card, .count-box, .planner-dialog, #handbook-reader, #_) { background: var(--c-surface); }
+:root:root :is(input, textarea)::placeholder { color: var(--c-muted); }
+:root:root :is(.card h3, .overview-grid .card h3, .card h4, details > summary, .course-assess-title, .tuition-title, .cgpa-term-name, .cal-label, #routine-week) { font-family: var(--font-body); font-weight: 700; }
+:root:root :is(.card h3, .overview-grid .card h3) { font-size: 1.12rem; }
+:root:root details > summary { font-size: 1.02rem; }
+:root:root :is(.view-title, #practice-heading, #assistant-heading) { font: 600 1.7rem/1.15 var(--font-body); text-wrap: balance; }
+/* Page by page, so PSpice 9.2 and Numeric Lab keep their own controls. */
+:root:root :is(#view-overview, #view-routine, #view-assessments, #view-results, #view-tuitions, #view-academics, #view-laboratory, #view-practice, #view-study, #view-notebooks, #view-assistant, #view-settings) :is(input:not([type=checkbox], [type=radio], [type=range]), select, .planner-button, button[type=submit], .sess-att-btn, .sess-add button, .assess-asgn-add button, .cal-controls button, .tuition-pay-btn, .scan-dropzone-btn) { border-radius: 2px; }
+:root:root :is(#view-overview, #view-routine, #view-assessments, #view-results, #view-tuitions, #view-academics, #view-laboratory, #view-practice, #view-study, #view-notebooks, #view-assistant, #view-settings) textarea { border-radius: 2px; }
+:root:root :is(#view-overview, #view-routine, #view-assessments, #view-results, #view-tuitions, #view-academics, #view-laboratory, #view-practice, #view-study, #view-notebooks, #view-assistant, #view-settings) :is(.planner-button, button[type=submit], .sess-att-btn):active:not(:disabled) { transform: translateY(2px) scale(.985); transition-duration: .06s; }
+.ui-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* These were set in the old display face, which had one weight. */
+:root:root :is(.wt-tip h3, .wt-card h2, .hbr-title, .wt-guide-q) { font-weight: 700; }
+
+/* Two buttons that never had a class, so no skin reached them. */
+:root:root :is(#notebooks-new, #cal-google-import) { min-height: 42px; padding: 0 16px; border: 0; border-radius: 2px; background: var(--c-red); color: var(--c-on-red); font: 650 .95rem var(--font-body); cursor: pointer; }
+:root:root #cal-google-import:disabled { opacity: .5; cursor: default; }
+
+/* ── Header: page-width strip, no box ─────────────────────── */
+:root:root header { width: auto; max-width: 1240px; margin: 0 auto; padding: 18px 28px 10px; background: none; border: 0; border-radius: 0; }
+:root:root header h1 { font: 700 1.05rem/1.2 var(--font-body); }
+:root:root .buet-lockup { height: 40px; }
+:root:root #semester-select { font: 650 .875rem var(--font-body); background: var(--c-surface); border-radius: 2px; height: 40px; }
+
+/* ── Menu: a slab on the left ─────────────────────────────── */
+:root:root nav {
+  position: fixed; inset: 0 auto 0 0; width: calc(var(--rail) - 12px); max-width: none; margin: 0; padding: 16px 0;
+  display: flex; flex-flow: column nowrap; justify-content: flex-start; align-items: stretch; gap: 2px;
+  background: var(--c-surface); border: 0; border-right: 1px solid var(--edge); border-radius: 0; box-shadow: none; overflow: hidden auto; scrollbar-width: none;
+}
+:root:root nav button {
+  display: flex; align-items: center; gap: 12px; flex: none; min-height: 38px; padding: 0 18px; border-radius: 0;
+  font: 600 .92rem var(--font-body); text-align: left; white-space: nowrap;
+}
+:root:root nav button .ui-icon { transition: transform .35s var(--out); }
+:root:root nav button:hover:not(.active) { background: var(--c-inner); }
+:root:root nav button:hover .ui-icon { transform: none; }
+:root:root:root[data-theme] nav button.active { font-weight: 700; color: var(--c-link); }
+:root:root nav button.active { background: var(--c-inner); }
+:root:root.has-nav-pill nav button.active { background: transparent; }
+:root:root nav .nav-pill { border-radius: 0; background: linear-gradient(var(--c-red), var(--c-red)) 0 0 / 4px 100% no-repeat var(--c-inner); box-shadow: none; transition: none; }
+.nav-group { flex: none; width: 100%; height: 0; margin: 12px 0; border: 0; border-top: 1px solid var(--edge); }
+:root:root nav .nav-more { display: none; }
+
+/* ── Page turns: the next page tips up from the way you are heading ── */
+@keyframes view-in-fwd { from { opacity: 0; } }
+@keyframes view-in-back { from { opacity: 0; } }
+:root:root .view.active { transform-origin: 50% 40vh; animation-duration: .52s; animation-timing-function: var(--out); }
+:root:root .view.active > * { animation: none !important; }
+:root:root .view.active :is(.counts-row, .overview-grid, .course-tracker-grid, .cgpa-terms) > * { animation: none; }
+@keyframes dialog-tip { from { opacity: 0; transform: translateY(8px); } }
+:root:root .planner-dialog[open] { animation: dialog-tip .34s var(--out); }
+
+/* ── Dashboard ───────────────────────────────────────────── */
+:root:root:root :is(.today-summary, #_) { background: var(--c-surface); }
+:root:root .today-summary { grid-column: 1 / -1; display: block; padding: 16px 20px 14px; border-radius: 2px; min-height: 0; overflow: clip; color: var(--c-ink); box-shadow: var(--slab); }
+:root:root .today-summary h2 { font: 700 clamp(1.35rem, 1.9vw, 1.7rem)/1.1 var(--font-body); color: var(--c-ink); text-wrap: balance; }
+:root:root .today-summary p { color: var(--c-muted); }
+:root:root .today-summary :focus-visible { outline-color: var(--c-ink); }
+
+.week-board { position: relative; margin-top: 6px; }
+.week-board-grid { position: relative; }
+.week-board-grid > * { position: absolute; }
+.week-board-floor {
+  right: 0; bottom: 0; border-radius: 2px;
+  background: repeating-linear-gradient(90deg, var(--c-line) 0 1px, transparent 1px var(--hour)), repeating-linear-gradient(0deg, var(--c-line) 0 1px, transparent 1px var(--day)), var(--c-inner);
+}
+.is-upright .week-board-floor { background: repeating-linear-gradient(0deg, var(--c-line) 0 1px, transparent 1px var(--hour)), repeating-linear-gradient(90deg, var(--c-line) 0 1px, transparent 1px var(--day)), var(--c-inner); }
+.week-board-hour { font: 650 .98rem var(--font-body); color: var(--c-muted); font-variant-numeric: tabular-nums; }
+:root:root .week-board button { margin: 0; border: 0; box-shadow: none; font-family: var(--font-body); cursor: pointer; letter-spacing: 0; text-transform: none; }
+:root:root .week-board-day { padding: 0; background: none; color: var(--c-muted); font-weight: 650; font-size: .95rem; transition: color .2s; }
+:root:root .week-board-day:is(:hover, .is-day) { color: var(--c-ink); }
+:root:root .week-board-day.is-day { font-weight: 700; }
+:root:root .week-board-block {
+  --hue: var(--c-red); --face: color-mix(in oklab, var(--hue) 26%, var(--c-surface));
+  left: calc(var(--x) + 2px); top: calc(var(--y) + 2px); width: calc(var(--w) - 4px); height: calc(var(--h) - 4px); padding: 4px 4px; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 1px; text-align: left;
+  color: var(--c-ink); background: var(--face); border-radius: 2px; transform: none; transition: background-color .2s;
+}
+:root:root .week-board-block.is-lab { --hue: oklch(.5 .1 236); }
+:root:root .week-board-block strong { overflow-wrap: normal; font-size: .8rem; line-height: 1.15; font-weight: 700; }
+:root:root .is-upright .week-board-block { padding: 0 6px; }
+:root:root .week-board-block.is-day { --face: var(--hue); color: #fff; }
+:root:root .week-board-block:is(:hover, :focus-visible) { --face: color-mix(in oklab, var(--hue) 88%, #000); color: #fff; }
+:root:root .week-board-block.is-picked { --face: var(--hue); color: #fff; box-shadow: 0 0 0 2px var(--c-ink); }
+.week-board-now { left: var(--x); top: var(--y); width: 2px; height: var(--h); background: var(--c-ink); pointer-events: none; }
+.is-upright .week-board-now { width: var(--w); height: 2px; }
+:root:root .week-board-action { min-height: 40px; padding: 0 14px; border-radius: 2px; background: var(--c-inner); color: var(--c-ink); font-size: .88rem; font-weight: 650; }
+:root:root .week-board-action:hover { background: var(--c-inner-hover); }
+.week-board-detail { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; min-height: 48px; padding-top: 10px; border-top: 1px solid var(--c-line); }
+.week-board-copy { min-width: 0; flex: 1 1 260px; }
+.week-board-copy strong { display: block; font-size: 1.05rem; font-weight: 700; }
+.week-board-copy span { color: var(--c-muted); font-size: .92rem; }
+.week-board-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Counts: one slab, four ways in */
+:root:root #view-overview .counts-row { grid-column: 1 / -1; grid-template-columns: repeat(4, 1fr); gap: 0; background: var(--c-surface); border-radius: var(--r-card); box-shadow: var(--slab); overflow: hidden; }
+:root:root:root #ov-counts .count-box { gap: 10px; padding: 10px 14px; margin: 0; border: 0; border-radius: 0; background: none; color: var(--c-ink); cursor: pointer; }
+:root:root #ov-counts .count-box + .count-box { border-left: 1px solid var(--c-line); }
+:root:root:root #ov-counts .count-box:hover { background: var(--c-inner); transform: none; }
+:root:root #ov-counts .count-box:focus-visible { outline-offset: -4px; }
+:root:root .count-box { border-radius: var(--r-card); }
+:root:root .count-box .num { min-width: 0; height: auto; padding: 0; background: none !important; color: var(--c-ink) !important; font: 600 1.25rem/1 var(--font-body); font-variant-numeric: tabular-nums; }
+:root:root .count-box .lbl { font-size: .88rem; color: var(--c-muted); }
+
+/* Wide screens: the week on the left, counts and shortcuts beside it, so the day fits one screen. */
+:root:root #view-overview.active { gap: 12px; }
+:root:root .dashboard-grid { gap: 12px; }
+:root:root .dashboard-grid > .card { margin: 0; padding: 14px 16px; }
+:root:root .dashboard-grid li { padding-block: 6px; }
+:root:root .dashboard-grid h4 { margin: 10px 0 2px; }
+@media (min-width: 1000px) {
+  :root:root #view-overview.active { display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr); align-items: start; }
+  :root:root #view-overview > * { grid-column: 1 / -1; margin: 0; }
+  :root:root #view-overview > .today-summary { grid-area: 1 / 1 / span 2; }
+  :root:root #view-overview > .counts-row { grid-area: 1 / 2; grid-template-columns: 1fr; }
+  /* A small table: what it is, then how many */
+  :root:root:root #ov-counts .count-box { flex-direction: row-reverse; justify-content: space-between; align-items: center; padding: 8px 14px; min-height: 40px; }
+  :root:root #ov-counts .count-box + .count-box { border-left: 0; border-top: 1px solid var(--c-line); }
+  :root:root #ov-counts .count-box .lbl { text-align: left; }
+  :root:root #view-overview > .dashboard-shortcuts { grid-area: 2 / 2; }
+  :root:root #view-overview .launch-row { grid-template-columns: 1fr; }
+  :root:root .dashboard-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+}
+
+/* Shortcut tiles */
+:root:root .dashboard-shortcuts h3 { margin: 4px 0 10px; font: 700 1.12rem var(--font-body); }
+.launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1px; background: var(--edge); box-shadow: 0 0 0 1px var(--edge); }
+:root:root .launch-tile {
+  display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 0; padding: 6px 14px; border: 0; border-radius: 0;
+  background: var(--c-surface); color: var(--c-ink); box-shadow: none; font-family: var(--font-body); text-align: left; cursor: pointer;
+}
+.launch-tile .ui-icon { display: none; }
+.launch-tile strong { font-size: 1rem; font-weight: 400; }
+.launch-tile small { display: none; }
+:root:root .launch-tile:is(:hover, :focus-visible) { background: var(--c-inner); }
+:root:root .overview-grid .card li { border-radius: 2px; }
+
+/* ── Laboratory: three steps, one shown at a time ─────────────── */
+.lab-lead { max-width: 62ch; margin: -8px 0 18px; color: var(--c-muted); font-size: 1rem; }
+.lab-steps { display: flex; gap: 4px; width: fit-content; max-width: 100%; margin: 0 auto 20px; padding: 4px; border-radius: 2px; background: color-mix(in oklab, var(--c-ink) 9%, transparent); }
+:root:root .lab-steps button { flex: 1 1 auto; min-height: 42px; margin: 0; padding: 0 22px; border: 0; border-radius: 2px; background: none; color: var(--c-tab); font: 650 .95rem var(--font-body); white-space: nowrap; cursor: pointer; box-shadow: none; transition: background-color .25s, color .25s; }
+:root:root .lab-steps button[aria-selected=true] { background: var(--c-surface); color: var(--c-ink); box-shadow: var(--slab); }
+.lab-deck { display: grid; }
+.lab-panel { grid-area: 1 / 1; justify-self: center; align-self: start; width: min(100%, 900px); min-width: 0; display: grid; gap: 14px; }
+.lab-panel:not([data-pos=on]) { display: none; }
+:root:root .lab-panel > .card { margin: 0; }
+:root:root .lab-card :is(label, .form-row > label) { max-width: none; }
+:root:root .lab-card form :is(input:not([type=checkbox]), textarea) { width: 100%; }
+:root:root .lab-card form > * { margin-top: 14px; }
+:root:root .lab-card label > span:first-child { display: block; margin-bottom: 5px; }
+@media (min-width: 1180px) {
+  :root:root #lab-panel-readings > .card { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); column-gap: 30px; align-content: start; }
+  :root:root #lab-panel-readings > .card > :is(h3, .cgpa-hint:not(#lab-status)) { grid-column: 1 / -1; }
+  :root:root #lab-analysis { grid-row: 3 / span 2; }
+  #lab-status { align-self: start; margin: 0 0 8px; }
+}
+.lab-sheets:not([hidden]) ~ .lab-signed-out { display: none; }
+.lab-signed-out p { max-width: 60ch; margin: 0 0 16px; }
+:root:root .lab-next { justify-self: end; min-height: 46px; margin: 0; padding: 0 22px; border: 0; border-radius: 2px; background: var(--c-red); color: var(--c-on-red); font: 700 .95rem var(--font-body); cursor: pointer; box-shadow: var(--slab); transition: transform .25s var(--out), background-color .2s; }
+:root:root .lab-next:hover { background: var(--c-red-hover); transform: translateY(-2px); }
+:root:root .lab-next:active { transform: translateY(2px); }
+
+/* ── Icon menu: small windows, and beside the wide tools (planner-motion.js) ── */
+@media (min-width: 701px) {
+  :root:root body { transition: padding-left .45s var(--out); }
+  :root:root nav { transition: width .45s var(--out); }
+  :root:root:not(.rail-slim) nav .ui-icon { display: none; }
+  :root:root.rail-slim { --rail: 78px; }
+  :root:root.rail-slim nav button { justify-content: center; padding: 0; min-height: 46px; }
+  :root:root.rail-slim nav button:not(.nav-more) > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .rail-slim .nav-group { margin: 8px 0; }
+  /* Numeric Lab breaks out to the window's width; keep that beside the menu. */
+  :root:root:root .nl { width: min(100vw - var(--rail) - 40px, 1800px); margin-inline: calc((100% - min(100vw - var(--rail) - 40px, 1800px)) / 2); }
+}
+@media (max-width: 1080px) { :root:root :is(header, main) { padding-inline: 20px; } }
+
+/* ── Phones: bar at the bottom, the rest under More ─────────── */
+@media (max-width: 700px) {
+  :root:root { --rail: 0px; }
+  :root:root body { padding: 0; }
+  :root:root main { overflow-x: clip; }
+  :root:root header { flex-flow: row nowrap; padding: 12px 14px 6px; gap: 10px; }
+  :root:root .buet-logo { width: 40px; height: 40px; }
+  :root:root :is(.header-title-wrap, #status) { display: none; }
+  :root:root .header-right { flex-wrap: nowrap; margin-left: auto; }
+  :root:root #semester-select { max-width: 230px; }
+  :root:root main { padding: 6px 14px calc(150px + env(safe-area-inset-bottom)); }
+  :root:root nav {
+    inset: auto 0 0; width: auto; padding: 0 4px env(safe-area-inset-bottom); border: 0; border-top: 1px solid var(--edge); border-radius: 0; box-shadow: none;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; overflow: visible;
+  }
+  :root:root nav button, :root:root nav .nav-more { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-height: 52px; padding: 4px 0; font-size: .69rem; }
+  :root:root nav button:not(.nav-more) > span { position: static; clip-path: none; width: auto; height: auto; max-width: 100%; text-overflow: ellipsis; }
+  .nav-group { display: none; }
+  :root:root nav .nav-pill { background-size: 100% 3px; }
+  :root:root nav:not(.is-open) button:not(.nav-more, [data-view=overview], [data-view=assessments], [data-view=academics], [data-view=laboratory]) { display: none; }
+  :root:root nav:not(.is-open):has(button.active:not([data-view=overview], [data-view=assessments], [data-view=academics], [data-view=laboratory])) .nav-more { color: var(--c-link); font-weight: 700; }
+  :root:root nav.is-open { grid-template-columns: repeat(3, minmax(0, 1fr)); transform-origin: 50% 100%; animation: more-tip .36s var(--out); }
+  :root:root nav.is-open button { min-height: 64px; font-size: .8rem; }
+  @keyframes more-tip { from { transform: translateY(12px); opacity: .4; } }
+  :root:root .wt-guide { right: 14px; bottom: calc(86px + env(safe-area-inset-bottom)); }
+  :root:root body:has(nav.is-open) .wt-guide { display: none; }
+
+  :root:root .today-summary { padding: 18px 16px 12px; }
+  :root:root #view-overview .counts-row { grid-template-columns: 1fr 1fr; }
+  :root:root #ov-counts .count-box { padding: 10px 12px; }
+  :root:root #ov-counts .count-box:nth-child(3) { border-left: 0; }
+  :root:root #ov-counts .count-box:nth-child(n+3) { border-top: 1px solid var(--c-line); }
+  .launch-row { grid-template-columns: 1fr 1fr; }
+  .lab-steps { width: 100%; }
+  :root:root .lab-steps button { padding: 0 8px; }
+}
+
+/* Progress bars: the system track is white */
+:root:root progress:not([hidden]) { appearance: none; height: 8px; border: 1px solid var(--edge); border-radius: 0; background: var(--c-bg); color: var(--c-link); }
+:root:root progress::-webkit-progress-bar { background: var(--c-bg); }
+:root:root progress::-webkit-progress-value { background: var(--c-link); }
+:root:root progress::-moz-progress-bar { background: var(--c-link); }
+:root:root progress:indeterminate { appearance: auto; }
+
+/* Dialogs and the Guide: a ruled sheet, left-aligned, no glow, badge or drop shadow */
+:root:root:root :is(.planner-dialog, .wt-card, .wt-tip) { border: 1px solid var(--c-ink); box-shadow: none; }
+:root:root .wt-glow, :root:root .wt-card :is(.wt-icon, .wt-kicker) { display: none; }
+:root:root .wt-card { text-align: left; }
+:root:root .wt-card .wt-lead { max-width: none; margin-inline: 0; }
+:root:root .wt-card h2 { margin-top: 0; font: 600 1.6rem/1.15 var(--font-body); }
+:root:root .wt-card .wt-actions { justify-content: flex-start; }
+:root:root .wt-learn { max-width: none; margin-inline: 0; gap: 0; border-top: 1px solid var(--c-line); }
+:root:root .wt-learn li { border-radius: 0; border-bottom: 1px solid var(--c-line); background: none; padding-inline: 0; }
+:root:root .wt-learn li::before { border-radius: 0; background: none; color: var(--c-link); }
+:root:root:root :is(input, textarea):not(#_)::placeholder { color: var(--c-muted); opacity: 1; }
+
+/* Guide button: a plain square, no glow */
+:root:root .wt-guide, :root:root .wt-guide:is(:hover, :focus-visible) { border-radius: 0; box-shadow: none; transform: none; }
+:root:root .wt-guide-q { border-radius: 0; background: none; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root:root body, :root:root nav, .lab-panel, .week-board-block, .launch-tile, .launch-tile * { transition: none !important; }
+  :root:root .planner-dialog[open], :root:root nav.is-open { animation: none; }
+  :root:root .launch-tile { transform: none; }
+  .lab-panel:not([data-pos=on]) { visibility: hidden; }
+}
+@media print { :root:root body { padding: 0; } }
+
+/* ═══ Routine, Tuitions, Assistant, Settings ═══ */
+/* Weekly routine, Tuitions, Assistant and Settings. Loaded after planner-spatial.css.
+   Flat ground, big plain words, almost no boxes. Colours come only from the --c-* tokens,
+   so a page's ground can be changed from outside. */
+
+/* ── Shared by the four pages ─────────────────────────────── */
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) { --fill: color-mix(in oklab, var(--c-ink) 13%, transparent); font-size: 1rem; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) ::placeholder { color: var(--c-muted); }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) label { max-width: none; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) .view-title { max-width: none; margin: 8px 0 16px; font-size: 1.6rem; line-height: 1.05; color: var(--c-ink); }
+:root:root .view-title > :is(.daily-fact, #assistant-heading, #settings-heading) { font: inherit; letter-spacing: inherit; }
+:root:root:root :is(#view-routine, #view-assistant, #view-settings) :is(.card, .card:hover) { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) :is(.cgpa-hint, .scan-hint, .empty-msg, .scan-status, .assistant-status, .assistant-disclosure, summary, p) { font-size: 1rem; line-height: 1.5; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) :is(input:not([type=checkbox]), select, textarea) { font-size: 1rem; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings, #routine-add, #tuition-dialog) :is(button:not(.tt-slot, .tt-day-add, .tt-entry-open, .tt-block-del, .cal-day), .settings-index a) { min-height: 46px; padding: 0 18px; border: 0; border-radius: 2px; font: 650 1rem var(--font-body); }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) summary { min-height: 44px; display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--c-ink); cursor: pointer; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) summary::before { content: "+"; font-size: 1.4rem; line-height: 1; width: .7em; }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) details[open] > summary::before { content: "\2212"; }
+:root:root:root :is(.daily-main, #_) { background: var(--c-red); color: var(--c-on-red); }
+:root:root:root :is(.daily-main, #_):hover:not(:disabled) { background: var(--c-red-hover); }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence) { padding: 24px; }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence) h3 { font: 700 1.5rem/1.1 var(--font-body); }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence) :is(label span, output, p) { font-size: 1rem; }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence) :is(input, select) { min-height: 46px; font-size: 1rem; border-radius: 2px; }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence) label { max-width: none; }
+:root:root :is(#routine-add, #tuition-dialog, #routine-occurrence, #view-assistant) .planner-actions button { margin: 0; }
+:root:root :is(#routine-add-error, #tuition-error):empty { display: none; }
+:root:root :is(#routine-add-error, #tuition-error) { color: var(--c-bad); }
+
+/* ── Weekly routine ───────────────────────────────────────── */
+.routine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+:root:root .routine-bar #routine-week { margin: 0 12px 0 8px; font: 700 1.2rem var(--font-body); }
+.routine-bar #routine-add-open { margin-left: auto; }
+:root:root #routine-grid { container-type: inline-size; position: relative; border-radius: 0; }
+:root:root #routine-grid.is-turning { overflow: hidden; }
+:root:root .timetable-grid { min-width: calc(108px + var(--hours) * 98px); font-size: 1rem; background: var(--c-bg); border-collapse: separate; border-spacing: 0; }
+:root:root .timetable-grid :is(th, td) { border: 0; border-top: 1px solid var(--c-line); padding: 3px; background: none; }
+:root:root .timetable-grid thead th { border: 0; padding: 0 0 8px 6px; font: 650 1rem var(--font-body); letter-spacing: 0; text-transform: none; text-align: left; color: var(--c-muted); background: none; }
+:root:root .timetable-grid thead th:first-child { width: 108px; padding-left: 0; }
+:root:root:root .tt-day-label { padding: 0; background: none; }
+:root:root .tt-day-add { width: 100%; min-height: 60px; padding: 4px 8px 4px 0; border: 0; border-radius: 2px; background: none; color: var(--c-ink); font: 700 1rem/1.25 var(--font-body); white-space: nowrap; text-align: left; cursor: pointer; }
+:root:root .tt-day-add:hover { text-decoration: underline; text-underline-offset: 3px; }
+:root:root .is-today .tt-day-add { color: var(--c-link); font-weight: 700; }
+:root:root .tt-empty { height: 60px; }
+:root:root .tt-slot { display: block; width: 100%; height: 100%; min-height: 54px; border: 0; border-radius: 2px; background: none; color: transparent; font: 500 1.6rem/1 var(--font-body); cursor: pointer; transition: background-color .15s, color .15s; }
+:root:root .tt-slot:is(:hover, :focus-visible) { background: var(--fill); color: var(--c-ink); }
+:root:root:root .tt-block { display: flex; flex-direction: column; align-items: flex-start; min-height: 54px; margin: 0; padding: 5px 6px 5px 9px; border: 0; border-radius: 2px; background: var(--c-surface); color: var(--c-ink); font-size: 1rem; line-height: 1.2; box-shadow: none; }
+:root:root:root .tt-block.is-lab { background: var(--c-olive-deep); color: var(--c-on-red); }
+:root:root:root .tt-block.is-next { background: var(--c-red); color: var(--c-on-red); }
+:root:root:root .tt-block.is-overlap { outline: 3px solid var(--c-warn); outline-offset: -3px; }
+:root:root:root .tt-block.is-extra:not(.is-overlap) { outline: 0; }
+:root:root .tt-block + .tt-block { margin-top: 4px; }
+:root:root .tt-block:hover { transform: none; box-shadow: none; }
+:root:root .tt-block .tt-entry-open { font-size: 1rem; font-weight: 700; white-space: nowrap; }
+:root:root .tt-block :focus-visible { outline-color: currentColor; outline-offset: 2px; }
+:root:root .tt-extra-pill { margin: 0; padding: 0; background: none; color: inherit; font: 650 1rem/1.25 var(--font-body); }
+.tt-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+:root:root .tt-block-del { top: auto; bottom: 3px; right: 3px; width: 28px; height: 28px; border-radius: 2px; font-size: 1.2rem; background: inherit; opacity: 0; }
+:root:root .tt-block:hover .tt-block-del, :root:root .tt-block-del:focus-visible { opacity: 1; background: inherit; }
+@media (hover: none) { :root:root .tt-block-del { opacity: 1; } }
+
+@keyframes week-out { to { opacity: 0; } }
+@keyframes week-in { from { opacity: 0; } }
+.timetable-grid.is-old { position: absolute; inset: 0 auto auto 0; z-index: 1; }
+.timetable-grid:is(.is-turning-out, .is-turning-in) { z-index: 2; transform-origin: 0 50%; backface-visibility: hidden; }
+.timetable-grid.is-turning-out { animation: week-out .15s ease-in forwards; }
+.timetable-grid.is-turning-in { position: relative; animation: week-in .2s var(--out); }
+.timetable-grid.is-turning-in ~ .is-old { z-index: 0; }
+
+:root:root #routine-changes-wrap { margin-top: 28px; }
+:root:root #routine-changes-wrap h4 { font-size: 1.2rem; }
+:root:root:root #view-routine #scan-review-card { margin-top: 36px; }
+:root:root:root #view-routine #routine-scan-card { margin-top: 36px; }
+:root:root #view-routine .card h3 { font-size: 1.35rem; font-weight: 700; }
+:root:root .scan-dropzone { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 24px; padding: 24px; border: 2px dashed var(--c-muted); border-radius: 2px; background: none; box-shadow: none; text-align: left; }
+:root:root .scan-dropzone:is(:hover, .drag-over) { border-color: var(--c-link); background: var(--c-inner); }
+:root:root .scan-dropzone-label { font-size: 1.1rem; font-weight: 700; color: var(--c-ink); margin: 0; }
+:root:root .scan-dropzone .scan-hint { grid-column: 1; margin: 0; }
+:root:root .scan-dropzone .scan-btn-row { grid-area: 1 / 2 / span 2; margin: 0; }
+:root:root:root #view-routine #scan-choose-btn:not(.daily-main) { background: var(--fill); color: var(--c-ink); }
+:root:root #view-routine :is(.scan-table, .scan-toggle, .scan-table th) { font-size: 1rem; text-transform: none; letter-spacing: 0; }
+
+/* The table reads as a day-by-day list once an hour column would be too narrow for a course code. */
+@container (max-width: 860px) {
+  :root:root .timetable-grid { display: block; min-width: 0; }
+  :root:root .timetable-grid :is(tbody, tr) { display: block; }
+  :root:root .timetable-grid :is(thead, .tt-empty) { display: none; }
+  :root:root .timetable-grid tr { padding: 12px 0; border-top: 1px solid var(--c-line); }
+  :root:root .timetable-grid td { display: block; border: 0; padding: 3px 0; }
+  :root:root .tt-day-add { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0; font-size: 1.3rem; font-weight: 700; }
+  :root:root .tt-day-add::after { content: "+"; width: 44px; font-size: 1.7rem; font-weight: 500; text-align: center; }
+  :root:root:root .tt-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 60px; padding: 8px 52px 8px 12px; }
+  .tt-time { grid-column: 1; grid-row: 1; }
+  :root:root .tt-block .tt-entry-open { grid-column: 2; grid-row: 1; min-height: 44px; }
+  .tt-place { grid-column: 2 / -1; grid-row: 2; margin-top: -10px; padding-bottom: 4px; }
+  :root:root .tt-extra-pill { grid-column: 3; grid-row: 1; }
+  :root:root .tt-block-del { top: 50%; bottom: auto; right: 4px; width: 44px; height: 44px; margin-top: -22px; font-size: 1.5rem; opacity: 1; }
+}
+
+/* ── Tuitions ─────────────────────────────────────────────── */
+:root:root:root #tuition-list .tuition-card { margin: 0 0 36px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.tuition-header { align-items: baseline; margin-bottom: 14px; }
+:root:root .tuition-title { font: 700 clamp(1.35rem, 2vw, 1.6rem)/1.1 var(--font-body); color: var(--c-ink); overflow-wrap: anywhere; }
+:root:root .tuition-subject { font-size: 1.05rem; font-weight: 500; letter-spacing: 0; color: var(--c-muted); }
+.tuition-count { font-size: 1.3rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tuition-blocks { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 6px; }
+.tuition-block { display: grid; place-items: center; height: 56px; border-radius: 2px; background: var(--fill); font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tuition-block.is-done { background: var(--c-mark); color: var(--c-on-mark); }
+.tuition-block.is-extra { background: var(--c-olive-deep); color: var(--c-on-red); }
+@keyframes day-lands { from { transform: translateY(-14px); opacity: 0; } }
+.tuition-block.is-new { animation: day-lands .4s var(--out); }
+:root:root .tuition-progress { height: 28px; border-radius: 2px; background: var(--fill); }
+:root:root .tuition-progress-fill { width: 100%; border-radius: 0; background: var(--c-ink); transform-origin: 0 50%; }
+:root:root .tuition-line { margin: 10px 0 12px; font-size: 1.05rem; font-weight: 600; }
+:root:root .tuition-header-actions { flex-wrap: wrap; gap: 8px; }
+:root:root #view-tuitions .tuition-pay-btn.is-due { background: var(--c-red); color: var(--c-on-red); }
+:root:root #view-tuitions .tuition-pay-btn.is-due:hover { background: var(--c-red-hover); filter: none; }
+.tuition-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 40px; margin-top: 8px; align-items: start; }
+:root:root:root #view-tuitions .tuition-panels > details { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; font-size: 1rem; }
+:root:root .cal-label { font-size: 1.1rem; }
+:root:root #view-tuitions .cal-header-cell { font-size: 1rem; text-transform: none; letter-spacing: 0; color: var(--c-muted); }
+:root:root #view-tuitions .cal-day { height: 44px; border-radius: 2px; border: 0; background: none; color: var(--c-ink); font-size: 1rem; }
+:root:root #view-tuitions .cal-day:hover { background: var(--fill); }
+:root:root #view-tuitions .cal-day.is-today { box-shadow: inset 0 0 0 2px var(--c-link); }
+:root:root #view-tuitions .cal-day.is-attended { background: var(--c-mark); color: var(--c-on-mark); }
+:root:root #view-tuitions .cal-day.is-paid { background: var(--c-olive-deep); color: var(--c-on-red); }
+:root:root .tuition-history-list li { padding: 10px 0; border-color: var(--c-line); color: var(--c-ink); font-size: 1rem; }
+:root:root #tuition-list > .empty-msg { display: block; min-height: 0; max-width: 46ch; margin: 0 0 24px; padding: 0; border: 0; font-size: 1.25rem; }
+
+/* ── Assistant ────────────────────────────────────────────── */
+:root:root:root #view-assistant .assistant-panel { display: flex; flex-direction: column; max-width: 960px; height: calc(100dvh - 164px); min-height: 460px; margin: 0; }
+:root:root .assistant-toolbar { align-items: flex-start; margin: 0; }
+:root:root #view-assistant .assistant-panel:has(#assistant-transcript:not([hidden])) .view-title { font-size: 1.6rem; }
+:root:root .assistant-connections { gap: 10px; }
+:root:root .assistant-connections .handbook-field { display: flex; align-items: center; gap: 12px; margin: 0; }
+:root:root .assistant-connections .handbook-field > span { flex: none; margin: 0; font-size: 1rem; }
+:root:root .assistant-connections select { width: auto; min-height: 46px; background: var(--c-surface); }
+:root:root #view-assistant .assistant-disclosure { max-width: 68ch; margin-top: 12px; color: var(--c-muted); }
+:root:root .assistant-options { font-size: 1rem; }
+:root:root #assistant-examples { flex-direction: column; align-items: flex-start; gap: 0; margin-top: 20px; }
+:root:root #assistant-examples[hidden] { display: none; }
+:root:root #view-assistant #assistant-examples button { min-height: 50px; padding: 0; background: none; font-size: 1.25rem; font-weight: 700; text-align: left; text-decoration: underline; text-decoration-color: var(--c-line); text-decoration-thickness: 2px; text-underline-offset: 6px; }
+:root:root #view-assistant #assistant-examples button:hover { background: none; text-decoration-color: currentColor; }
+:root:root:root #assistant-transcript { flex: 1 1 0; min-height: 0; max-height: none; margin: 14px 0 0; padding: 4px 4px 12px 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+:root:root:root .assistant-message { width: fit-content; max-width: min(68ch, 88%); margin: 0 0 18px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--c-ink); }
+:root:root:root .assistant-message.is-user { margin-left: auto; padding: 12px 16px; border-radius: 2px; background: var(--c-surface); color: var(--c-ink); }
+:root:root .assistant-message strong { font-size: 1rem; color: var(--c-muted); }
+:root:root .assistant-message p { font-size: 1.1rem; line-height: 1.5; }
+@keyframes message-in { from { opacity: 0; transform: translateY(18px); } }
+.assistant-message:last-child { animation: message-in .28s var(--out); }
+:root:root #assistant-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: auto; padding-top: 14px; }
+:root:root #assistant-prompt { margin: 0; padding: 14px 16px; border: 2px solid var(--c-ink); background: var(--c-surface); font-size: 1.1rem; resize: none; }
+:root:root #assistant-form .planner-actions { align-items: center; margin: 0; }
+:root:root #assistant-feedback { font-size: 1rem; color: var(--c-ink); }
+:root:root:root #view-assistant .study-ai-card { max-width: 960px; margin-top: 18px; }
+:root:root #view-assistant :is(label span, legend) { font-size: 1rem; }
+
+/* ── Settings ─────────────────────────────────────────────── */
+.settings-layout { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 48px; align-items: start; }
+.settings-index { position: sticky; top: 24px; display: grid; }
+:root:root:root #view-settings .settings-index a { display: flex; align-items: center; min-height: 44px; padding: 0; color: var(--c-ink); text-decoration: none; }
+:root:root .settings-index a:hover { text-decoration: underline; text-underline-offset: 4px; }
+:root:root .settings-subheading { margin: 44px 0 10px; font: 700 1.6rem/1.1 var(--font-body); scroll-margin-top: 20px; }
+:root:root .settings-subheading:first-child { margin-top: 0; }
+:root:root .settings-grid { display: block; }
+:root:root:root #view-settings .card:not([hidden], details) { display: grid; grid-template-columns: 200px minmax(0, 1fr); column-gap: 32px; padding: 18px 0; border-top: 1px solid var(--c-line); }
+:root:root #view-settings .card > * { grid-column: 2; min-width: 0; }
+:root:root #view-settings .card > h3 { grid-column: 1; grid-row: 1 / span 30; margin: 0; font-size: 1.15rem; line-height: 1.3; }
+:root:root:root #view-settings details.card { padding: 14px 0; border-top: 1px solid var(--c-line); }
+:root:root #view-settings .cgpa-hint { max-width: 62ch; color: var(--c-ink); }
+:root:root #view-settings .card > * + :is(.planner-actions, div, form, button, label, .learn-key-row) { margin-top: 12px; }
+:root:root #view-settings .card > button { justify-self: start; }
+:root:root #view-settings :is(input:not([type=checkbox]), select, textarea) { min-height: 46px; border-color: transparent; background: var(--c-surface); color: var(--c-ink); }
+:root:root #view-settings label > span { font-size: 1rem; }
+:root:root #view-settings form :is(button, input) { margin-block: 0; }
+:root:root #view-settings #sync-body form { align-items: end; }
+:root:root #view-settings .learn-key-row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) auto auto; gap: 8px 12px; }
+:root:root #view-settings .learn-key-name { min-width: 0; }
+:root:root #view-settings .learn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root:root #view-settings .learn-row select { width: 100%; }
+/* One red button per form is plenty; a page of Save buttons is not what matters now. */
+:root:root #view-settings .learn-key-row button[type=submit] { background: var(--fill); color: var(--c-ink); }
+
+@media (max-width: 1080px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .settings-index { position: static; display: flex; flex-wrap: wrap; gap: 0 24px; }
+}
+@media (max-width: 700px) {
+  :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) .view-title { margin: 10px 0 14px; }
+  .routine-bar #routine-add-open { margin-left: 0; }
+  :root:root .routine-bar #routine-week { order: -1; flex: 1 0 100%; margin: 0; }
+  .timetable-grid:is(.is-turning-out, .is-turning-in) { transform-origin: 0 200px; }
+  :root:root .scan-dropzone { grid-template-columns: minmax(0, 1fr); padding: 18px; }
+  :root:root .scan-dropzone .scan-btn-row { grid-area: auto; margin-top: 12px; justify-content: flex-start; }
+  .tuition-blocks { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .tuition-block { height: 52px; }
+  .tuition-panels { grid-template-columns: minmax(0, 1fr); }
+  :root:root:root #view-assistant .assistant-panel { height: calc(100dvh - 210px); min-height: 440px; }
+  :root:root #view-assistant .assistant-toolbar .view-title { margin: 6px 0 12px; }
+  :root:root #view-assistant .assistant-panel:has(#assistant-transcript:not([hidden])) .view-title { font-size: 1.3rem; }
+  :root:root #assistant-examples { margin-top: 8px; }
+  :root:root #view-assistant #assistant-examples button { min-height: 44px; font-size: 1.1rem; }
+  :root:root:root #view-settings .card:not([hidden], details) { grid-template-columns: minmax(0, 1fr); }
+  :root:root #view-settings .card > *, :root:root #view-settings .card > h3 { grid-column: 1; grid-row: auto; }
+  :root:root #view-settings .card > h3 { margin-bottom: 8px; }
+  :root:root #view-settings .learn-key-row { grid-template-columns: minmax(0, 1fr) auto; }
+  :root:root #view-settings .learn-key-name { grid-column: 1 / -1; }
+  :root:root #view-settings .learn-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tuition-block.is-new, .assistant-message:last-child { animation: none; }
+}
+
+/* ═══ Term Final Practice, tool chooser ═══ */
+/* Term Final Practice and the Engineering Tools chooser.
+   Flat ground, one large line that says where you stand, rows instead of boxes.
+   Every colour is a --c-* token, so the page follows whatever ground it is given.
+   The turning revision card is the only 3D piece. */
+
+/* ── Shared pieces ── */
+:root:root :is(#practice-heading, #engineering-heading) { margin: 0 0 2px; font: 700 1rem/1.3 var(--font-body); letter-spacing: 0; color: var(--c-muted); }
+:root:root:root #view-practice .card, :root:root:root #view-engineering .engineering-workbench { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+:root:root #view-practice { font-size: 1rem; }
+:root:root #view-practice :is(.cgpa-hint, .status, label > span, .tf-exam, select, input, textarea, summary, button) { font-size: 1rem; }
+:root:root #view-practice .cgpa-hint { max-width: 70ch; line-height: 1.5; color: var(--c-muted); }
+:root:root #view-practice label > span:first-child { color: var(--c-muted); }
+:root:root #view-practice :is(input:not([type=checkbox]), select) { min-height: 46px; }
+:root:root #view-practice :is(input:not([type=checkbox]), select, textarea) { background-color: var(--c-surface); }
+:root:root #view-practice .lab-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+:root:root #view-practice :is(.planner-button, button[type=submit]) { min-height: 46px; padding: 0 18px; box-shadow: none; }
+:root:root #view-practice .planner-button { border: 0; background: var(--c-surface); color: var(--c-ink); font-weight: 650; }
+:root:root #view-practice .planner-button:hover:not(:disabled, [aria-pressed=true]) { background: var(--c-inner-hover); }
+:root:root #view-practice .planner-button:disabled { opacity: .5; }
+:root:root #view-practice .planner-button[aria-pressed=true] { background: var(--c-mark); color: var(--c-on-mark); }
+:root:root #view-practice :focus-visible { outline: 3px solid var(--c-link); outline-offset: 3px; }
+:root:root #view-practice .tp-fact { margin: 0 0 8px; font: 600 1.6rem/1.08 var(--font-body); color: var(--c-ink); text-wrap: balance; overflow-wrap: anywhere; }
+:root:root #view-practice ::placeholder { color: var(--c-muted); opacity: 1; }
+:root:root #view-practice .tp-fact:focus { outline: none; }
+:root:root #view-practice .tp-lead { margin: 0 0 10px; font-size: 1.12rem; color: var(--c-muted); }
+:root:root #view-practice [hidden] { display: none; }
+:root:root #view-practice .form-row { gap: 14px; }
+:root:root #view-practice label:has(> textarea) { max-width: 74ch; }
+:root:root #view-practice textarea { width: 100%; max-width: none; }
+:root:root #view-practice :is(.dashboard-course-copy strong, .dashboard-course-copy small) { display: block; }
+:root:root #view-practice .course-assess-head::after, :root:root #view-practice .course-assess-badges::after { content: none; }
+:root:root #rev-deck-detail h4 { margin: 18px 0 8px; }
+
+:root:root #view-practice .tp-more { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+:root:root #view-practice .tp-more > summary { width: fit-content; min-height: 46px; padding: 0; display: flex; align-items: center; gap: 10px; list-style: none; cursor: pointer; font: 700 1rem var(--font-body); color: var(--c-ink); }
+.tp-more > summary::-webkit-details-marker { display: none; }
+:root:root #view-practice .tp-more > summary::before { content: ""; width: 9px; height: 9px; margin: 0 3px; border: solid currentColor; border-width: 0 2.5px 2.5px 0; transform: rotate(-45deg); transition: transform .25s var(--out); }
+:root:root #view-practice .tp-more[open] > summary::before { transform: rotate(45deg); }
+:root:root #view-practice .tp-more > summary:hover { color: var(--c-link); }
+:root:root #view-practice .tp-more > :not(summary) { margin-block: 8px 22px; }
+:root:root #view-practice .tp-empty { display: grid; justify-items: start; gap: 18px; }
+.tp-empty p { margin: 0; max-width: 46ch; font-size: 1.12rem; line-height: 1.5; color: var(--c-muted); }
+
+/* Sub-tabs: words, not pills */
+:root:root #view-practice .exam-tabs { display: flex; flex-wrap: wrap; gap: 0 26px; margin: 0 0 16px; }
+:root:root:root #view-practice .exam-tabs .planner-button { padding: 0; border-radius: 0; background: none; color: var(--c-muted); font-weight: 600; box-shadow: inset 0 0 0 transparent; }
+:root:root:root #view-practice .exam-tabs .planner-button:hover { color: var(--c-ink); }
+:root:root:root #view-practice .exam-tabs .planner-button[aria-pressed=true] { color: var(--c-ink); font-weight: 700; box-shadow: inset 0 -3px 0 var(--c-link); }
+:root:root #view-practice #rev-tabs { margin: -10px 0 10px; }
+
+.tp-switch { display: flex; gap: 18px; }
+:root:root #view-practice .tp-switch button { min-height: 44px; padding: 0; border: 0; background: none; color: var(--c-muted); font: 600 1rem var(--font-body); cursor: pointer; box-shadow: none; }
+:root:root #view-practice .tp-switch button[aria-pressed=true] { color: var(--c-ink); font-weight: 700; }
+
+/* ── Question bank ── */
+:root:root #view-practice .tf-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 0; }
+:root:root #view-practice .tf-controls > label { flex: 0 1 200px; max-width: none; }
+:root:root #view-practice #ct-filters > label { flex: 1 1 150px; }
+:root:root #view-practice #tf-status { margin: 0; color: var(--c-muted); }
+[data-stage=course] { position: relative; display: flex; flex-direction: column; }
+[data-stage=course] .tf-work { order: 1; margin-bottom: 14px; }
+[data-stage=course] .tf-controls { order: 2; }
+@media (min-width: 701px) { :root:root #view-practice [data-stage=course] .tf-controls > label { position: absolute; top: 0; right: 0; width: 170px; margin: 0; } }
+:root:root #view-practice [data-stage=course] :is(.tf-narrow, .tf-year, #tf-chapters) { display: none; }
+#tf-courses { flex: 1 0 100%; }
+#tf-courses:empty { display: none; }
+:root:root #view-practice #tf-courses button {
+  display: grid; grid-template-columns: minmax(6.2em, 13rem) minmax(0, 1fr) auto; align-items: baseline; gap: 4px 24px; width: 100%; margin: 0; padding: 13px 0;
+  border: 0; border-top: 1px solid var(--c-line); border-radius: 0; background: none; box-shadow: none; color: var(--c-ink); font: 500 1.12rem/1.3 var(--font-body); text-align: left; cursor: pointer;
+}
+#tf-courses :is(strong, span) { transition: transform .3s var(--out); }
+:root:root #tf-courses strong { font-size: 1.6rem; font-weight: 700; line-height: 1; white-space: nowrap; }
+#tf-courses small { font-size: 1rem; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+:root:root #tf-courses button:is(:hover, :focus-visible) strong { color: var(--c-link); }
+#tf-courses button:is(:hover, :focus-visible) :is(strong, span) { transform: translateX(5px); }
+
+[data-stage=questions] { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 14px 56px; align-items: start; }
+[data-stage=questions] > .tp-fact { grid-column: 1 / -1; }
+:root:root #view-practice [data-stage=questions] .tf-controls { display: grid; justify-items: start; gap: 16px; }
+:root:root #view-practice [data-stage=questions] .tf-controls > label { width: 100%; }
+#tf-chapters { width: 100%; }
+:root:root #view-practice #tf-chapters button {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 46px; margin: 0; padding: 9px 0;
+  border: 0; border-top: 1px solid var(--c-line); border-radius: 0; background: none; box-shadow: none; color: var(--c-muted); font: 550 1rem/1.3 var(--font-body); text-align: left; cursor: pointer;
+}
+:root:root #view-practice #tf-chapters button:hover { color: var(--c-ink); }
+:root:root #view-practice #tf-chapters button[aria-pressed=true] { color: var(--c-ink); font-weight: 700; }
+:root:root #view-practice #tf-chapters .tf-lesson-row { padding-left: 18px; }
+:root:root #view-practice #tf-chapters .tf-lesson-row[aria-pressed=true] { box-shadow: inset 3px 0 0 var(--c-link); }
+#tf-chapters small { flex: none; font-size: 1rem; font-weight: 550; font-variant-numeric: tabular-nums; }
+@media (min-width: 901px) { :root:root #view-practice .tf-narrow { display: none; } }
+
+.tf-work { min-width: 0; }
+.tf-work-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; min-height: 44px; }
+:root:root #view-practice .exam-pages { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 24px; }
+#tf-page-label { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A question, wherever it shows */
+:root:root #view-practice .tf-list { gap: 0; margin: 0; }
+:root:root #view-practice .tf-item { padding: 0 0 30px; border: 0; border-radius: 0; background: none; box-shadow: none; }
+:root:root #view-practice .tf-item + .tf-item { padding-top: 26px; border-top: 1px solid var(--c-line); }
+:root:root #view-practice .tf-exam { margin: 0 0 12px; font-weight: 650; color: var(--c-muted); }
+:root:root #view-practice :is(.tf-q, .tf-a) { max-width: 74ch; padding-block: 4px; overflow-y: hidden; font-size: 1.12rem; line-height: 1.6; color: var(--c-ink); }
+:root:root #view-practice .tf-item .tf-a { margin-top: 18px; padding: 4px 0 4px 20px; border: 0; border-left: 3px solid var(--c-link); }
+:root:root #view-practice .tf-item .tf-reveal { margin-top: 20px; }
+:root:root #view-practice .tf-question-actions { gap: 8px; margin: 16px 0 0; }
+:root:root:root #view-practice .tf-reveal[aria-expanded=false], :root:root:root #view-practice .rev-controls .tf-reveal { background: var(--c-red); color: var(--c-on-red); }
+:root:root:root #view-practice .tf-reveal:is([aria-expanded=false], .rev-controls *):hover:not(:has(+ .is-on)) { background: var(--c-red-hover); }
+
+@keyframes tp-next { from { opacity: 0; transform: translateX(10px); } }
+@keyframes tp-back { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes tp-up { from { opacity: 0; transform: translateY(6px); } }
+#tf-questions[data-turn=next] > li { animation: tp-next .3s var(--out); }
+#tf-questions[data-turn=back] > li { animation: tp-back .3s var(--out); }
+#view-practice .tf-item .tf-a { animation: tp-up .28s var(--out); }
+/* The page's own entry stops child animations with !important, so this has to answer in kind. */
+:root:root #view-practice.view.active.is-turned > [data-exam-panel] { animation: tp-up .34s var(--out) !important; }
+
+/* Picked questions: a bar that stays in reach */
+:root:root:root #view-practice #exam-save-set {
+  position: sticky; bottom: 14px; z-index: 5; display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 24px; padding: 14px 84px 14px 18px;
+  border-radius: 2px; background: var(--c-mark); color: var(--c-on-mark); animation: tp-up .3s var(--out);
+}
+:root:root #exam-save-set p { flex: 1 0 auto; align-self: center; margin: 0; font-weight: 700; color: inherit; }
+:root:root:root #view-practice #exam-save-set label { flex: 1 1 200px; max-width: 340px; margin: 0; }
+:root:root #rev-review-setup label { max-width: none; }
+:root:root:root #view-practice #exam-save-set label > span { color: inherit; }
+
+/* ── CT archive, analytics ── */
+:root:root #view-practice #ct-add { margin: 0 0 14px; }
+:root:root #view-practice #ct-filters { margin-bottom: 14px; }
+:root:root #view-practice #ct-list-status { margin: 0 0 24px; }
+:root:root #view-practice #ct-an-form { display: grid; justify-items: start; gap: 14px; margin: 6px 0 26px; }
+:root:root #view-practice #ct-an-form .form-row { width: 100%; display: flex; flex-wrap: wrap; align-items: end; }
+:root:root #view-practice #ct-an-form label { flex: 0 1 260px; max-width: none; margin: 0; }
+:root:root #view-practice #ct-an-form :is(input, select) { width: 100%; }
+:root:root #view-practice #ct-an-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 22px; margin: 0 0 26px; }
+:root:root:root #view-practice #ct-an-summary .count-box { display: grid; justify-items: start; text-align: left; gap: 6px; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+:root:root #ct-an-summary .num { font-size: 2.2rem; }
+:root:root #ct-an-summary .lbl { font-size: 1rem; }
+:root:root #ct-an-results { display: grid; gap: 34px; }
+:root:root #ct-an-results > * { min-width: 0; }
+#ct-an-results code, #view-practice .cgpa-hint code { overflow-wrap: anywhere; }
+
+/* ── Practice sets, timed mock, mistakes ── */
+:root:root #view-practice .exam-lists { margin: 0; padding: 0; }
+:root:root #view-practice .exam-set-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 0; border-top: 1px solid var(--c-line); }
+:root:root #view-practice .exam-set-row .planner-button { flex: 1; min-height: 64px; padding: 0; border-radius: 0; background: none; text-align: left; justify-content: flex-start; font-size: 1.3rem; font-weight: 700; overflow-wrap: anywhere; }
+:root:root #view-practice .exam-set-row .planner-button:is(:hover, [aria-current]) { background: none; color: var(--c-link); }
+:root:root #view-practice .exam-set-row .cgpa-hint { margin: 0; white-space: nowrap; }
+:root:root:root #view-practice :is(#exam-set-detail:not(:empty)) { margin-top: 40px; animation: tp-up .34s var(--out); }
+:root:root #view-practice :is(#exam-set-detail, #exam-attempt) h3 { margin: 0; font-size: 1.7rem; font-weight: 700; }
+:root:root #view-practice .exam-timer-form { display: flex; align-items: end; gap: 14px; margin: 18px 0; }
+:root:root #view-practice .exam-countdown { font: 600 1.6rem/1 var(--font-body); }
+:root:root #view-practice .exam-attempt-header p { margin: 0; }
+:root:root #view-practice .exam-work-label { max-width: 74ch; margin-block: 18px; }
+:root:root #view-practice .exam-mistake-filter { margin: 0 0 22px; }
+:root:root:root #view-practice #exam-mistake-list > .card { border-top: 1px solid var(--c-line); }
+:root:root #exam-mistake-list summary { min-height: 60px; display: flex; align-items: center; font-size: 1.12rem; font-weight: 700; }
+:root:root #exam-mistake-list details[open] > :not(summary) { animation: tp-up .3s var(--out); }
+:root:root #exam-mistake-list details[open] { padding-bottom: 26px; }
+
+/* ── Revision cards ── */
+:root:root #view-practice #rev-workspace { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 26px 56px; align-items: start; }
+:root:root #view-practice .notebooks-main { display: contents; }
+:root:root #rev-review-card { grid-column: 1 / -1; grid-row: 1; }
+:root:root:root #view-practice .notebooks-sidebar { grid-column: 1; grid-row: 2; position: static; max-height: none; overflow: visible; }
+:root:root :is(#rev-deck-empty, #rev-deck-detail) { grid-column: 2; grid-row: 2; }
+#rev-review-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:root:root #rev-review-setup { margin: 8px 0 0; }
+:root:root #rev-how { margin-top: 8px !important; }
+:root:root #rev-review-card { display: flex; flex-direction: column; }
+:root:root #rev-how { order: 1; }
+:root:root:root #view-practice .rev-deck-row { display: grid; gap: 4px; padding: 12px 0; border-top: 1px solid var(--c-line); outline: none; }
+:root:root:root #view-practice .rev-deck-row .dashboard-link { display: flex; align-items: center; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; color: var(--c-ink); font: 700 1.12rem/1.25 var(--font-body); text-align: left; text-decoration: none; cursor: pointer; }
+:root:root:root #view-practice .rev-deck-row .dashboard-link:is(:hover, [aria-current]) { color: var(--c-link); }
+:root:root #view-practice .rev-deck-row .course-assess-head { display: block; padding: 0; margin: 0; border: 0; background: none; }
+:root:root #view-practice .rev-deck-row .course-assess-sub { font-size: 1rem; color: var(--c-muted); }
+:root:root #view-practice .rev-deck-row .course-assess-badges { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 2px 14px; margin: 4px 0 0; }
+:root:root:root #view-practice .rev-deck-row .course-assess-badges > * { padding: 0; border: 0; background: none; color: var(--c-muted); font-size: 1rem; font-weight: 550; }
+:root:root #view-practice .rev-deck-row .planner-actions { gap: 18px; }
+:root:root #view-practice .rev-deck-row .planner-actions .planner-button { min-height: 44px; padding: 0; background: none; color: var(--c-muted); }
+:root:root #view-practice .rev-deck-row .planner-actions .planner-button:hover { color: var(--c-ink); }
+:root:root #view-practice .notebooks-sidebar label { max-width: none; }
+:root:root #view-practice #rev-deck-form { display: grid; gap: 12px; padding: 0; border: 0; }
+:root:root #rev-deck-detail > h3 { margin: 0; font-size: 1.9rem; font-weight: 700; }
+:root:root #view-practice .rev-mastery-list { gap: 0; margin: 0 0 18px; }
+:root:root:root #view-practice .rev-mastery-list li { padding: 12px 0; border-top: 1px solid var(--c-line); border-radius: 0; background: none; }
+:root:root #view-practice .rev-mastery-list small { font-size: 1rem; color: var(--c-muted); }
+.rev-mastery-list progress { accent-color: var(--c-link); }
+
+/* The stack. Cards underneath are plain offsets; only the top one ever turns. */
+.rev-stack { position: relative; width: min(100%, 760px); margin: 12px auto 34px; perspective: 1700px; }
+.rev-card, .rev-under { border-radius: 2px; }
+.rev-card { position: relative; display: grid; min-height: clamp(230px, 30vh, 340px); cursor: pointer; transform-style: preserve-3d; transition: transform .46s cubic-bezier(.45, .05, .2, 1); }
+.rev-card.is-back { transform: rotateY(180deg); }
+.rev-face { --depth: 7px; grid-area: 1 / 1; min-width: 0; padding: clamp(20px, 3.4vw, 36px); border-radius: inherit; background: var(--c-surface); box-shadow: inset 0 0 0 1px var(--c-line); backface-visibility: hidden; transform: translateZ(var(--depth)); }
+.rev-back { transform: rotateY(180deg) translateZ(var(--depth)); }
+/* The two long edges, so it reads as a slab while it turns. */
+.rev-card::before, .rev-card::after { content: ""; position: absolute; top: 7px; bottom: 7px; left: -7px; width: 14px; background: color-mix(in oklab, var(--c-surface) 72%, var(--c-ink)); transform: rotateY(90deg); }
+.rev-card::after { left: auto; right: -7px; }
+.rev-card.is-flat { transform: none; transform-style: flat; transition: none; }
+.rev-card.is-flat::before, .rev-card.is-flat::after { display: none; }
+.rev-card.is-flat .rev-face { transform: none; backface-visibility: visible; }
+.rev-card.is-flat:not(.is-back) .rev-back, .rev-card.is-flat.is-back .rev-front { visibility: hidden; }
+.rev-under { position: absolute; inset: 0; background: color-mix(in oklab, var(--c-surface) calc(100% - var(--n) * 5%), var(--c-ink)); box-shadow: inset 0 0 0 1px var(--c-line); transform: translate(calc(var(--n) * 5px), calc(var(--n) * 6px)); }
+:root:root #view-practice .rev-face :is(.tf-q, .tf-a) { margin: 0; padding: 4px 0; border: 0; font-size: clamp(1.2rem, 2.2vw, 1.55rem); line-height: 1.45; animation: none; }
+:root:root #view-practice .rev-face .tf-q { font-weight: 700; }
+.rev-tags { margin: 18px 0 0; color: var(--c-muted); }
+@keyframes rev-arrive { from { transform: translate(5px, 6px); } }
+@keyframes rev-leave { to { opacity: 0; transform: translate(16%, 0); } }
+@keyframes rev-again { to { opacity: 0; transform: translate(-16%, 0); } }
+.rev-card.is-arriving.is-flat { animation: rev-arrive .3s var(--out); }
+.rev-card.is-leaving { position: absolute; inset: 0; z-index: 2; pointer-events: none; animation: rev-leave .32s cubic-bezier(.4, 0, .9, .6) forwards; }
+.rev-card.is-leaving.is-again { animation-name: rev-again; }
+.rev-controls { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; width: min(100%, 760px); margin: 0 auto; }
+:root:root #view-practice .rev-ratings { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .3s var(--out), visibility .25s; }
+:root:root #view-practice .rev-ratings.is-on { opacity: 1; visibility: visible; transform: none; }
+:root:root #view-practice .rev-controls .tf-reveal { min-width: 154px; min-height: 58px; margin: 0; }
+:root:root #view-practice .rev-ratings .planner-button { display: grid; align-content: center; justify-items: center; gap: 1px; min-height: 58px; padding: 6px; }
+:root:root:root #view-practice .rev-controls .tf-reveal:has(+ .is-on) { background: var(--c-surface); color: var(--c-ink); }
+.rev-ratings small { font-size: 1rem; font-weight: 500; color: var(--c-muted); }
+:root:root #rev-review-stage .exam-attempt-header { width: min(100%, 760px); margin-inline: auto; }
+
+:root:root #rev-formula-sheet { margin-top: 26px !important; }
+:root:root #rev-formula-sheet h3 { margin: 0; font: 600 1.6rem/1.08 var(--font-body); }
+:root:root #view-practice .rev-formula-grid { column-gap: 48px; }
+
+/* ── Engineering Tools: the chooser ── */
+:root:root #engineering-picker { margin: 0 0 18px; padding: 0 0 14px; border-bottom: 1px solid var(--c-line); }
+:root:root .engineering-picker-bar { gap: 10px; }
+:root:root .engineering-current-tool { flex: 1 1 320px; font: 600 1.6rem/1.05 var(--font-body); color: var(--c-ink); text-wrap: balance; }
+:root:root #engineering-picker .engineering-picker-bar button { min-height: 46px; padding: 0 18px; border: 0; border-radius: 2px; background: var(--c-red); color: var(--c-on-red); font: 650 1rem var(--font-body); }
+:root:root #engineering-picker .engineering-picker-bar button:hover { background: var(--c-red-hover); color: var(--c-on-red); }
+:root:root .engineering-picker-bar input { width: 250px; min-height: 46px; padding: 0 14px; border: 0; border-radius: 2px; background: var(--c-surface); font-size: 1rem; }
+:root:root #engineering-picker :focus-visible { outline: 3px solid var(--c-link); outline-offset: 2px; }
+:root:root #engineering-picker-list { margin-top: 16px; columns: 4 240px; column-gap: 40px; animation: tp-up .3s var(--out); }
+:root:root #engineering-picker-list details { break-inside: avoid; margin: 0 0 26px; padding: 0; border: 0; background: none; }
+:root:root #engineering-picker-list details + details { border: 0; }
+:root:root #engineering-picker-list summary { min-height: 44px; display: flex; align-items: center; padding: 0; list-style: none; font: 700 1.12rem/1.25 var(--font-body); color: var(--c-ink); }
+#engineering-picker-list summary::-webkit-details-marker { display: none; }
+:root:root #engineering-picker-list p { font: 500 1.12rem var(--font-body); color: var(--c-muted); }
+:root:root .engineering-chips { display: block; margin: 0; }
+:root:root #engineering-picker .engineering-chips button { display: flex; align-items: center; width: 100%; min-height: 44px; margin: 0; padding: 6px 0; border: 0; border-top: 1px solid var(--c-line); border-radius: 0; background: none; color: var(--c-ink); font: 500 1rem/1.3 var(--font-body); text-align: left; }
+:root:root #engineering-picker .engineering-chips button:hover { color: var(--c-link); }
+:root:root #engineering-picker .engineering-chips button[aria-pressed=true] { background: none; color: var(--c-link); font-weight: 700; }
+
+/* ── Small windows and phones ── */
+@media (max-width: 900px) {
+  [data-stage=questions] { display: block; }
+  #tf-chapters { display: none; }
+  :root:root #view-practice [data-stage=questions] .tf-controls { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  [data-stage=questions] #tf-all-courses { grid-column: 1 / -1; }
+  :root:root #view-practice #rev-workspace { display: flex; flex-direction: column; align-items: stretch; gap: 40px; }
+  #rev-review-card { order: -1; }
+}
+@media (max-width: 700px) {
+  /* Focused and pressed things stop clear of the menu bar. */
+  #view-practice :is(button, select, input, textarea, summary, #rev-review-stage), #engineering-picker button { scroll-margin-bottom: 170px; }
+  :root:root #view-practice .exam-tabs { gap: 0 12px; margin-bottom: 22px; }
+  :root:root #rev-review-stage .exam-attempt-header { flex-wrap: nowrap; }
+  :root:root #rev-review-stage .exam-attempt-header .planner-button { flex: none; }
+  :root:root #view-practice .tf-controls > label { flex-basis: 100%; }
+  :root:root #view-practice #tf-courses button { grid-template-columns: 1fr auto; padding: 16px 0; }
+  #tf-courses strong { grid-column: 1; }
+  #tf-courses span { grid-column: 1 / -1; grid-row: 2; }
+  #tf-courses small { grid-column: 2; grid-row: 1; }
+  .exam-pages .planner-button { flex: 1; }
+  :root:root #view-practice .exam-pages .planner-button { padding: 0 2px; }
+  :root:root:root #view-practice #exam-save-set { bottom: calc(82px + env(safe-area-inset-bottom)); padding: 14px; }
+  body:has(#view-practice.active #exam-save-set:not([hidden])) .wt-guide { display: none; }
+  .rev-stack { width: calc(100% - 26px); margin-left: 0; }
+  .rev-controls { grid-template-columns: 1fr; }
+  :root:root .engineering-picker-bar input { flex: 1 1 100%; }
+  :root:root .engineering-current-tool { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #view-practice *, #view-practice *::before, #engineering-picker * { animation: none !important; transition: none !important; }
+  :root:root #view-practice.view.active.is-turned > [data-exam-panel] { animation: none !important; }
+}
+@media print { body.rev-print-formulas #rev-formula-sheet * { color: #000 !important; } }
+
+/* ═══ Academics, Study, Notebooks ═══ */
+/* Academics, Study and Notebooks (page redesign; folded into planner-spatial.css afterwards).
+   Flat ground, one large line that says where you stand, plain rows under it.
+   #view ids are needed to beat the older dark layer's card tint. */
+:root:root :is(#view-academics, #view-study, #view-notebooks) { font-size: 1rem; line-height: 1.5; color: var(--c-ink); }
+:root:root .page-name { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+:root:root :is(#view-academics, #view-study, #view-notebooks) .page-fact { margin: 14px 0 0; max-width: 24ch; font: 600 1.6rem/1.08 var(--font-body); color: var(--c-ink); text-wrap: balance; overflow-wrap: break-word; }
+:root:root .page-note { margin: 8px 0 0; max-width: 62ch; font-size: 1rem; color: var(--c-muted); }
+:root:root :is(.page-note:empty, .page-fact[hidden], .page-note[hidden]) { display: none; }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) .card { padding: 0; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; }
+:root:root :where(#view-academics, #view-study, #view-notebooks) :is(.cgpa-hint, label > span:first-child, button, select, input, textarea, summary, li, th, td, p, .planner-button, .pill) { font-size: 1rem; }
+:root:root :is(#view-academics, #view-study, #view-notebooks) label { max-width: none; margin-bottom: 0; font-size: 1rem; }
+:root:root :is(#view-academics, #view-study, #view-notebooks) label > span { font-size: 1rem; }
+:root:root :is(#view-academics, #view-study, #view-notebooks) label > span:first-child { text-transform: none; letter-spacing: 0; color: var(--c-muted); font-weight: 600; }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) :is(select, input:not([type=checkbox], [type=range], [type=file]), textarea) { min-height: 46px; font-size: 1rem; border: 0; background: var(--c-surface); color: var(--c-ink); box-shadow: none; }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) .planner-button { min-height: 44px; margin: 0; padding: 0 16px; border: 0; background: var(--c-surface); color: var(--c-ink); font-size: 1rem; font-weight: 650; box-shadow: none; transition: background-color .2s, transform .2s var(--out); }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) .planner-button:hover:not(:disabled) { background: color-mix(in oklab, var(--c-surface) 82%, var(--c-ink)); }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) :is(.page-main, #notebooks-new, #learn-new, #knowledge-import, button[type=submit]) { min-height: 48px; margin: 0; padding: 0 22px; border: 0; border-radius: 2px; background: var(--c-red); color: var(--c-on-red); font: 700 1rem var(--font-body); box-shadow: none; }
+:root:root:root :is(#view-academics, #view-study, #view-notebooks) :is(.page-main, #notebooks-new, #learn-new, #knowledge-import, button[type=submit]):hover:not(:disabled) { background: var(--c-red-hover); }
+:root:root :is(#view-academics, #view-study, #view-notebooks) :focus-visible { outline: 3px solid var(--c-ink); outline-offset: 3px; }
+:root:root :where(#view-academics, #view-study, #view-notebooks) h3 { margin: 0; font: 700 1.25rem/1.2 var(--font-body); color: var(--c-ink); }
+
+/* ── Academics: a course a row, its materials one press away ── */
+:root:root #view-academics .page-pick { display: flex; align-items: center; gap: 12px; width: fit-content; margin-top: 14px; }
+:root:root #view-academics .page-pick > span { flex: none; margin: 0; white-space: nowrap; }
+.shelf { list-style: none; margin: 16px 0 0; padding: 0; border-top: 2px solid var(--c-ink); }
+.shelf-row { position: relative; display: flex; align-items: center; gap: 20px; padding: 3px 0; border-bottom: 1px solid var(--c-line); }
+/* The course's progress runs along its lower edge. */
+.shelf-row::after { content: ""; position: absolute; inset: auto 0 -2px; height: 3px; background: var(--c-red); transform: scaleX(var(--share)); transform-origin: 0 50%; }
+:root:root .shelf-open {
+  flex: 1 1 auto; min-width: 0; display: grid; grid-template-columns: 8.6rem minmax(0, 1fr); column-gap: 1.2rem; align-items: baseline; min-height: 58px; align-content: center; margin: 0; padding: 0;
+  border: 0; border-radius: 2px; background: none; color: var(--c-ink); font-family: var(--font-body); text-align: left; cursor: pointer; box-shadow: none;
+}
+:root:root .shelf-code { font-size: clamp(1.35rem, 2vw, 1.6rem); font-weight: 700; line-height: 1.1; white-space: nowrap; grid-row: span 2; align-self: center; transition: color .2s; }
+:root:root .shelf-name { font-size: 1.12rem; font-weight: 700; }
+.shelf-state { grid-column: 2; color: var(--c-muted); font-weight: 500; }
+.is-lab .shelf-code { color: var(--c-tag-olive); }
+:root:root .shelf-open:hover .shelf-code { color: var(--c-link); }
+.shelf-more { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+:root:root .academics-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px; margin-top: 40px; }
+:root:root #course-drive-folders { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+:root:root #course-drive-folders a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 2px; background: var(--c-surface); font-weight: 650; text-decoration: none; }
+:root:root .books-folder { border: 0; border-bottom: 1px solid var(--c-line); border-radius: 0; }
+:root:root .books-folder > summary { min-height: 52px; padding: 0; }
+:root:root #academics-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px 56px; margin-top: 20px; align-items: start; }
+:root:root #academics-stats caption { padding-bottom: 6px; font-weight: 700; }
+:root:root #academics-stats thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+:root:root #academics-stats tbody tr { background: linear-gradient(var(--c-ink), var(--c-ink)) 0 100% / calc(var(--share) * 100%) 2px no-repeat; }
+:root:root #academics-stats :is(th, td) { padding: 7px 0; font-weight: 550; border: 0; }
+:root:root #academics-stats td { font-weight: 700; font-variant-numeric: tabular-nums; }
+.academics-stats-filters { margin-top: 14px; }
+
+/* ── Study ── */
+:root:root .learn-tabs { margin: 8px 0 0; border: 0; gap: 6px 22px; }
+:root:root .learn-tabs button { min-height: 44px; padding: 0; border-radius: 0; background: none; color: var(--c-muted); font: 700 1.12rem var(--font-body); }
+:root:root .learn-tabs button:hover { background: none; color: var(--c-ink); }
+:root:root .learn-tabs button.is-on { background: none; color: var(--c-ink); font-weight: 700; box-shadow: inset 0 -3px var(--c-red); }
+:root:root .study-pick { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 12px; margin-top: 14px; }
+:root:root .study-pick label { display: grid; gap: 4px; min-width: 0; flex: 0 1 auto; }
+:root:root .study-pick select { width: auto; max-width: min(100%, 420px); }
+:root:root .study-desk { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 56px; align-items: start; margin-top: 8px; }
+:root:root .study-stage { position: sticky; top: 12px; padding: 4px 0 24px; }
+:root:root #view-study .study-stage .page-fact { font-size: 1.6rem; }
+@keyframes topic-in { from { opacity: 0; transform: translateY(6px); } }
+.study-stage.is-turning > * { animation: topic-in .22s var(--out); }
+:root:root .study-goal { margin: 10px 0 0; max-width: 52ch; font-size: 1.15rem; color: var(--c-ink); }
+:root:root .study-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 0; }
+:root:root .study-notes { margin: 20px 0 0; }
+:root:root .study-notes summary { display: flex; align-items: center; min-height: 44px; color: var(--c-ink); text-decoration: underline; text-underline-offset: 4px; }
+.study-marks { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 12px; }
+:root:root .study-set { min-height: 44px; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--c-muted); font: 650 1rem var(--font-body); cursor: pointer; box-shadow: none; display: inline-flex; align-items: center; gap: 9px; }
+.study-set::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; transition: border-width .2s; }
+:root:root .study-set:hover { color: var(--c-ink); }
+:root:root .study-set[aria-pressed=true] { color: var(--c-ink); font-weight: 700; }
+.study-set[aria-pressed=true]::before { border-width: 6px; border-color: var(--c-link); }
+:root:root .study-onward { display: block; min-height: 44px; margin: 20px 0 0; padding: 0; border: 0; background: none; color: var(--c-link); font: 700 1rem/1.35 var(--font-body); text-align: left; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; box-shadow: none; }
+:root:root .study-route { padding-top: 18px; }
+.study-strip { display: flex; gap: 4px; margin: 14px 0 10px; }
+.study-strip i { position: relative; flex: 1 1 0; height: 14px; overflow: hidden; background: color-mix(in oklab, var(--c-ink) 16%, transparent); }
+.study-strip i::before { content: ""; position: absolute; inset: 0; background: var(--c-ink); transform: scaleY(0); transform-origin: 50% 100%; transition: transform .45s var(--out); }
+.study-strip .is-review::before { transform: scaleY(.5); }
+.study-strip .is-ready::before { transform: none; }
+.study-strip .is-current { box-shadow: 0 5px var(--c-bg), 0 8px var(--c-red); overflow: visible; }
+:root:root .study-topics { list-style: none; display: block; margin: 0; padding: 0; }
+:root:root .study-topics li { border-bottom: 1px solid var(--c-line); }
+:root:root .study-pick-topic { display: grid; grid-template-columns: 3.4ch minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; min-height: 46px; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: none; color: var(--c-ink); font: 600 1rem/1.3 var(--font-body); text-align: left; cursor: pointer; box-shadow: none; transition: color .2s; }
+:root:root .study-pick-topic:hover { color: var(--c-link); }
+:root:root .study-pick-topic[aria-current] { font-weight: 700; }
+:root:root .study-pick-topic[aria-current] .study-num { color: var(--c-link); }
+.study-num { font-variant-numeric: tabular-nums; color: var(--c-muted); }
+.study-state { color: var(--c-muted); font-weight: 600; }
+.study-pick-topic.is-review .study-state { color: var(--c-warn); }
+:root:root .study-map { margin: 24px 0 0; overflow-x: auto; }
+:root:root .study-files { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--c-line); }
+:root:root .study-files:has(.study-root[hidden]) { display: none; }
+:root:root .study-files > h3 { flex: 1 1 100%; }
+
+/* Lessons and My notes */
+:root:root .learn-layout { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 40px; margin-top: 18px; }
+:root:root .learn-sidebar { gap: 12px; }
+:root:root .learn-empty { padding: 0; }
+:root:root #view-study .learn-empty > .page-fact { margin-top: 0; }
+:root:root:root #view-study #learn-main .learn-empty .page-main { height: auto; margin-top: 16px; max-width: 100%; white-space: normal; }
+:root:root .learn-session-link { min-height: 44px; font-size: 1rem; color: var(--c-ink); background: none; }
+:root:root .learn-session-link:is(:hover, .is-current) { background: var(--c-surface); }
+:root:root .learn-folder > summary { display: flex; align-items: center; min-height: 44px; color: var(--c-ink); }
+:root:root .learn-title { font-size: 1.6rem !important; }
+:root:root .learn-log { border: 0; background: var(--c-surface); border-radius: 2px; }
+:root:root #view-study .learn-seg-btn { min-height: 44px; padding: 0 18px; border-radius: 2px; background: var(--c-surface); }
+:root:root #view-study .learn-seg-btn.is-on { background: var(--c-mark); color: var(--c-on-mark); }
+:root:root:root #view-study #learn-side { padding: 16px; background: var(--c-surface); border-radius: 2px; box-shadow: var(--slab-up); }
+:root:root:root #view-study #learn-main .learn-new > * + * { margin-top: 20px; }
+:root:root #view-study .learn-new label { display: block; }
+:root:root #view-study .learn-ktools .form-row { align-items: flex-end; margin-top: 16px; }
+:root:root #knowledge-body { margin-top: 18px; }
+
+/* ── Notebooks: pages, then the page ── */
+:root:root .notebooks-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; }
+:root:root .notebooks-bar .page-note { margin: 0; }
+:root:root #notebooks-close[hidden] { display: none; }
+:root:root .notebooks-layout { display: block; margin-top: 18px; }
+.notebooks-find { display: flex; flex-wrap: wrap; gap: 12px; }
+:root:root .notebooks-find label { flex: 1 1 180px; min-width: 0; margin: 0; }
+:root:root .notebooks-find label:first-child { flex: 3 1 280px; }
+.notebooks-find label > span { display: block; margin-bottom: 4px; }
+:root:root .notebooks-find :is(select, input) { width: 100%; }
+.is-blank .notebooks-sidebar { display: none; }
+:root:root #notebooks-list { display: block; margin: 16px 0 0; border-top: 2px solid var(--c-ink); }
+:root:root #notebooks-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 20px; border-bottom: 1px solid var(--c-line); }
+:root:root:root #view-notebooks #notebooks-list button { flex: 1 1 260px; min-height: 52px; height: auto; padding: 6px 0; background: none; border-radius: 2px; font: 700 1.2rem/1.2 var(--font-body); justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+:root:root:root #view-notebooks #notebooks-list button:hover { background: none; color: var(--c-link); }
+:root:root #notebooks-list small { margin: 0; }
+@media (min-width: 1100px) {
+  :root:root .is-writing .notebooks-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; }
+}
+:root:root:root #view-notebooks.is-writing #notebooks-list button { min-height: 44px; flex-basis: 100%; padding: 8px 0 0; font-size: 1rem; font-weight: 650; letter-spacing: 0; }
+:root:root:root #view-notebooks.is-writing #notebooks-list button[aria-current] { font-weight: 700; color: var(--c-link); text-decoration: none; }
+.is-writing #notebooks-list small { padding-bottom: 8px; }
+:root:root .is-writing .notebooks-find label { flex-basis: 100%; }
+:root:root #notebooks-editor > label:first-child > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+:root:root:root #view-notebooks #notebooks-title { width: 100%; height: auto; padding: 0 0 6px; border-radius: 0; background: none; font: 600 1.6rem/1.15 var(--font-body); border-bottom: 2px solid var(--c-ink); }
+:root:root .notebooks-fields { display: flex; gap: 12px; margin-top: 18px; }
+:root:root .notebooks-fields select { width: 100%; }
+:root:root .notebooks-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+:root:root .notebooks-writing { gap: 24px; }
+:root:root:root #view-notebooks #notebooks-body { min-height: 380px; font: 1rem/1.6 ui-monospace, Consolas, monospace; }
+:root:root .notebooks-preview-pane { padding: 0; background: none; font-size: 1.06rem; }
+:root:root .notebooks-preview-pane > h3#notebooks-preview-heading { font-size: 1rem; font-weight: 600; letter-spacing: 0; color: var(--c-muted); margin-bottom: 12px; }
+:root:root :is(#notebooks-sketch, #notebooks-history) { margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--c-line); border-radius: 0; }
+:root:root #notebooks-sketch { margin-top: 28px; }
+:root:root :is(#notebooks-sketch, #notebooks-history) > summary { min-height: 54px; padding: 14px 0; }
+:root:root .notebooks-relations { gap: 32px; padding: 26px 0; border-bottom: 1px solid var(--c-line); }
+:root:root .notebooks-relations h3 { margin-bottom: 12px; font-size: 1.15rem; }
+/* Saving stays in reach on a long page. */
+:root:root .notebooks-footer { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; margin: 0; padding: 14px 70px 14px 0; background: var(--c-bg); }
+
+@media (max-width: 900px) {
+  :root:root .study-desk, :root:root .learn-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  :root:root .study-stage { position: static; scroll-margin-top: 8px; }
+  .shelf-row { flex-direction: column; align-items: stretch; gap: 4px; padding: 12px 0 16px; }
+  .shelf-more { justify-content: flex-start; }
+}
+@media (max-width: 900px) { .learn-layout:has(.learn-empty) > .learn-main { order: -1; margin-bottom: 20px; } }
+@media (max-width: 1099px) {
+  .is-writing .notebooks-layout { display: flex !important; flex-direction: column; gap: 56px; }
+  .is-writing .notebooks-sidebar { order: 1; }
+}
+@media (max-width: 700px) {
+  :root:root :is(#view-academics, #view-study, #view-notebooks) .page-fact { margin-top: 12px; }
+  :root:root .shelf-open { grid-template-columns: minmax(0, 1fr); }
+  .shelf-state { grid-column: 1; }
+  .shelf-code { grid-row: auto; }
+  :root:root .study-pick label:first-child { flex: 0 0 116px; }
+  :root:root .study-pick label { flex: 1 1 200px; }
+  :root:root .study-pick select { width: 100%; }
+  :root:root .notebooks-writing, :root:root .notebooks-relations { grid-template-columns: minmax(0, 1fr); }
+  :root:root .notebooks-footer { position: static; padding-right: 0; }
+  :root:root:root #view-notebooks #notebooks-title { font-size: 1.6rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .study-stage.is-turning > * { animation: none; }
+  :root:root :is(#view-academics, #view-study, #view-notebooks) :is(button, i, .study-strip i::before) { transition: none; }
+  .study-strip i::before { transition: none; }
+}
+
+:root:root #view-study .learn-ktools label { display: flex; flex-wrap: wrap; flex: 0 1 auto; align-items: center; gap: 8px; }
+:root:root #view-study .learn-ktools label > span { white-space: nowrap; margin: 0; }
+:root:root #view-notebooks #notebooks-editor label { display: block; }
+:root:root #view-notebooks #notebooks-editor > label:first-child > span { display: block; }
+:root:root #view-study .learn-kind { font-size: 1rem; line-height: 1.2; }
+:root:root .notebooks-preview-pane .learn-md :is(h4, h5, h6) { margin: 0 0 8px; font-size: 1.3rem; }
+:root:root .notebooks-writing > label > span { display: block; margin-bottom: 8px; }
+/* Drawn at 12px inside a fixed grid; enlarged to read as 16px. */
+.study-map svg { zoom: 1.34; }
+:root:root:root .study-map-node rect { fill: var(--c-surface); stroke: var(--c-line); }
+:root:root:root .study-map-node.is-ready rect { fill: var(--c-ink); stroke: var(--c-ink); }
+:root:root:root .study-map-node.is-review rect { fill: var(--c-surface); stroke: var(--c-warn); stroke-width: 2.5; }
+:root:root:root .study-map-node:is(:hover, :focus-visible) rect { stroke: var(--c-red); stroke-width: 3; }
+:root:root:root .study-map-node :is(text, .study-map-num) { fill: var(--c-ink); }
+:root:root:root .study-map-node.is-ready :is(text, .study-map-num):not(.study-map-ext) { fill: var(--c-bg); }
+:root:root:root .study-map-node .study-map-ext { fill: var(--c-muted); }
+:root:root:root .study-map-edge { stroke: var(--c-muted); }
+:root:root:root .study-map-arrowhead { fill: var(--c-muted); }
+:root:root:root #view-study .learn-mini { min-height: 44px; padding: 0 8px; border: 0; background: none; color: var(--c-link); font: 650 1rem var(--font-body); text-decoration: underline; text-underline-offset: 4px; box-shadow: none; }
+:root:root #view-study .learn-prop { align-items: center; }
+:root:root #view-study .learn-prop input[type=checkbox] { width: 22px; height: 22px; margin: 0; }
+:root:root #view-study .learn-source { margin-left: 0; }
+:root:root #view-study .learn-source > summary { min-height: 44px; padding-top: 10px; }
+:root:root #view-study .learn-msg > strong { font-size: 1rem; }
+
+/* ═══ Assessments, Results ═══ */
+/* Assessments and Results: flat ground, one large line that says where things stand, rows instead of cards. */
+:is(#view-assessments, #view-results) { --rule: 1px solid var(--c-line); }
+:root:root :is(#view-assessments, #view-results) .view-title { margin: 8px 0 2px; font: 700 1rem/1.3 var(--font-body); letter-spacing: 0; color: var(--c-muted); }
+.marks-lead { margin-bottom: 32px; }
+.marks-fact { margin: 0; font: 600 1.6rem/1.08 var(--font-body); color: var(--c-ink); text-wrap: balance; overflow-wrap: anywhere; }
+.marks-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 10px; font-size: 1rem; color: var(--c-muted); }
+.marks-sub[hidden] { display: none; }
+:root:root .marks-action { min-height: 46px; margin: 0; padding: 0 20px; border: 0; border-radius: var(--r-inner); background: var(--c-red); color: var(--c-on-red); font: 700 1rem var(--font-body); cursor: pointer; transition: transform .2s var(--out), background-color .2s; }
+:root:root .marks-action:hover { background: var(--c-red-hover); }
+:root:root :is(.marks-action, .cgpa-bar, .assess-plan):active { transform: translateY(2px); }
+:root:root :is(.marks-link, .assess-plan) { min-height: 44px; padding: 0; border: 0; background: none; color: var(--c-link); font: 650 1rem var(--font-body); text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+:root:root .marks-section { margin: 0 0 8px; font: 700 1.25rem/1.2 var(--font-body); color: var(--c-ink); }
+
+/* The boxes go: a section is a rule and some room. */
+:root:root:root :is(#view-assessments, #view-results) .card, :root:root:root :is(#view-assessments, #view-results) .card:hover { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; }
+:root:root :is(#view-assessments, #view-results) :is(.scan-hint, .cgpa-hint, .cgpa-note, .totals, .empty-msg, .planner-list li, .cgpa-plan, .list-item, .list-item .info) { font-size: 1rem; line-height: 1.5; font-weight: 400; }
+:root:root:root :is(#view-assessments, #view-results) :is(input:not([type=checkbox]), select) { min-width: 0; min-height: 44px; margin: 0; padding: 8px 10px; border: 1px solid var(--c-line); border-radius: var(--r-inner); background: var(--c-surface); color: var(--c-ink); font: 500 1rem var(--font-body); }
+:root:root:root :is(#view-assessments, #view-results) :is(input, select):focus-visible { outline: 2px solid var(--c-link); outline-offset: 1px; box-shadow: none; }
+:root:root:root :is(#view-assessments, #view-results) input::placeholder { color: var(--c-muted); font-weight: 400; }
+/* A 24px box inside a 44px target. */
+:root:root:root #view-assessments input[type=checkbox] { appearance: none; position: relative; width: 44px; height: 44px; min-height: 0; margin: 0; padding: 0; border: 10px solid transparent; border-radius: 2px; background: var(--c-surface) padding-box; box-shadow: inset 0 0 0 1.5px var(--c-muted); cursor: pointer; }
+:root:root:root #view-assessments input[type=checkbox]:checked { background: var(--c-red) padding-box; box-shadow: none; }
+:root:root #view-assessments input[type=checkbox]:checked::after { content: ""; position: absolute; left: 8px; top: 3px; width: 6px; height: 12px; border: solid var(--c-on-red); border-width: 0 3px 3px 0; transform: rotate(45deg); }
+:root:root :is(#view-assessments, #view-results) :is(form label span, .handbook-field > span, .assess-asgn-heading) { font-size: 1rem; }
+:root:root :is(#view-assessments, #view-results) button[type=submit] { min-height: 46px; font-size: 1rem; }
+
+/* ── Assessments: what is due ─────────────────────────────── */
+.assess-queue { list-style: none; margin: 18px 0 0; padding: 0; border-top: var(--rule); }
+.assess-queue li { border-bottom: var(--rule); }
+:root:root .assess-queue button { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; align-items: center; gap: 4px 20px; width: 100%; min-height: 46px; margin: 0; padding: 6px 0; border: 0; background: none; color: var(--c-ink); font: 500 1rem var(--font-body); text-align: left; cursor: pointer; }
+.assess-queue strong { font-weight: 700; overflow-wrap: anywhere; }
+.queue-info { color: var(--c-muted); }
+.queue-when { font-weight: 700; }
+.assess-queue .is-late .queue-when { color: var(--c-link); }
+:is(.assess-queue button, .course-assess-card > summary):hover :is(strong, .course-assess-title) { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+
+/* ── Assessments: a row per course, opened for entry ──────── */
+:root:root .course-tracker-grid { display: block; margin: 0 0 20px; border-top: var(--rule); }
+:root:root:root #view-assessments .course-assess-card { border-bottom: var(--rule); }
+:root:root #view-assessments .course-assess-card > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 24px; min-height: 64px; margin: 0; padding: 8px 0; border: 0; cursor: pointer; list-style: none; }
+#view-assessments summary::-webkit-details-marker { display: none; }
+:root:root #view-assessments .course-assess-title { font-size: 1.2rem; font-weight: 700; line-height: 1.15; color: var(--c-ink); }
+:root:root #view-assessments .course-assess-sub { margin-top: 1px; font-size: 1rem; font-weight: 400; }
+:root:root #view-assessments .course-assess-badges { display: grid; grid-template-columns: 84px 130px 170px 24px; align-items: center; justify-content: end; gap: 0 18px; font-size: 1rem; font-variant-numeric: tabular-nums; }
+#view-assessments .course-assess-badges::after, #view-assessments .assess-form > summary::before, #view-assessments :is(#grade-panel, #manual-assessments-wrap) > summary::after { content: "+"; font: 500 1.7rem/1 var(--font-body); color: var(--c-link); text-align: center; transition: transform .3s var(--out); }
+#view-assessments .course-assess-card[open] .course-assess-badges::after, #view-assessments .assess-form[open] > summary::before, #view-assessments :is(#grade-panel, #manual-assessments-wrap)[open] > summary::after { transform: rotate(45deg); }
+.course-pips { display: flex; gap: 6px; height: 36px; }
+.course-pips i { position: relative; width: 14px; overflow: hidden; background: color-mix(in oklab, var(--c-ink) 14%, transparent); }
+.course-pips i::after { content: ""; position: absolute; inset: 0; background: var(--c-red); transform: scaleY(var(--v, 0)); transform-origin: 50% 100%; transition: transform .45s var(--out); }
+.course-pips.is-lab i::after { background: var(--c-olive); }
+.course-att { color: var(--c-muted); font-weight: 400; }
+.course-att[data-level=risk] { color: var(--c-bad); font-weight: 700; }
+:root:root:root #view-assessments .assess-rollup-pill { padding: 0; border: 0; border-radius: 0; background: none; color: var(--c-ink); font: 650 1rem var(--font-body); }
+
+.course-assess-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px 40px; padding: 4px 0 26px; }
+@keyframes marks-in { from { opacity: 0; transform: translateY(-6px); } }
+#view-assessments details[open] > :not(summary) { animation: marks-in .2s var(--out); }
+.assess-tests { grid-column: 1 / -1; }
+:root:root #view-assessments .assess-slot-row { display: grid; grid-template-columns: 110px 170px 140px minmax(0, 1fr) 190px; gap: 10px; padding: 4px 0; border: 0; }
+:root:root #view-assessments :is(.assess-slot-label, .sess-att-summary, .sess-history) { font-size: 1rem; }
+:root:root #view-assessments .assess-slot-label { color: var(--c-ink); font-weight: 700; }
+:root:root #view-assessments .assess-marks-pair { gap: 8px; }
+:root:root #view-assessments .assess-marks-pair span { font-size: 1rem; color: var(--c-muted); }
+:root:root:root #view-assessments :is(.assess-asgn-row, .sess-work-row).is-done input[type=text] { color: var(--c-muted); }
+:root:root:root #view-assessments .assess-marks-pair input { flex: 1; width: 100%; font-weight: 700; text-align: center; }
+:root:root #view-assessments .assess-asgn-wrap { margin: 0; padding: 0; border: 0; }
+:root:root #view-assessments .assess-asgn-heading { margin: 0 0 8px; font: 700 1.12rem var(--font-body); color: var(--c-ink); text-transform: none; }
+:root:root #view-assessments .sess-history ~ .assess-asgn-heading, :root:root #view-assessments .sess-att-row ~ .assess-asgn-heading { margin-top: 28px; }
+:root:root #view-assessments .assess-asgn-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px 6px; padding: 8px 0; border-bottom: var(--rule); }
+:root:root #view-assessments .assess-asgn-row > input[type=date] { grid-column: 2; grid-row: 2; width: 100%; }
+:root:root #view-assessments .assess-asgn-row > .assess-marks-pair { grid-column: 2; grid-row: 3; }
+:root:root #view-assessments .assess-asgn-row > .assess-asgn-del { grid-column: 3; grid-row: 1; }
+@media (min-width: 1181px) {
+  :root:root #view-assessments .assess-asgn-row > input[type=date] { grid-column: 2; width: 165px; }
+  :root:root #view-assessments .assess-asgn-row > .assess-marks-pair { grid-column: 2 / 4; grid-row: 2; justify-self: end; width: 170px; }
+}
+:root:root #view-assessments .assess-asgn-del { width: 44px; min-height: 44px; margin: 0; padding: 0; background: none; font-size: 1.4rem; }
+:root:root #view-assessments :is(.assess-asgn-add, .sess-add) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 165px); gap: 8px; margin-top: 12px; }
+:root:root #view-assessments .sess-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+:root:root:root #view-assessments :is(.assess-asgn-add, .sess-add) button { grid-column: 1 / -1; justify-self: start; min-height: 44px; margin: 0; padding: 0 18px; background: var(--c-mark); color: var(--c-on-mark); font-size: 1rem; }
+:root:root #view-assessments .sess-att-summary { margin: 0 0 12px; color: var(--c-ink); }
+:root:root #view-assessments .sess-att-summary.sess-risk { color: var(--c-bad); }
+:root:root #view-assessments .sess-att-row { gap: 8px; }
+:root:root:root #view-assessments .sess-att-row input { flex: 1 1 100%; }
+:root:root:root #view-assessments .sess-att-btn { flex: 1 1 auto; min-height: 44px; margin: 0; padding: 0 10px; border: 1px solid var(--c-line); background: var(--c-surface); color: var(--c-ink); font-size: 1rem; }
+:root:root:root #view-assessments .sess-att-btn:hover { background: var(--c-inner-hover); }
+:root:root:root #view-assessments .sess-att-btn.is-on { border-color: var(--c-ink); background: var(--c-mark); color: var(--c-on-mark); }
+:root:root:root #view-assessments .sess-history { margin-top: 10px; padding: 0; background: none; }
+:root:root #view-assessments .sess-history > summary { min-height: 44px; display: flex; align-items: center; font-size: 1rem; color: var(--c-link); }
+:root:root #view-assessments .sess-work-row { padding: 8px 0; border-bottom: var(--rule); }
+:root:root #view-assessments .sess-work-head { grid-template-columns: 44px auto minmax(0, 1fr) 44px; gap: 6px 10px; }
+:root:root:root #view-assessments .sess-kind { padding: 0; background: none; color: var(--c-muted); font-size: 1rem; }
+:root:root #view-assessments .sess-work-detail { grid-template-columns: minmax(0, 165px) minmax(0, 170px); gap: 8px; margin: 8px 0 0 50px; }
+
+/* Best CTs, target, and everything outside the course rows */
+:root:root:root #view-assessments :is(#grade-panel, #manual-assessments-wrap) { border-bottom: var(--rule); }
+:root:root #view-assessments :is(#grade-panel, #manual-assessments-wrap) > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; min-height: 56px; margin: 0; padding: 6px 0; border: 0; font: 700 1.15rem var(--font-body); color: var(--c-ink); cursor: pointer; list-style: none; }
+#view-assessments :is(#grade-panel, #manual-assessments-wrap) > summary::after { width: 24px; margin-left: auto; }
+:root:root:root #view-assessments :is(#grade-panel, #manual-assessments-wrap)[open] { padding-bottom: 24px; }
+@media (min-width: 900px) {
+  #grade-panel[open]::details-content { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 48px; align-items: start; }
+  #grade-panel .handbook-field { grid-column: 1; }
+  #grade-panel #ct-target { grid-column: 2; grid-row: 1 / span 3; }
+  #grade-panel #ct-target .handbook-field { grid-column: auto; }
+}
+:root:root #view-assessments :is(.handbook-field, form label) { display: block; width: auto; max-width: none; }
+:root:root:root #view-assessments :is(.handbook-field, form label) :is(select, input) { width: 100%; max-width: none; margin-bottom: 12px; }
+:root:root:root #view-assessments .ct-target { margin: 0; padding: 0; border: 0; background: none; }
+:root:root #view-assessments .ct-target-result { margin: 10px 0; font-size: 1.15rem; font-weight: 700; line-height: 1.3; color: var(--c-ink); }
+:root:root #view-assessments .planner-list { margin: 0; }
+:root:root #view-assessments .workspace-grid { gap: 32px 48px; }
+:root:root #view-assessments .list-item { padding: 12px 0; border: 0; border-bottom: var(--rule); border-radius: 0; background: none; }
+:root:root #view-assessments .list-item .badge { font-size: .9rem; }
+:root:root #view-assessments .list-item .actions button { border-radius: var(--r-inner); min-height: 44px; min-width: 44px; font-size: 1rem; }
+:root:root #view-assessments #mark-totals { margin-top: 14px; color: var(--c-ink); }
+:root:root #view-assessments .workspace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root:root #view-assessments .assess-form > summary { display: flex; align-items: center; gap: 10px; min-height: 52px; font: 700 1.05rem var(--font-body); color: var(--c-link); cursor: pointer; list-style: none; }
+.assess-form form { padding-top: 6px; }
+
+/* ── Results ──────────────────────────────────────────────── */
+:root:root #view-results #cgpa-min-note { margin-top: 14px; color: var(--c-bad); font-weight: 700; }
+:root:root #view-results .counts-row { display: flex; flex-wrap: wrap; gap: 6px 32px; margin: 10px 0 0; }
+#view-results .counts-row[hidden] { display: none !important; }
+:root:root:root #view-results .count-box { display: flex; flex-direction: row; align-items: baseline; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+:root:root #view-results .count-box .lbl { font-size: 1rem; }
+:root:root #view-results .count-box .num { font-size: 1.3rem; }
+.cgpa-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 32px 48px; align-items: start; }
+:root:root #view-results .cgpa-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 0; }
+:root:root #view-results .cgpa-tools h3 { margin: 0 0 8px; font: 700 1.25rem/1.2 var(--font-body); }
+:root:root #view-results #cgpa-target-form .form-row { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 10px; }
+:root:root #view-results #cgpa-target-form :is(label, button) { width: auto; max-width: none; margin: 0; }
+:root:root:root #view-results #cgpa-target { width: 100%; min-height: 48px; font-size: 1.25rem; font-weight: 700; }
+:root:root #view-results #cgpa-target-form button { min-height: 48px; padding: 0 22px; }
+:root:root #view-results .cgpa-plan { margin-top: 14px; color: var(--c-ink); }
+:root:root:root #view-results .cgpa-dropzone { padding: 16px; border: 2px dashed color-mix(in oklab, var(--c-ink) 45%, transparent); border-radius: var(--r-inner); background: none; text-align: left; transition: background-color .2s; }
+:root:root:root #view-results .cgpa-dropzone:is(:hover, .drag-over) { background: var(--c-surface); }
+:root:root #view-results .scan-dropzone-label { font-size: 1.05rem; font-weight: 700; }
+
+.cgpa-chart { position: relative; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; --bar: 150px; }
+:root:root .cgpa-bar { display: grid; grid-template-rows: 28px var(--bar) 34px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--c-muted); font: 600 1rem var(--font-body); white-space: nowrap; cursor: pointer; transition: transform .2s var(--out); }
+.cgpa-bar b { font-weight: inherit; white-space: nowrap; }
+.cgpa-bar > span { align-self: center; font-variant-numeric: tabular-nums; }
+.cgpa-bar-gpa { color: var(--c-ink); font-weight: 700; }
+.cgpa-bar i { position: relative; border-bottom: 2px solid var(--c-ink); background: color-mix(in oklab, var(--c-ink) 6%, transparent); }
+.cgpa-bar i::after { content: ""; position: absolute; inset: 0; background: color-mix(in oklab, var(--c-ink) 72%, var(--c-bg)); transform: scaleY(var(--v, 0)); transform-origin: 50% 100%; transition: transform .45s var(--out), background-color .2s; }
+.cgpa-bar:hover i::after { background: var(--c-ink); }
+:root:root .cgpa-bar[aria-selected=true] { color: var(--c-ink); font-weight: 700; }
+.cgpa-bar[aria-selected=true] i { border-color: var(--c-red); }
+.cgpa-bar[aria-selected=true] i::after { background: var(--c-red); }
+.cgpa-target-line { position: absolute; left: 0; right: 0; top: 28px; height: 0; border-top: 2px dashed var(--c-ink); transform: translateY(calc((1 - var(--v)) * var(--bar))); transition: transform .45s var(--out); pointer-events: none; }
+.cgpa-target-line[hidden] { display: none; }
+.cgpa-target-line span { position: absolute; right: 0; top: 4px; padding: 2px 8px; background: var(--c-mark); color: var(--c-on-mark); font-weight: 700; font-size: 1rem; }
+
+:root:root #view-results .cgpa-terms { margin-top: 18px; overflow-x: clip; }
+.cgpa-term-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-bottom: 8px; }
+:root:root #view-results .cgpa-term { overflow: visible; }
+:root:root #view-results .cgpa-term-name { margin: 0; font: 700 1.5rem/1.1 var(--font-body); color: var(--c-ink); }
+:root:root:root #view-results .cgpa-term-gpa { padding: 0; background: none; color: var(--c-ink); font: 700 1.1rem var(--font-body); }
+:root:root #view-results .cgpa-term-meta { margin: 0; font-size: 1rem; font-weight: 400; }
+:root:root #view-results .cgpa-scroll { padding: 0; }
+:root:root #view-results .cgpa-term > .cgpa-note { margin-top: 14px; padding: 0; }
+:root:root #view-results .cgpa-table { font-size: 1rem; }
+:root:root #view-results .cgpa-table :is(th, td) { padding: 4px 12px 4px 0; border-color: var(--c-line); overflow-wrap: normal; word-break: normal; }
+#view-results .cgpa-table :is(th, td.num) { white-space: nowrap; }
+:root:root #view-results .cgpa-table th { font: 600 1rem var(--font-body); letter-spacing: 0; text-transform: none; }
+#view-results .cgpa-table td:first-child { font-weight: 700; }
+:root:root:root #view-results .cgpa-table select { width: 100%; min-width: 128px; }
+#view-results .cgpa-table :is(th, td):is(:nth-child(3), :last-child) { text-align: right; }
+#view-results .cgpa-table :is(th, td):last-child { padding-right: 0; }
+
+@media (max-width: 1180px) {
+  .cgpa-layout { grid-template-columns: minmax(0, 1fr); }
+  :root:root #view-results .cgpa-tools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+}
+@media (max-width: 900px) {
+  .course-assess-body { grid-template-columns: minmax(0, 1fr); }
+  :root:root #view-assessments .workspace-grid { grid-template-columns: minmax(0, 1fr); }
+  :root:root #view-assessments .assess-slot-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); padding: 14px 0; border-bottom: var(--rule); }
+  :root:root #view-assessments .assess-slot-label { align-self: center; }
+  .assess-slot-row .assess-marks-pair { grid-column: 2; grid-row: 1; }
+  .assess-slot-row > input[type=text] { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  .marks-lead { margin-bottom: 28px; }
+  :root:root .assess-queue button { grid-template-columns: 92px minmax(0, 1fr); gap: 2px 12px; }
+  .queue-info { grid-column: 2; }
+  :root:root #view-assessments .course-assess-card > summary { grid-template-columns: minmax(0, 1fr); padding: 12px 0; }
+  :root:root #view-assessments .course-assess-badges { grid-template-columns: auto minmax(0, 1fr) 24px; justify-content: stretch; }
+  #view-assessments .course-assess-badges > .course-pips { grid-row: 1 / span 2; }
+  #view-assessments .course-assess-badges > .course-att, #view-assessments .course-assess-badges > .assess-rollup-pill { grid-column: 2; }
+  #view-assessments .course-assess-badges > .assess-rollup-pill { grid-row: 1; }
+  #view-assessments .course-assess-badges::after { grid-column: 3; grid-row: 1 / span 2; }
+  .cgpa-chart { gap: 0; --bar: 130px; }
+  .cgpa-bar i { margin-inline: 2px; }
+  :root:root .cgpa-bar { }
+  .cgpa-bar > span:last-child { white-space: normal; line-height: 1.1; }
+  #view-results .cgpa-table :is(th, td):last-child { display: none; }
+  :root:root #view-results .cgpa-table :is(th, td) { padding-right: 8px; }
+  :root:root:root #view-results .cgpa-table select { min-width: 104px; padding-inline: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(#view-assessments, #view-results) *, :is(#view-assessments, #view-results) *::before, :is(#view-assessments, #view-results) *::after { transition: none !important; animation: none !important; }
+}
+
+/* Short messages ("Class removed") on phones, where the header has no room for them */
+@media (max-width: 700px) {
+  :root:root #status.is-new { display: block; position: fixed; z-index: 60; left: 14px; right: 80px; bottom: calc(92px + env(safe-area-inset-bottom)); max-width: none; padding: 12px 14px; border-radius: 2px; background: #23282a; color: #fff; font-size: 1rem; white-space: normal; box-shadow: var(--slab-up); }
+}
+
+/* Headings that take focus after a page change: for screen readers, not a box to look at */
+:root:root h2[tabindex="-1"]:focus { outline: none; }

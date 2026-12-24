@@ -83,11 +83,15 @@
     access = new AbortController();
     const { signal } = access;
     let index;
-    try {
-      const reply = await window.PlannerAccount.fetchBooks({ signal });
-      if (!reply?.ok) return;
-      index = await reply.json();
-    } catch { return; }
+    for (const wait of [0, 2000, 8000]) {
+      if (wait) await new Promise(done => setTimeout(done, wait));
+      if (signal.aborted) return;
+      try {
+        const reply = await window.PlannerAccount.fetchBooks({ signal });
+        if (!reply || (!reply.ok && reply.status < 500)) return;
+        if (reply.ok) { index = await reply.json(); break; }
+      } catch { /* offline or a server hiccup: try again */ }
+    }
     if (signal.aborted || !Array.isArray(index) || !index.length) return;
     for (const book of index) {
       if (!terms.has(book.term)) terms.set(book.term, new Map());
@@ -103,6 +107,11 @@
 
   term.addEventListener("change", chooseTerm);
   document.addEventListener("planner:account-session", refresh);
+  // The session can be announced before this script loads.
+  if (window.PlannerAccount.ready()) refresh();
+  document.addEventListener("planner:view", event => {
+    if (event.detail === "academics" && panel.hidden) return refresh();
+  });
   window.CourseBooks = Object.freeze({
     available: () => !panel.hidden,
     focus() {

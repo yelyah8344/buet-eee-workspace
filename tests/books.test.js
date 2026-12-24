@@ -7,7 +7,7 @@ const chapters = ["10. First in manifest", "02. Second in manifest"].map(title =
   key: "L2-T2/EEE 205/" + title + ".pdf", term: "L-2 T-2", course: "EEE 205", title, size: 1,
 }));
 
-function setup(web = true) {
+function setup(web = true, alreadyKnown = false) {
   const listeners = new Map();
   function node() {
     const events = new Map();
@@ -25,8 +25,10 @@ function setup(web = true) {
   const bytes = new ArrayBuffer(1);
   const opened = [];
   const views = [];
-  let access = "signed-out";
+  let access = alreadyKnown ? "allowed" : "signed-out";
   let fileStatus = 200;
+  const listFailures = [];
+  let listRequests = 0;
   const document = {
     readyState: "loading",
     getElementById: id => ids.get(id),
@@ -44,12 +46,19 @@ function setup(web = true) {
     scripts: ["command-palette.js", "books.js"],
     globals: {
       document, PLANNER_WEB: web, AbortController,
+      setTimeout: fn => setImmediate(fn),
       Option: class { constructor(value) { this.value = value; } },
       PlannerAccount: {
+        ready: () => alreadyKnown,
         async fetchBooks({ bookKey }) {
           if (access === "signed-out") return null;
           if (access === "denied") return new Response(null, { status: 403 });
-          if (bookKey === undefined) return Response.json(chapters);
+          if (bookKey === undefined) {
+            listRequests++;
+            const failure = listFailures.shift();
+            if (failure === "offline") throw new TypeError("Failed to fetch");
+            return failure ? new Response(null, { status: failure }) : Response.json(chapters);
+          }
           assert.equal(bookKey, chapters[0].key);
           return new Response(fileStatus === 200 ? bytes : null, { status: fileStatus });
         },
@@ -64,6 +73,9 @@ function setup(web = true) {
       access = state;
       return document.dispatchEvent({ type: "planner:account-session" });
     },
+    visit: view => document.dispatchEvent({ type: "planner:view", detail: view }),
+    failList: (...failures) => listFailures.push(...failures),
+    listRequests: () => listRequests,
     denyFile() { fileStatus = 403; },
   };
 }
@@ -102,6 +114,37 @@ test("Books and its Ctrl+K entry appear only after the account session receives 
   await desktop.session("signed-out");
   assert.equal(desktop.opened[0].signal.aborted, true);
   assert.equal(desktop.window.CourseBooks.available(), false);
+});
+
+test("Books retries a failed list, and tries again when Academics opens", async () => {
+  const { ids, session, visit, failList, listRequests } = setup();
+  const panel = ids.get("course-books");
+  failList("offline", 503);
+  await session("allowed");
+  assert.equal(panel.hidden, false);
+  assert.equal(listRequests(), 3);
+  await visit("academics");
+  assert.equal(listRequests(), 3, "a loaded list is kept");
+
+  failList("offline", "offline", "offline");
+  await session("allowed");
+  assert.equal(panel.hidden, true);
+  await visit("results");
+  assert.equal(panel.hidden, true);
+  await visit("academics");
+  assert.equal(panel.hidden, false);
+
+  failList(403);
+  const before = listRequests();
+  await session("allowed");
+  assert.equal(listRequests(), before + 1, "a refusal is not retried");
+  assert.equal(panel.hidden, true);
+});
+
+test("Books loads when the account session was announced before books.js ran", async () => {
+  const { ids } = setup(true, true);
+  await new Promise(done => setImmediate(done));
+  assert.equal(ids.get("course-books").hidden, false);
 });
 
 test("Books passes in-memory bytes to the reader with downloads disabled and clears access on denial", async () => {

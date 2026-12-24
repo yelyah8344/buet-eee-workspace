@@ -542,6 +542,9 @@ grid on` }
       const name = !as && item.name !== null ? item.name : askName("Save file as", item.name ?? title(item));
       if (!name) return false;
       if (name !== item.name && library()?.scripts.some(file => file.name === name)) { say("A saved file already uses that name."); return false; }
+      return storeFile(item, name);
+    }
+    function storeFile(item, name) {
       const code = item.code.value;
       const saved = update(state => {
         const entry = { name, code, updated: Date.now() }, index = state.scripts.findIndex(file => file.name === name);
@@ -613,6 +616,17 @@ grid on` }
       if (file.size > 200 * 1024) { say("Scripts can hold up to 200 KB."); return; }
       file.text().then(text => openDraft(text.replace(/\r\n?/g, "\n"))).catch(error => say(error.message));
     };
+    // Before the app restarts for an update: scripts without a name get a free one.
+    document.addEventListener("planner:save-work", event => {
+      for (const item of docs.filter(dirty)) {
+        let name = item.name;
+        for (let n = 1; name === null; n++) {
+          const free = "Untitled" + (n > 1 ? n : "");
+          if (!library()?.scripts.some(file => file.name === free)) name = free;
+        }
+        if (!storeFile(item, name)) event.detail.unsaved.push("your Numeric Lab script " + title(item));
+      }
+    });
     // A restored backup replaces the saved files. Unsaved edits stay open.
     document.addEventListener(numeric.key + "-restored", () => {
       const scripts = library()?.scripts;

@@ -10,7 +10,7 @@ A student-made project for BUET EEE students, independent of BUET and the EEE de
 
 Run the downloaded setup file, then open **BUET EEE Workspace** from the Start menu. The installer is unsigned.
 
-The app looks for a new version when it starts. You can also press **Settings → About → Check for updates**.
+The app looks for a new version when it starts and while it is open. A new version has to be installed before you carry on; if you are offline, the app works as usual. You can also press **Settings → About → Check for updates**.
 
 ## What the app does
 

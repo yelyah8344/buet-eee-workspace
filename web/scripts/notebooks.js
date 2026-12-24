@@ -508,6 +508,14 @@
         input.focus();
       });
     }
+    // Before the app restarts for an update.
+    document.addEventListener("planner:save-work", event => {
+      if (!draft || !dirty) return;
+      try {
+        draft = structuredClone(save({ ...draft, title: draft.title.trim() || "Untitled page" }));
+        dirty = false;
+      } catch { event.detail.unsaved.push("your notebook page"); }
+    });
     $("notebooks-editor").addEventListener("submit", event => {
       event.preventDefault();
       try {

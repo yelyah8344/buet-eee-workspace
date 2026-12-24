@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { boot } = require("./harness");
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const plain = value => JSON.parse(JSON.stringify(value));
 
 function store({ bootData, storage = {}, failSave = false } = {}) {
   const saves = [];
@@ -298,4 +299,22 @@ test("website: an import that runs out of storage puts the whole planner back", 
   for (const [key, value] of Object.entries(storage)) assert.equal(to.localStorage.getItem(key), value);
   assert.equal(reloads, 1);
   assert.match(alerts[0], /put back as it was[\s\S]*storage is full/);
+});
+
+test("a deleted record does not come back from an old mirror after a reload", async () => {
+  const first = store({
+    bootData: { status: "ok", rev: 5, data: { bsd_keep: "file" } },
+    storage: { bsd_deleted: "stale", bsd_store_rev: "3", other: "untouched" },
+  });
+  assert.equal(first.ls.getItem("bsd_deleted"), null);
+  assert.equal(first.ls.getItem("other"), "untouched");
+  first.S.setItem("bsd_keep", "edited");
+  // Reload before the save: the mirror is newer than the file and wins.
+  const second = store({ bootData: { status: "ok", rev: 5, data: { bsd_keep: "file" } }, storage: Object.fromEntries(first.ls.map) });
+  assert.deepEqual(plain(second.S.snapshot()), { bsd_keep: "edited" });
+});
+
+test("recovery from a missing file says so", () => {
+  const { S } = store({ bootData: { status: "recovered", rev: 3, data: { bsd_x_v1: "b" }, source: "C:\\d\\b.json", aside: null } });
+  assert.equal(S.notice(), "Your data file was missing. Restored from C:\\d\\b.json.");
 });

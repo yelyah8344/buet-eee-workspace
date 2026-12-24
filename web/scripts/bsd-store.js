@@ -97,7 +97,7 @@
     if (!boot) return "";
     if (boot.status === "error") return "Planner data is not being saved to a file: " + boot.message;
     if (boot.status !== "recovered" && boot.status !== "corrupt") return "";
-    const head = "Your data file was damaged and was kept as " + boot.aside + ". ";
+    const head = boot.aside ? "Your data file was damaged and was kept as " + boot.aside + ". " : "Your data file was missing. ";
     if (source === "backup") return head + "Restored from " + boot.source + ".";
     if (data.size) return head + "Restored from the app's internal copy, which had your latest changes.";
     return head + "No readable copy was found, so the planner started empty. Use Import to restore a backup.";
@@ -131,12 +131,19 @@
     }
   }
 
+  // Makes the mirror match the data exactly. A leftover key would look like a real record as soon as
+  // the mirror is newer than the file, and bring a deleted record back.
   function mirrorAll() {
     if (!ls) return;
+    for (const key of readLocal().keys()) if (!data.has(key)) mirror(key, null);
     for (const [key, value] of data) mirror(key, value);
   }
 
   let saving = false, retryTimer = 0, inFlight;
+  // Set while an import runs with a data file: { before, keys, committing }. Nothing reaches the file
+  // until commit, nor the mirror until the file has it, so stopping midway leaves the old planner.
+  let held = null;
+  let frozen = false;
   function report(message) {
     const text = "Could not save planner data: " + message;
     console.error(text);
@@ -152,7 +159,7 @@
 
   function persist() {
     if (saving) return inFlight;
-    if (!fileMode || !dirty) return;
+    if (!fileMode || !dirty || (held && !held.committing)) return;
     saving = true;
     dirty = false;
     const wasMigrate = migrate;
@@ -182,17 +189,58 @@
     key = String(key);
     if (value !== null) value = String(value);
     if (value === null ? !data.has(key) : data.get(key) === value) return;
+    if (frozen) { report("close and reopen the app first."); throw new Error("The planner must be reopened."); }
     if (!fileMode) writeLocal(key, value); // throws before anything changes in memory
     if (value === null) data.delete(key); else data.set(key, value);
     rev++;
-    if (fileMode) mirror(key, value);
     dirty = true;
+    if (held) { held.keys.add(key); persist(); return; }
+    if (fileMode) mirror(key, value);
     persist();
-    // Account sync (website) listens for this to upload changes.
+    announce(key);
+  }
+
+  // Account sync (website) listens for this to upload changes.
+  function announce(key) {
     try { document.dispatchEvent(new CustomEvent("planner:store-change", { detail: { key } })); } catch {}
   }
 
+  // An import with a data file: begin, write as usual, then commit or rollback.
+  function begin() {
+    if (!fileMode) throw new Error("There is no data file to save to.");
+    if (held) throw new Error("Another import is still being saved.");
+    held = { before: new Map(data), keys: new Set(), committing: false };
+  }
+
+  // Resolves once the file holds the import. If it cannot be saved, the old planner is put back first.
+  async function commit() {
+    held.committing = true;
+    while (dirty || saving) {
+      if (await persist() === false) {
+        const reload = rollback();
+        throw Object.assign(new Error("The planner could not be saved on this PC."), { rolledBack: true, reload });
+      }
+    }
+    const { keys } = held;
+    held = null;
+    mirrorAll();
+    for (const key of keys) announce(key);
+  }
+
+  // Returns false when a reload would not show the old planner, because only the data file has it.
+  function rollback() {
+    data = held.before;
+    held = null;
+    rev++; // newer than anything the import may have written
+    dirty = true;
+    mirrorAll();
+    persist();
+    frozen = !mirrorOk;
+    return mirrorOk;
+  }
+
   async function replaceSnapshot(next, preserve) {
+    if (held) throw new Error("An import is still being saved.");
     const before = data, beforeRev = rev;
     const replacement = new Map([...before].filter(([key]) => preserve.has(key)));
     for (const [key, value] of Object.entries(next)) {
@@ -223,7 +271,6 @@
         throw new Error("The synced copy could not be saved on this PC.");
       }
     }
-    for (const key of before.keys()) if (!data.has(key)) mirror(key, null);
     mirrorAll();
   }
 
@@ -232,7 +279,7 @@
     setItem: (key, value) => write(key, value),
     removeItem: key => write(key, null),
     snapshot: () => Object.fromEntries(data),
-    replaceSnapshot,
+    replaceSnapshot, begin, commit, rollback,
     status: () => ({ fileMode, boot: boot?.status || "none", source, notice, rev, pending: dirty || saving }),
     notice: () => notice
   });

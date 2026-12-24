@@ -1448,24 +1448,63 @@ URL.revokeObjectURL(url);
 setStatus("Data exported.");
 }
 
-// A failed import must not leave old and new data mixed. The import itself is synchronous, so a
-// storage error it causes on the website is reported before it ends.
+// A failed import must not leave old and new data mixed. On the website the import is synchronous, so a
+// storage error it causes is reported before it ends. On Windows it counts only once the file is saved.
 var storageFailure="";
 document.addEventListener("planner:storage-error",function(e){storageFailure=e.detail;});
+function importUndone(reason,reload){
+alert("The import failed, so your planner was put back as it was."+(reload?"":" Close and reopen the app to continue.")+"\n\n"+(storageFailure||reason));
+if(reload)location.reload();
+}
 function undoImport(before,reason){
-BSDStore.replaceSnapshot(before,new Set()).then(function(){
-alert("The import failed, so your planner was put back as it was.\n\n"+(storageFailure||reason));
-location.reload();
-},function(err){setStatus("The import failed and your planner could not be put back: "+err.message);});
+BSDStore.replaceSnapshot(before,new Set()).then(function(){importUndone(reason,true);},
+function(err){setStatus("The import failed and your planner could not be put back: "+err.message);});
+}
+
+// Backup sections that belong to other scripts. A field missing from the file keeps its current value.
+var BACKUP_SECTIONS=[
+["planner",function(){return tools;}],
+["sessional",function(){return window.Sessional;}],
+["cgpa",function(){return window.CGPA;}],
+["study",function(){return window.Study;}],
+// Study tutor: lessons, knowledge map, flashcards (FSRS), tutor settings and prompts.
+// Provider API keys are never in a backup: they live outside planner data (learn-keys.bin / IndexedDB).
+["learn",function(){return window.LearnStore;}],
+["examPrep",function(){return window.ExamPrep;}],
+["notebooks",function(){return window.Notebooks;}],
+["projects",function(){return window.PlannerProjects;}],
+["careerResearch",function(){return window.CareerResearch;}],
+["revisionCards",function(){return window.RevisionCards;}],
+["ctArchive",function(){return window.CtArchive;}]
+];
+function isPlainObject(x){return !!x&&typeof x==="object"&&!Array.isArray(x);}
+// Throws when a section is damaged; restoring it would drop the records already here.
+function checkSections(data){
+BACKUP_SECTIONS.forEach(function(entry){
+var name=entry[0],owner=entry[1]();
+if(data[name]===undefined||!owner)return;
+if(!isPlainObject(data[name]))throw new Error("Invalid "+name+" section.");
+var current=owner.getBackup();
+Object.keys(current).forEach(function(field){
+if(data[name][field]!==undefined&&Array.isArray(current[field])&&!Array.isArray(data[name][field]))throw new Error("Invalid "+field+" list in the "+name+" section.");
+});
+});
+}
+function restoreSections(data){
+BACKUP_SECTIONS.forEach(function(entry){
+var name=entry[0],owner=entry[1]();
+if(data[name]===undefined||!owner)return;
+if(owner.restoreBackup(Object.assign({},owner.getBackup(),data[name]))===false)throw new Error("The "+name+" section could not be restored.");
+});
 }
 
 function importData(file){
 var reader=new FileReader();
 reader.onload=function(e){
-var before=null;
+var before=null,holding=false;
 try{
 var data=JSON.parse(e.target.result);
-if(!data||typeof data!=="object"){setStatus("Invalid JSON structure.");return;}
+if(!isPlainObject(data)){setStatus("Invalid JSON structure.");return;}
 if(data.version!==STORAGE_VERSION){setStatus("Version mismatch (expected "+STORAGE_VERSION+", got "+data.version+").");return;}
 
 // Validate routine entries if present
@@ -1491,94 +1530,81 @@ return true;
 function validateMarks(arr,label){
 for(var i=0;i<arr.length;i++){
 var mk=arr[i];
-if(typeof mk.earned!=="number"||typeof mk.total!=="number"||mk.total<=0||mk.earned<0||mk.earned>mk.total)
+if(!mk||typeof mk.earned!=="number"||typeof mk.total!=="number"||mk.total<=0||mk.earned<0||mk.earned>mk.total)
 {setStatus("Invalid mark in "+label+" at index "+i+".");return false;}
 if(!validateDateStr(mk.date)){setStatus("Invalid mark date in "+label+" at index "+i+".");return false;}
 }
 return true;
 }
 
-if(data.semesters){
+function validateAssignments(arr,label){
+for(var i=0;i<arr.length;i++){
+var a=arr[i];
+if(!a||typeof a.id!=="string"||typeof a.course!=="string"||typeof a.title!=="string"){setStatus("Invalid assignment in "+label+" at index "+i+".");return false;}
+if(a.date&&!validateDateStr(a.date)){setStatus("Invalid assignment date in "+label+" at index "+i+".");return false;}
+}
+return true;
+}
+var validators={routine:validateRoutine,events:validateEvents,marks:validateMarks,assignments:validateAssignments};
+// A field may be left out (what is stored stays), but one that is present must be a valid list.
+function validateFields(record,label){
+return Object.keys(validators).every(function(field){
+if(record[field]===undefined)return true;
+if(!Array.isArray(record[field])){setStatus("Invalid "+field+" list in "+label+".");return false;}
+return validators[field](record[field],label);
+});
+}
+
+if(data.semesters!==undefined){
 // New format with all semesters
-for(var s=0;s<SEM_ORDER.length;s++){
-var id=SEM_ORDER[s];
-var sd=data.semesters[id];
-if(!sd)continue;
-if(sd.routine&&!validateRoutine(sd.routine,id))return;
-if(sd.events&&!validateEvents(sd.events,id))return;
-if(sd.marks&&!validateMarks(sd.marks,id))return;
+if(!isPlainObject(data.semesters)){setStatus("Invalid semesters section.");return;}
+var ids=Object.keys(data.semesters);
+for(var s=0;s<ids.length;s++){
+if(SEM_ORDER.indexOf(ids[s])===-1){setStatus("Unknown semester "+ids[s]+".");return;}
+if(!isPlainObject(data.semesters[ids[s]])){setStatus("Invalid semester record "+ids[s]+".");return;}
+if(!validateFields(data.semesters[ids[s]],ids[s]))return;
 }
 }else{
 // Legacy format (single semester, import into L2T2)
 if(!Array.isArray(data.routine)||!Array.isArray(data.events)||!Array.isArray(data.marks)){setStatus("Missing required arrays.");return;}
-if(!validateRoutine(data.routine,"import"))return;
-if(!validateEvents(data.events,"import"))return;
-if(!validateMarks(data.marks,"import"))return;
+if(!validateFields(data,"import"))return;
 }
+checkSections(data);
+if(data.tuitions!==undefined&&!(Array.isArray(data.tuitions)&&data.tuitions.every(isPlainObject))){setStatus("Invalid tuitions list.");return;}
 
 if(data["planner:circuit-lab"]!==undefined&&window.CircuitLab){window.CircuitLab.validateBackup(data["planner:circuit-lab"]);}
 if(data["planner:numlab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.numeric.validateBackup(data["planner:numlab"]);}
 if(data["planner:cpp-lab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.cpp.validateBackup(data["planner:cpp-lab"]);}
-if(!confirm("This will replace all current data. Continue?"))return;
-before=BSDStore.snapshot();
+if(!confirm("This will replace your current data with what is in the file. Anything the file leaves out stays as it is. Continue?"))return;
 storageFailure="";
+if(BSDStore.status().fileMode){BSDStore.begin();holding=true;}
+else before=BSDStore.snapshot();
 
-if(data.semesters){
-// Import all semesters
-SEM_ORDER.forEach(function(id){
-var sd=data.semesters[id];
-if(!sd)return;
+// Lists the file leaves out are not touched.
+function saveFields(id,record){
 var keys=semKeys(id);
-save(keys.routine,sd.routine||[]);
-save(keys.events,sd.events||[]);
-save(keys.marks,sd.marks||[]);
-save(keys.assignments,sd.assignments||[]);
-});
-// Import active semester if specified
-if(data.activeSemester&&SEMESTERS[data.activeSemester]){
-activeSemester=data.activeSemester;
-try{BSDStore.setItem("bsd_active_sem_v1",activeSemester);}catch(e){}
-}else{
-activeSemester=DEFAULT_SEMESTER;
-try{BSDStore.setItem("bsd_active_sem_v1",activeSemester);}catch(e){}
+Object.keys(keys).forEach(function(field){if(record[field]!==undefined)save(keys[field],record[field]);});
 }
+if(data.semesters!==undefined){
+// Import all semesters
+Object.keys(data.semesters).forEach(function(id){saveFields(id,data.semesters[id]);});
+// Import active semester if specified
+if(SEM_ORDER.indexOf(data.activeSemester)!==-1)activeSemester=data.activeSemester;
+}else{
+// Legacy import into L2T2
+activeSemester="L2T2";
+saveFields("L2T2",data);
+}
+try{BSDStore.setItem("bsd_active_sem_v1",activeSemester);}catch(e){}
 // Load active semester data into state
 var keys=semKeys(activeSemester);
 routine=load(keys.routine);
 events=load(keys.events);
 marks=load(keys.marks);
 assignments=load(keys.assignments);
-}else{
-// Legacy import into L2T2
-activeSemester="L2T2";
-try{BSDStore.setItem("bsd_active_sem_v1","L2T2");}catch(e){}
-routine=data.routine;
-events=data.events;
-marks=data.marks;
-assignments=Array.isArray(data.assignments)?data.assignments:[];
-var keys=semKeys("L2T2");
-save(keys.routine,routine);
-save(keys.events,events);
-save(keys.marks,marks);
-save(keys.assignments,assignments);
-}
 
-if(data.planner!==undefined){
-tools.restoreBackup(data.planner);
-renderedGradeSemester=undefined;
-}
-if(data.sessional!==undefined&&window.Sessional){window.Sessional.restoreBackup(data.sessional);}
-if(data.cgpa!==undefined&&window.CGPA){window.CGPA.restoreBackup(data.cgpa);window.CGPA.render();}
-if(data.study!==undefined&&window.Study){window.Study.restoreBackup(data.study);window.Study.render();}
-// Study tutor: lessons, knowledge map, flashcards (FSRS), tutor settings and prompts.
-// Provider API keys are never in a backup: they live outside planner data (learn-keys.bin / IndexedDB).
-if(data.learn!==undefined&&window.LearnStore){window.LearnStore.restoreBackup(data.learn);}
-if(data.examPrep!==undefined&&window.ExamPrep){window.ExamPrep.restoreBackup(data.examPrep);}
-if(data.notebooks!==undefined&&window.Notebooks){window.Notebooks.restoreBackup(data.notebooks);}
-if(data.projects!==undefined&&window.PlannerProjects){window.PlannerProjects.restoreBackup(data.projects);}
-if(data.careerResearch!==undefined&&window.CareerResearch){window.CareerResearch.restoreBackup(data.careerResearch);}
-if(data.revisionCards!==undefined&&window.RevisionCards){window.RevisionCards.restoreBackup(data.revisionCards);}
-if(data.ctArchive!==undefined&&window.CtArchive){window.CtArchive.restoreBackup(data.ctArchive);}
+restoreSections(data);
+if(data.planner!==undefined)renderedGradeSemester=undefined;
 if(data["planner:circuit-lab"]!==undefined&&window.CircuitLab){window.CircuitLab.restoreBackup(data["planner:circuit-lab"],true);}
 if(data["planner:numlab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.numeric.restoreBackup(data["planner:numlab"],true);}
 if(data["planner:cpp-lab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.cpp.restoreBackup(data["planner:cpp-lab"],true);}
@@ -1587,8 +1613,29 @@ if(window.TUITIONS&&window.TUITIONS.setAll){window.TUITIONS.setAll(data.tuitions
 else{save("bsd_tuitions_v1",data.tuitions);}
 }
 if(storageFailure)throw new Error(storageFailure);
+if(holding){
+holding=false;
+setStatus("Saving the imported data...");
+BSDStore.commit().then(importDone,function(err){importUndone(err.message,err.reload);})
+.catch(function(err){setStatus("Import error: "+err.message);});
+}else{
 before=null; // everything is stored; a drawing error below must not undo it
+importDone();
+}
+}catch(err){
+if(holding)importUndone(err.message,BSDStore.rollback());
+else if(before)undoImport(before,err.message);
+else setStatus("Import error: "+err.message);
+}
+};
+reader.onerror=function(){setStatus("File read error.");};
+reader.readAsText(file);
+}
 
+// Runs only once every imported record is stored.
+function importDone(){
+if(window.CGPA)window.CGPA.render();
+if(window.Study)window.Study.render();
 populateSemesterSelect();
 populateCourseSelects();
 updateHeaderSubtitle();
@@ -1601,13 +1648,6 @@ renderOverview();
 // Once everything is restored, so every view (Study, lessons, knowledge map) redraws from it.
 document.dispatchEvent(new Event("planner:backup-restored",{bubbles:true}));
 setStatus("Data imported successfully.");
-}catch(err){
-if(before)undoImport(before,err.message);
-else setStatus("Import error: "+err.message);
-}
-};
-reader.onerror=function(){setStatus("File read error.");};
-reader.readAsText(file);
 }
 
 /* ── Form Handlers ── */

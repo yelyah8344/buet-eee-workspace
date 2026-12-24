@@ -1,16 +1,17 @@
 /* Welcome card and guided tutorials on the real UI.
-   - First launch: one short card saying the Guide button shows what to do where.
-   - Section guides: each tab (and each Study sub-tab) has its own splash and
-     steps, opened from the floating "Guide" button on that page.
+   - First launch: one short card saying the Help button shows what to do where.
+   - Page splash: the first visit to each page (and Study sub-tab) opens its
+     splash. The floating "Help" button opens it again, with the steps.
    Steps spotlight an actual control. "click" steps wait for the user to press
    it; the others say what to type or do there and go on with Next.
    The welcome shows once, remembered in BSDStore key bsd_welcome_seen_v1 (a
-   device preference, not part of the JSON export).
-   It reads and writes only that key, so planner data is untouched. */
+   device preference, not part of the JSON export). Seen splashes are kept in
+   localStorage only, outside planner data, so sync and backups never carry them. */
 (function () {
   "use strict";
 
   const KEY = "bsd_welcome_seen_v1";
+  const PAGES_KEY = "planner:help-seen"; // JSON list of section ids, or "off"
   const nav = v => `nav [data-view="${v}"]`;
   const sub = t => `[data-study-tab="${t}"]`;
 
@@ -51,7 +52,7 @@
           text: "Tick what you want reminders for. Press <b>Send test notification</b> to check they reach you." },
         { target: "#semester-select", title: "Pick your term",
           text: "Everything (routine, tests, courses) follows the term chosen here. Switch it when a new term starts." },
-        { target: '[data-view="settings"]', title: "Back up your data",
+        { target: '[data-view="settings"]', fallback: "nav .nav-more", title: "Back up your data",
           text: "Open <b>Settings</b> to save or restore a JSON backup." }
       ] },
 
@@ -141,8 +142,8 @@
       steps: [
         { target: ".code-lab-tablist", title: "Choose a lab",
           text: "Use Numeric Lab for calculations and plots after you sign in. On the website, choose C/C++ Lab to compile and run a program." },
-        { target: ".code-lab-panel:not([hidden]) [data-code-examples]", optional: true, title: "Start with an example",
-          text: "Pick an example (in Numeric Lab, it is on the Home tab), then run it. Use Save to keep a copy." }
+        { target: ".code-lab-panel:not([hidden]) [data-code-examples]", fallback: "#num-panel .cl-gate", title: "Start with an example",
+          text: "Pick an example (in Numeric Lab, sign in first, then look on the Home tab) and run it. Use Save to keep a copy." }
       ] },
 
     { id: "notebooks", view: "notebooks", icon: "study", name: "Notebooks",
@@ -241,6 +242,16 @@
 
   const seen = () => { try { return window.BSDStore?.getItem(KEY) === "1"; } catch { return false; } };
   const markSeen = () => { try { window.BSDStore?.setItem(KEY, "1"); } catch { /* storage blocked */ } };
+  let pages; // section ids whose splash was seen; null when the user turned splashes off
+  try {
+    const saved = localStorage.getItem(PAGES_KEY);
+    const list = saved === "off" ? null : JSON.parse(saved || "[]");
+    pages = list && new Set(Array.isArray(list) ? list : []);
+  } catch { pages = new Set(); }
+  function savePages(value) {
+    if (value === "off") pages = null;
+    try { localStorage.setItem(PAGES_KEY, pages ? JSON.stringify([...pages]) : "off"); } catch { /* storage blocked: once per visit */ }
+  }
   const visible = el => el && el.getClientRects().length > 0 && !el.closest("[hidden]");
   const reduceMotion = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const shortName = sec => sec.name.replace("Study · ", "");
@@ -306,8 +317,8 @@
         <p class="wt-kicker">BUET EEE</p>
         <h2 id="wt-title">Welcome to<br>BUET EEE Workspace</h2>
         <p class="wt-note">A student-made project. Not an official site of BUET or the EEE department.</p>
-        <p class="wt-lead">Need help on any page? Press the <b>Guide</b> button in the bottom corner. It shows you what to do, and where.</p>
-        <div class="wt-guide-demo" aria-hidden="true"><span class="wt-guide-q">?</span><span>Guide</span></div>
+        <p class="wt-lead">Need help on any page? Press the <b>Help</b> button in the bottom corner. It shows you what to do, and where.</p>
+        <div class="wt-guide-demo" aria-hidden="true"><span class="wt-guide-q">?</span><span>Help</span></div>
         <div class="wt-actions">
           <button type="button" class="wt-primary" data-wt="close">Got it</button>
         </div>`;
@@ -316,20 +327,21 @@
       html = `
         <div class="wt-glow" aria-hidden="true"></div>
         <div class="wt-icon" aria-hidden="true">${svg(sec.icon)}</div>
-        <p class="wt-kicker">Guide</p>
+        <p class="wt-kicker">Help</p>
         <h2 id="wt-title">${sec.name}</h2>
         <p class="wt-lead">${sec.lead}</p>
         <ol class="wt-learn">${stepsOf(sec).map((s, i) => `<li style="--i:${i}">${s.title}</li>`).join("")}</ol>
         <div class="wt-actions">
-          <button type="button" class="wt-primary" data-wt="next">Start guide</button>
+          <button type="button" class="wt-primary" data-wt="next">Show me how</button>
           <button type="button" class="wt-ghost" data-wt="close">Not now</button>
-        </div>`;
+        </div>
+        ${item.first ? `<button type="button" class="wt-link wt-end" data-wt="quiet">Don’t show these on other pages</button>` : ""}`;
     } else {
       html = `
         <div class="wt-glow" aria-hidden="true"></div>
         <div class="wt-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="wt-tick" d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
         <h2 id="wt-title">That’s ${shortName(item.sec)}</h2>
-        <p class="wt-lead">Press <b>Guide</b> on this page any time to see it again.</p>
+        <p class="wt-lead">Press <b>Help</b> on this page any time to see it again.</p>
         <div class="wt-actions"><button type="button" class="wt-primary" data-wt="close">Done</button></div>`;
     }
     card.innerHTML = html;
@@ -477,6 +489,7 @@
       const a = b.dataset.wt;
       if (a === "next") go(idx + 1);
       else if (a === "back") go(idx - 1);
+      else if (a === "quiet") { savePages("off"); close(); }
       else close();
     });
     document.addEventListener("keydown", onKey, true);
@@ -495,14 +508,23 @@
     go(0);
   }
 
-  function openSection(id) {
+  function openSection(id, first = false) {
     if (root) return;
     const sec = SECTIONS.find(s => s.id === id) || currentSection();
+    if (pages && !pages.has(sec.id)) { pages.add(sec.id); savePages(); }
     plan = buildSection(sec);
+    plan[0].first = first;
     mount();
     goTo(sec);
     idx = 0; lastIdx = 0;
     go(0);
+  }
+
+  // First visit to a page: show its splash, unless something else is already open on top of it.
+  function firstVisit() {
+    if (root || !seen() || document.querySelector("dialog[open]")) return;
+    const sec = currentSection();
+    if (sec.view === activeView() && pages && !pages.has(sec.id)) openSection(sec.id, true);
   }
 
   function currentSection() {
@@ -520,7 +542,7 @@
       g.type = "button";
       g.id = "wt-guide";
       g.className = "wt-guide";
-      g.innerHTML = `<span class="wt-guide-q" aria-hidden="true">?</span><span class="wt-guide-label">Guide</span>`;
+      g.innerHTML = `<span class="wt-guide-q" aria-hidden="true">?</span><span class="wt-guide-label">Help</span>`;
       const label = () => { const s = currentSection(); g.title = "How " + s.name + " works"; g.setAttribute("aria-label", g.title); };
       label();
       document.addEventListener("planner:view", label);
@@ -532,7 +554,12 @@
 
   function start() {
     addButtons();
-    if (!seen()) setTimeout(open, 250);
+    setTimeout(() => { if (seen()) firstVisit(); else open(); }, 250);
+    // "Sign in" buttons press the Settings tab themselves. Those users came to sign in, so no splash.
+    let bySite = false;
+    document.addEventListener("click", e => { bySite = !e.isTrusted && Boolean(e.target.closest?.('[data-view="settings"]')); }, true);
+    document.addEventListener("planner:view", e => { if (!(bySite && e.detail === "settings")) setTimeout(firstVisit, 0); });
+    document.addEventListener("click", e => { if (e.target.closest?.("[data-study-tab]")) setTimeout(firstVisit, 0); });
   }
 
   window.PlannerWelcome = { open, openSection, sections: SECTIONS, KEY };

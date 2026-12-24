@@ -277,7 +277,8 @@
 :root:root:root :is(input, textarea):not(#_)::placeholder { color: var(--c-muted); opacity: 1; }
 
 /* Guide button: a plain square, no glow */
-:root:root .wt-guide, :root:root .wt-guide:is(:hover, :focus-visible) { border-radius: 0; box-shadow: none; transform: none; }
+:root:root .wt-guide, :root:root .wt-guide:is(:hover, :focus-visible), :root:root .wt-guide-demo { border-radius: 0; box-shadow: none; transform: none; }
+:root:root .wt-guide-demo { gap: 4px; animation: none; }
 :root:root .wt-guide-q { border-radius: 0; background: none; font-weight: 600; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -622,7 +623,7 @@
 
 /* Picked questions: a bar that stays in reach */
 :root:root:root #view-practice #exam-save-set {
-  position: sticky; bottom: 14px; z-index: 5; display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 24px; padding: 14px 84px 14px 18px;
+  position: sticky; bottom: 14px; z-index: 5; display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 24px; padding: 14px 130px 14px 18px;
   border-radius: 2px; background: var(--c-mark); color: var(--c-on-mark); animation: tp-up .3s var(--out);
 }
 :root:root #exam-save-set p { flex: 1 0 auto; align-self: center; margin: 0; font-weight: 700; color: inherit; }
@@ -772,7 +773,8 @@
   .exam-pages .planner-button { flex: 1; }
   :root:root #view-practice .exam-pages .planner-button { padding: 0 2px; }
   :root:root:root #view-practice #exam-save-set { bottom: calc(82px + env(safe-area-inset-bottom)); padding: 14px; }
-  body:has(#view-practice.active #exam-save-set:not([hidden])) .wt-guide { display: none; }
+  /* Help sits just above the picked-questions bar (256px tall here) instead of over its buttons. */
+  :root:root body:has(#view-practice.active #exam-save-set:not([hidden])) .wt-guide { bottom: calc(346px + env(safe-area-inset-bottom)); }
   .rev-stack { width: calc(100% - 26px); margin-left: 0; }
   .rev-controls { grid-template-columns: 1fr; }
   :root:root .engineering-picker-bar input { flex: 1 1 100%; }

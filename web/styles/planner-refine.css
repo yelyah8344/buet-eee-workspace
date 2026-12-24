@@ -465,20 +465,19 @@
   animation: wt-fall 1.9s cubic-bezier(.25, .6, .4, 1) forwards;
 }
 
-/* Floating "Guide" button: a tutorial for whatever page you're on */
+/* Floating "Help" button: a tutorial for whatever page you're on */
 :root:root .wt-guide {
   position: fixed; right: 22px; bottom: 22px; z-index: 95;
-  display: inline-flex; align-items: center; gap: 0; height: 46px; padding: 0 5px; margin: 0; width: auto;
+  display: inline-flex; align-items: center; gap: 4px; height: 46px; padding: 0 16px 0 5px; margin: 0; width: auto;
   border: 0; border-radius: 2px; cursor: pointer; overflow: hidden;
   background: var(--c-red); color: var(--c-on-red); box-shadow: 0 10px 26px oklch(.52 .18 25 / .35);
   font: 700 .9rem/1 var(--font-body);
-  transition: gap .3s cubic-bezier(.22, 1, .36, 1), padding .3s cubic-bezier(.22, 1, .36, 1), transform .2s ease, background-color .2s ease;
+  transition: background-color .2s ease;
   animation: wt-rise .6s .4s cubic-bezier(.22, 1, .36, 1) both;
 }
 :root:root .wt-guide-q { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 247, 240, .18); font: 400 1.15rem var(--font-display); }
-:root:root .wt-guide-label { max-width: 0; opacity: 0; white-space: nowrap; transition: max-width .3s cubic-bezier(.22, 1, .36, 1), opacity .2s ease; }
-:root:root .wt-guide:is(:hover, :focus-visible) { gap: 8px; padding: 0 18px 0 5px; background: var(--c-red-hover); transform: translateY(-2px); }
-:root:root .wt-guide:is(:hover, :focus-visible) .wt-guide-label { max-width: 80px; opacity: 1; }
+:root:root .wt-guide-label { white-space: nowrap; }
+:root:root .wt-guide:is(:hover, :focus-visible) { background: var(--c-red-hover); }
 :root:root .wt-guide:active { transform: scale(.96); }
 :root:root body:has(.wt-root.wt-carded) .wt-guide { display: none; }
 

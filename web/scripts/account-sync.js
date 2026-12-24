@@ -105,13 +105,50 @@
   const hashOf = async snap => hex(await crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(snap))));
   const hasRealData = snap => Object.keys(snap).some(k => !TRIVIAL.has(k) && !/_migrated_v1$/.test(k));
 
+  // ── work that is not saved yet ──
+  // Loading the synced copy reloads the page. Editors name their unsaved documents when asked; text
+  // typed into other forms is followed here until a save made from that form.
+  const typed = new Set();
+  let acting = null;
+  const OWN = "#sync-card, #view-notebooks, #view-programming, #view-engineering"; // these answer for themselves, or keep nothing
+  const NOT_TEXT = "[type=search], [type=password], [type=checkbox], [type=radio], [type=file], [type=range]";
+  document.addEventListener("input", e => {
+    const field = e.target;
+    if (field.matches?.("textarea, form input, dialog input") && !field.matches(NOT_TEXT) && !field.closest(OWN)) typed.add(field);
+  }, true);
+  for (const type of ["input", "change", "submit", "click", "keydown"]) document.addEventListener(type, e => {
+    acting = e.target;
+    setTimeout(() => { acting = null; }, 0);
+  }, true);
+  document.addEventListener("planner:store-change", () => {
+    const area = acting?.closest?.("form, dialog, .card") || acting;
+    for (const field of typed) if (area?.contains?.(field)) typed.delete(field);
+  });
+  function unsavedWork() {
+    const unsaved = [];
+    document.dispatchEvent(new CustomEvent("planner:unsaved-work", { detail: { unsaved } }));
+    for (const field of typed) {
+      if (!field.isConnected || !field.value.trim() || field.value === field.defaultValue) { typed.delete(field); continue; }
+      const page = document.querySelector('nav [data-view="' + field.closest(".view")?.id.slice(5) + '"]')?.textContent.trim();
+      const text = page ? "what you typed in " + page : "an open form";
+      if (!unsaved.includes(text)) unsaved.push(text);
+    }
+    return unsaved;
+  }
+
   async function applyAndReload(data, expected, vault) {
+    const unsaved = unsavedWork();
+    if (unsaved.length) { // the next sync tries again
+      setMessage("Your account has newer data from another device. It will load once you save or close " + unsaved.join(" and ") + ".");
+      return;
+    }
     if (JSON.stringify(snapshot()) !== JSON.stringify(expected)) {
       conflict = { remoteRev: vault.rev, updatedAt: vault.updatedAt, firstTime: acct.rev === undefined };
       setMessage("");
       return;
     }
     applying = true;
+    if (document.body) document.body.inert = true; // nothing typed from here on would survive the reload
     try {
       const portable = filtered(data);
       const localStudy = BSDStore.getItem("bsd_study_v1");
@@ -123,7 +160,11 @@
       acct.syncedAt = Date.now();
       await save();
       location.reload();
-    } catch (err) { applying = false; throw err; }
+    } catch (err) {
+      applying = false;
+      if (document.body) document.body.inert = false;
+      throw err;
+    }
   }
 
   // ── server ──
@@ -249,7 +290,7 @@
   });
 
   async function syncNow() {
-    if (!acct?.token || !key || busy || applying) return;
+    if (!acct?.token || !key || busy || applying || BSDStore.status?.().importing) return;
     busy = true; setMessage("Syncing…");
     try {
       const me = await api("GET", "/me", undefined, acct.token);
@@ -430,7 +471,7 @@
 
   async function resolve(useRemote) {
     const c = conflict;
-    if (!c || busy || applying) return;
+    if (!c || busy || applying || BSDStore.status?.().importing) return;
     const snap = snapshot();
     busy = true;
     try {
@@ -619,5 +660,5 @@
   })();
 
   // For tests.
-  window.__PlannerSync = { snapshot, hashOf, seal, open, deriveKey };
+  window.__PlannerSync = { snapshot, hashOf, seal, open, deriveKey, unsavedWork };
 })();

@@ -61,6 +61,7 @@
     document.dispatchEvent(new CustomEvent('planner:save-work', { detail: { unsaved } }));
     if (unsaved.length) return 'Could not save ' + unsaved.join(' or ') + '. Carry on, save it yourself, then update.';
     for (let tries = 0; window.BSDStore?.status().pending; tries++) {
+      if (tries === 50 && window.BSDStore.status().mirrored) break; // the data file is failing, but nothing is lost
       if (tries === 50) return 'Your latest changes are not saved yet, so the update has not started.';
       await new Promise(resolve => setTimeout(resolve, 200));
     }

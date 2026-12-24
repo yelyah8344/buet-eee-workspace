@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, "../web/scripts/planner-upda
 const NEW = { version: "9.0.0", current: "1.1.0", notes: "" };
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-function start({ check = async () => NEW, install = async () => {}, onSave = () => {}, pending = () => false } = {}) {
+function start({ check = async () => NEW, install = async () => {}, onSave = () => {}, pending = () => false, mirrored = false } = {}) {
   const nodes = {}, timers = [], on = {}, calls = [];
   let every, now = 1e6;
   const node = id => nodes[id] ||= {
@@ -20,7 +20,7 @@ function start({ check = async () => NEW, install = async () => {}, onSave = () 
   };
   const invoke = async name => { calls.push(name); return name === "update_check" ? check() : install(); };
   vm.runInNewContext(source, {
-    window: { __TAURI__: { core: { invoke } }, BSDStore: { status: () => ({ pending: pending() }) }, addEventListener(type, run) { on[type] = run; } },
+    window: { __TAURI__: { core: { invoke } }, BSDStore: { status: () => ({ pending: pending(), mirrored }) }, addEventListener(type, run) { on[type] = run; } },
     document: { getElementById: node, dispatchEvent: event => onSave(event.detail) },
     CustomEvent: class { constructor(type, init) { Object.assign(this, { type, ...init }); } },
     Date: { now: () => now }, setInterval: run => { every = run; },
@@ -132,4 +132,15 @@ test("work is saved before the update starts, or the update waits", async () => 
   await blocked.click("update-install");
   assert.equal(blocked.calls.includes("update_install"), false);
   assert.match(blocked.node("update-status").textContent, /your notebook page/);
+});
+
+test("a data file that keeps failing does not block updates once localStorage has the changes", async () => {
+  for (const mirrored of [true, false]) {
+    const app = start({ pending: () => true, mirrored });
+    await app.launch();
+    await app.click("update-install");
+    for (let i = 0; i < 5; i++) await settle();
+    assert.equal(app.calls.includes("update_install"), mirrored);
+    if (!mirrored) assert.match(app.node("update-status").textContent, /not saved yet/);
+  }
 });

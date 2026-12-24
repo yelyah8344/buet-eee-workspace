@@ -140,8 +140,9 @@
   }
 
   let saving = false, retryTimer = 0, inFlight;
-  // Set while an import runs with a data file: { before, keys, committing }. Nothing reaches the file
-  // until commit, nor the mirror until the file has it, so stopping midway leaves the old planner.
+  // Set while an import or a synced copy goes into a data file: { before, keys, committing, later }.
+  // Nothing reaches the file until commit, nor the mirror until the file has it, so stopping midway
+  // leaves the old planner. Anything else written while the file is saving waits in `later`.
   let held = null;
   let frozen = false;
   function report(message) {
@@ -185,15 +186,22 @@
     return inFlight;
   }
 
+  const put = (key, value) => { if (value === null) data.delete(key); else data.set(key, value); };
+  function getItem(key) {
+    if (held?.later.has(key)) return held.later.get(key);
+    return data.has(key) ? data.get(key) : null;
+  }
+
   function write(key, value) {
     key = String(key);
     if (value !== null) value = String(value);
-    if (value === null ? !data.has(key) : data.get(key) === value) return;
+    if (getItem(key) === value) return;
     if (frozen) { report("close and reopen the app first."); throw new Error("The planner must be reopened."); }
+    if (held?.committing) { held.later.set(key, value); return; }
     if (!fileMode) writeLocal(key, value); // throws before anything changes in memory
-    if (value === null) data.delete(key); else data.set(key, value);
+    put(key, value);
     rev++;
-    dirty = true;
+    dirty = fileMode || !ls; // without a data file, localStorage has it already
     if (held) { held.keys.add(key); persist(); return; }
     if (fileMode) mirror(key, value);
     persist();
@@ -209,28 +217,36 @@
   function begin() {
     if (!fileMode) throw new Error("There is no data file to save to.");
     if (held) throw new Error("Another import is still being saved.");
-    held = { before: new Map(data), keys: new Set(), committing: false };
+    held = { before: new Map(data), keys: new Set(), committing: false, later: new Map() };
   }
 
-  // Resolves once the file holds the import. If it cannot be saved, the old planner is put back first.
+  // Resolves once the file holds the import. If it cannot be saved, the old planner is put back first,
+  // with the edits made meanwhile. `lost` says that one of those was made to imported data.
   async function commit() {
     held.committing = true;
     while (dirty || saving) {
       if (await persist() === false) {
+        const lost = [...held.later.keys()].some(key => held.keys.has(key));
         const reload = rollback();
-        throw Object.assign(new Error("The planner could not be saved on this PC."), { rolledBack: true, reload });
+        throw Object.assign(new Error("The planner could not be saved on this PC."), { rolledBack: true, reload, lost });
       }
     }
-    const { keys } = held;
+    const { keys, later } = held;
     held = null;
+    if (later.size) { rev++; dirty = true; }
+    for (const [key, value] of later) { put(key, value); keys.add(key); }
     mirrorAll();
+    persist();
     for (const key of keys) announce(key);
   }
 
   // Returns false when a reload would not show the old planner, because only the data file has it.
   function rollback() {
-    data = held.before;
+    const { before, keys, later } = held;
+    data = before;
     held = null;
+    // An edit to something the import had replaced belongs to the import, so it goes with it.
+    for (const [key, value] of later) if (!keys.has(key)) put(key, value);
     rev++; // newer than anything the import may have written
     dirty = true;
     mirrorAll();
@@ -264,23 +280,34 @@
       return;
     }
     dirty = true;
+    held = { before, keys: new Set(), committing: true, later: new Map() };
     // Drain the same serialized queue used by ordinary planner saves.
-    while (dirty || saving) {
-      if (await persist() === false) {
-        if (data === replacement && rev === beforeRev + 1) { data = before; rev++; }
-        throw new Error("The synced copy could not be saved on this PC.");
-      }
-    }
+    let saved = true;
+    while (saved && (dirty || saving)) saved = await persist() !== false;
+    const { later } = held;
+    held = null;
+    // An edit made meanwhile started from the old planner, so that planner comes back with the edit in
+    // it. The next sync then sees changes on both sides and asks, instead of one silently winning.
+    const edited = [...later.keys()].some(key => !preserve.has(key));
+    if (!saved || edited) data = before;
+    for (const [key, value] of later) put(key, value);
+    if (!saved || later.size) { rev++; dirty = true; }
     mirrorAll();
+    persist();
+    for (const key of later.keys()) announce(key);
+    if (!saved) throw new Error("The synced copy could not be saved on this PC.");
+    if (edited) throw new Error("The planner changed while the synced copy was loading. Sync again.");
   }
 
   window.BSDStore = Object.freeze({
-    getItem: key => (data.has(String(key)) ? data.get(String(key)) : null),
+    getItem: key => getItem(String(key)),
     setItem: (key, value) => write(key, value),
     removeItem: key => write(key, null),
     snapshot: () => Object.fromEntries(data),
     replaceSnapshot, begin, commit, rollback,
-    status: () => ({ fileMode, boot: boot?.status || "none", source, notice, rev, pending: dirty || saving }),
+    // `mirrored`: even if the file cannot be written, the next start finds the latest changes in localStorage.
+    status: () => ({ fileMode, boot: boot?.status || "none", source, notice, rev, importing: Boolean(held),
+      pending: dirty || saving || Boolean(held), mirrored: Boolean(ls && mirrorOk && !held) }),
     notice: () => notice
   });
 

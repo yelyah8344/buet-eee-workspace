@@ -508,6 +508,7 @@
         input.focus();
       });
     }
+    document.addEventListener("planner:unsaved-work", event => { if (draft && dirty) event.detail.unsaved.push("your notebook page"); });
     // Before the app restarts for an update.
     document.addEventListener("planner:save-work", event => {
       if (!draft || !dirty) return;

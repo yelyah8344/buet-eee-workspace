@@ -147,6 +147,9 @@
       if (state[store.list].some(item => item.name === name && item.name !== active)) {
         status("A saved file already uses that name."); return;
       }
+      writeFile(state, name);
+    }
+    function writeFile(state, name) {
       const item = { ...current(), name, updated: Date.now() };
       const index = state[store.list].findIndex(item => item.name === active);
       if (index < 0) state[store.list].push(item);
@@ -186,6 +189,22 @@
       apply(state?.[store.list].find(item => item.name === state.lastOpen));
       if (state) list(state);
     }
+    // Before the page restarts: a program without a name gets a free one.
+    const unsaved = () => snapshot() !== baseline && Boolean(current().code.trim() || current().stdin?.trim());
+    const label = () => "your C/C++ program" + (active ? " " + active : "");
+    document.addEventListener("planner:unsaved-work", event => { if (unsaved()) event.detail.unsaved.push(label()); });
+    document.addEventListener("planner:save-work", event => {
+      if (!unsaved()) return;
+      try {
+        const state = store.getBackup();
+        let name = active;
+        for (let n = 1; !name; n++) {
+          const free = "Untitled" + (n > 1 ? " " + n : "");
+          if (!state[store.list].some(item => item.name === free)) name = free;
+        }
+        writeFile(state, name);
+      } catch { event.detail.unsaved.push(label()); }
+    });
     document.addEventListener(store.key + "-restored", restore);
     restore();
     return {

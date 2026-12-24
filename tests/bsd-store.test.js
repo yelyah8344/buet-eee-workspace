@@ -318,3 +318,82 @@ test("recovery from a missing file says so", () => {
   const { S } = store({ bootData: { status: "recovered", rev: 3, data: { bsd_x_v1: "b" }, source: "C:\\d\\b.json", aside: null } });
   assert.equal(S.notice(), "Your data file was missing. Restored from C:\\d\\b.json.");
 });
+
+// A data file whose saves finish only when told to.
+function slowStore(data) {
+  const saves = [];
+  const invoke = (_cmd, args) => new Promise((resolve, reject) => saves.push({ data: plain(args.data), ok: resolve, fail: () => reject(new Error("disk full")) }));
+  const h = boot({ scripts: ["bsd-store.js"], globals: { __BSD_STORE_BOOT__: { status: "ok", rev: 1, data }, __TAURI__: { core: { invoke } } } });
+  return { S: h.window.BSDStore, ls: h.localStorage, saves };
+}
+
+test("an edit made while an import is saving survives, whether or not the import does", async () => {
+  for (const works of [true, false]) {
+    const { S, ls, saves } = slowStore({ bsd_marks: "old", bsd_notes: "old", bsd_gone: "x" });
+    S.begin();
+    S.setItem("bsd_marks", "imported");
+    const done = S.commit();
+    S.setItem("bsd_notes", "new note");
+    S.removeItem("bsd_gone");
+    assert.equal(S.getItem("bsd_notes"), "new note", "the page reads its own edit back");
+    assert.equal(S.getItem("bsd_gone"), null);
+    assert.deepEqual(saves[0].data, { bsd_marks: "imported", bsd_notes: "old", bsd_gone: "x" });
+    if (works) { saves[0].ok(); await done; }
+    else { saves[0].fail(); await assert.rejects(done, error => error.reload === true && error.lost === false); }
+    const expected = { bsd_marks: works ? "imported" : "old", bsd_notes: "new note" };
+    assert.deepEqual(plain(S.snapshot()), expected);
+    assert.equal(ls.getItem("bsd_notes"), "new note", "a reload finds it too");
+    assert.equal(ls.getItem("bsd_gone"), null);
+    if (works) {
+      assert.deepEqual(saves[1].data, expected);
+      saves[1].ok();
+      await tick();
+      assert.equal(S.status().pending, false);
+    }
+  }
+});
+
+test("a failed import says when an edit to the imported data went with it", async () => {
+  const { S, saves } = slowStore({ bsd_marks: "old" });
+  S.begin();
+  S.setItem("bsd_marks", "imported");
+  const done = S.commit();
+  S.setItem("bsd_marks", "imported and edited");
+  saves[0].fail();
+  await assert.rejects(done, error => error.lost === true);
+  assert.equal(S.getItem("bsd_marks"), "old");
+});
+
+test("an edit made while a synced copy is saving brings the old planner back with the edit", async () => {
+  for (const works of [true, false]) {
+    const { S, ls, saves } = slowStore({ bsd_marks: "old", bsd_notes: "old" });
+    const done = S.replaceSnapshot({ bsd_marks: "remote", bsd_notes: "remote" }, new Set());
+    S.setItem("bsd_notes", "new note");
+    works ? saves[0].ok() : saves[0].fail();
+    await assert.rejects(done, works ? /Sync again/ : /could not be saved/);
+    assert.deepEqual(plain(S.snapshot()), { bsd_marks: "old", bsd_notes: "new note" });
+    assert.equal(ls.getItem("bsd_marks"), "old");
+    if (works) assert.deepEqual(saves[1].data, { bsd_marks: "old", bsd_notes: "new note" });
+  }
+});
+
+test("a device-only write does not stop a synced copy", async () => {
+  const { S, saves } = slowStore({ bsd_marks: "old", bsd_sent: "1" });
+  const done = S.replaceSnapshot({ bsd_marks: "remote" }, new Set(["bsd_sent"]));
+  S.setItem("bsd_sent", "2");
+  saves[0].ok();
+  await done;
+  assert.deepEqual(plain(S.snapshot()), { bsd_sent: "2", bsd_marks: "remote" });
+});
+
+test("changes saved to localStorage are not left pending", async () => {
+  const { S, ls } = store({ bootData: { status: "error", message: "no access" } });
+  S.setItem("bsd_x_v1", "1");
+  assert.equal(ls.getItem("bsd_x_v1"), "1");
+  assert.equal(S.status().pending, false);
+  // With a data file that stops working, they stay pending but the mirror has them.
+  const broken = store({ bootData: { status: "ok", rev: 1, data: {} }, failSave: true });
+  broken.S.setItem("bsd_x_v1", "1");
+  await tick();
+  assert.deepEqual([broken.S.status().pending, broken.S.status().mirrored], [true, true]);
+});

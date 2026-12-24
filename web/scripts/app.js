@@ -1452,8 +1452,8 @@ setStatus("Data exported.");
 // storage error it causes is reported before it ends. On Windows it counts only once the file is saved.
 var storageFailure="";
 document.addEventListener("planner:storage-error",function(e){storageFailure=e.detail;});
-function importUndone(reason,reload){
-alert("The import failed, so your planner was put back as it was."+(reload?"":" Close and reopen the app to continue.")+"\n\n"+(storageFailure||reason));
+function importUndone(reason,reload,lost){
+alert("The import failed, so your planner was put back as it was."+(lost?" A change made to the imported data while it was saving could not be kept.":"")+(reload?"":" Close and reopen the app to continue.")+"\n\n"+(storageFailure||reason));
 if(reload)location.reload();
 }
 function undoImport(before,reason){
@@ -1616,7 +1616,9 @@ if(storageFailure)throw new Error(storageFailure);
 if(holding){
 holding=false;
 setStatus("Saving the imported data...");
-BSDStore.commit().then(importDone,function(err){importUndone(err.message,err.reload);})
+document.body.inert=true; // no edits until it is known which planner stays
+BSDStore.commit().finally(function(){document.body.inert=false;})
+.then(importDone,function(err){importUndone(err.message,err.reload,err.lost);})
 .catch(function(err){setStatus("Import error: "+err.message);});
 }else{
 before=null; // everything is stored; a drawing error below must not undo it

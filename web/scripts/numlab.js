@@ -616,6 +616,9 @@ grid on` }
       if (file.size > 200 * 1024) { say("Scripts can hold up to 200 KB."); return; }
       file.text().then(text => openDraft(text.replace(/\r\n?/g, "\n"))).catch(error => say(error.message));
     };
+    document.addEventListener("planner:unsaved-work", event => {
+      for (const item of docs.filter(dirty)) event.detail.unsaved.push("your Numeric Lab script " + title(item));
+    });
     // Before the app restarts for an update: scripts without a name get a free one.
     document.addEventListener("planner:save-work", event => {
       for (const item of docs.filter(dirty)) {

@@ -140,7 +140,7 @@
       lead: "Run numerical scripts, plot results, or compile C and C++ on the website.",
       steps: [
         { target: ".code-lab-tablist", title: "Choose a lab",
-          text: "Use Numeric Lab for calculations and plots. On the website, choose C/C++ Lab to compile and run a program." },
+          text: "Use Numeric Lab for calculations and plots after you sign in. On the website, choose C/C++ Lab to compile and run a program." },
         { target: ".code-lab-panel:not([hidden]) [data-code-examples]", optional: true, title: "Start with an example",
           text: "Pick an example (in Numeric Lab, it is on the Home tab), then run it. Use Save to keep a copy." }
       ] },

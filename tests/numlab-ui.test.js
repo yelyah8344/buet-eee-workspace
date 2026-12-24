@@ -22,3 +22,47 @@ test("a position resolves to its %% section and first line", () => {
   assert.deepEqual(at("b = 2"), ["%% Two\nb = 2;\n%%% not a break\n", 1]);
   assert.deepEqual(at("c = 3"), ["%%\nc = 3;", 4]);
 });
+
+test("Numeric Lab opens only while a BUET EEE account is signed in", () => {
+  const nodes = new Map();
+  const make = () => {
+    const attrs = new Map(), on = new Map();
+    return { attrs, dataset: {}, hidden: false, classList: { contains: name => name === "active" }, children: [],
+      setAttribute: (k, v) => attrs.set(k, v), removeAttribute: k => attrs.delete(k), getAttribute: k => attrs.get(k) ?? null,
+      addEventListener: (type, fn) => on.set(type, fn), append(...kids) { this.children.push(...kids); },
+      prepend(node) { node.parentNode = this; this.children.unshift(node); }, remove() { this.parentNode = null; },
+      querySelectorAll: () => [] };
+  };
+  const get = id => { if (!nodes.has(id)) nodes.set(id, make()); return nodes.get(id); };
+  const { window: w } = boot({ scripts: ["bsd-store.js", "programming-labs.js"], globals: { TextEncoder } });
+  const tabs = ["numeric", "cpp"].map(kind => {
+    const tab = make();
+    tab.dataset.codeTab = kind;
+    tab.setAttribute("aria-controls", kind === "numeric" ? "num-panel" : "cpp-panel");
+    return tab;
+  });
+  get("view-programming").querySelectorAll = () => tabs;
+  w.document.getElementById = get;
+  w.document.createElement = make;
+  let opened = 0, cpp = 0, signedIn = false, ready = false;
+  w.NumericCodeLab = { open() { opened++; } };
+  w.CppCodeLab = { open() { cpp++; } };
+  w.PlannerAccount = { ready: () => ready, signedIn: () => signedIn };
+  const session = () => w.document.dispatchEvent({ type: "planner:account-session" });
+  const locked = () => get("num-panel").attrs.has("data-locked");
+
+  w.document.dispatchEvent({ type: "DOMContentLoaded" });
+  assert.ok(locked(), "locked until the session is known");
+  ready = true; session();
+  assert.ok(locked());
+  assert.equal(opened, 0);
+  w.ProgrammingLabs.select("cpp");
+  assert.equal(cpp, 1, "C/C++ Lab stays open to everyone");
+  w.ProgrammingLabs.select("numeric");
+  assert.equal(opened, 0);
+  signedIn = true; session();
+  assert.ok(!locked());
+  assert.equal(opened, 1);
+  signedIn = false; session();
+  assert.ok(locked(), "signing out locks it again");
+});

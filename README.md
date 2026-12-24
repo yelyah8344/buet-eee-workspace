@@ -59,7 +59,7 @@ In **Study**, use **Add handbook PDFs** to choose a file named by course, such a
 - **Engineering Tools** includes plots and calculators for signals, control, digital logic, power, and communications. PSpice 9.2 opens over the internet after you sign in with your BUET EEE account.
 - **Academics** lists course Books when the Workspace authorizes your signed-in BUET EEE account. PDFs open in the app over the internet.
 - **Laboratory** includes tools for experimental data analysis and reports. Sign in with your BUET EEE account to open or download lab sheets. The installer includes the full theory handbooks for offline reading.
-- **Programming → Numeric Lab** runs MATLAB-style scripts and draws plots locally, in a desktop with a toolstrip, editor tabs, a Command Window and a workspace list. The C/C++ Lab opens separately in your browser.
+- **Programming → Numeric Lab** opens after you sign in with your BUET EEE account. It runs MATLAB-style scripts and draws plots locally, in a desktop with a toolstrip, editor tabs, a Command Window and a workspace list. The C/C++ Lab opens separately in your browser.
 - **Academics** brings together Study, past-question analytics, and course materials. Sign in with your BUET EEE account to see the term Drive folders.
 
 ![Change the signal frequency and raise the sample rate to see the reconstructed waveform match the original.](docs/demos/engineering.gif)

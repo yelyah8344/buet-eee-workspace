@@ -205,6 +205,38 @@
     if (!section) return;
     const tabs = [...section.querySelectorAll("[data-code-tab]")];
     let selected = "numeric";
+
+    // Numeric Lab is for signed-in BUET EEE accounts; C/C++ Lab is open to everyone. Saved scripts stay
+    // in the planner data and its backups while the lab is locked.
+    const numPanel = byId("num-panel");
+    const gate = document.createElement("div"), gateText = document.createElement("p"), signIn = document.createElement("button");
+    let locked = true;
+    gate.className = "cl-gate";
+    gateText.setAttribute("role", "status");
+    signIn.type = "button";
+    signIn.className = "planner-button";
+    signIn.textContent = "Sign in";
+    signIn.addEventListener("click", () => {
+      document.querySelector('[data-view="settings"]')?.click();
+      byId("sync-card")?.scrollIntoView({ block: "start" });
+    });
+    gate.append(gateText, signIn);
+    function updateGate() {
+      const account = window.PlannerAccount, known = !account || account.ready(), was = locked;
+      locked = !account?.signedIn();
+      if (!locked) {
+        gate.remove();
+        numPanel.removeAttribute("data-locked");
+        if (was && selected === "numeric" && section.classList.contains("active")) window.NumericCodeLab.open();
+        return;
+      }
+      gateText.textContent = known ? "Numeric Lab is for BUET EEE students. Sign in with your BUET EEE email to open it." : "Checking your sign-in…";
+      signIn.hidden = !known;
+      numPanel.setAttribute("data-locked", "");
+      if (gate.parentNode !== numPanel) numPanel.prepend(gate);
+    }
+    document.addEventListener("planner:account-session", updateGate);
+
     function select(kind, activate = true) {
       selected = kind;
       tabs.forEach(tab => {
@@ -214,7 +246,7 @@
         byId(tab.getAttribute("aria-controls")).hidden = !on;
       });
       if (activate && section.classList.contains("active")) {
-        if (kind === "numeric") window.NumericCodeLab.open();
+        if (kind === "numeric") { if (!locked) window.NumericCodeLab.open(); }
         else window.CppCodeLab.open();
       }
     }
@@ -230,6 +262,7 @@
     });
     document.addEventListener("planner:view", e => { if (e.detail === "programming") select(selected); });
     root.ProgrammingLabs.select = select;
+    updateGate();
     select(selected);
   }
 

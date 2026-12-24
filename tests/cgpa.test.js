@@ -167,3 +167,47 @@ test("parseSheet ignores table-border noise from OCR", () => {
   const rows = C.parseSheet("|EEE 201 | Electronic Circuits | [3.00 |A+ ~~ |4.00]\n|EEE 205 | Energy Conversion 11{3.00 |B |3.00]");
   assert.deepEqual([...rows.map(r => r.code + " " + r.grade + " " + r.credits)], ["EEE 201 A+ 3", "EEE 205 B 3"]);
 });
+
+test("parseSheet copes with OCR slips and never takes a title number for the credits", () => {
+  const C = boot().window.CGPA;
+  const read = line => C.parseSheet(line).map(r => r.code + " " + r.grade).join();
+  assert.equal(read("EEE 101 Electrical Circuits 1 3.00 A+ 4.00"), "EEE 101 A+");
+  assert.equal(read("EEE 101 Electrical Circuits 1 3.00"), "", "no grade is better than a wrong one");
+  assert.equal(read("|cse109 | computer Programming | 300 | aA | 375 |"), "CSE 109 A");
+  assert.equal(read("MATH 157 Calculus I 300 a+ 400"), "MATH 157 A+");
+  assert.equal(read("EEE 1O5 Electrical Circuits II 3,00 A 3. 75"), "EEE 105 A");
+  assert.equal(read("EEE 101 Electrical Circuits I 3 A+"), "EEE 101 A+");
+});
+
+test("ocrLines keeps a row together when a border is read as a tall letter", () => {
+  const C = boot().window.CGPA;
+  const w = (text, x, y, h = 30) => ({ text, x, y, w: 40, h });
+  const out = C.ocrLines([w("|", 0, 80, 64), w("CE", 10, 101), w("106", 60, 100), w("1.50", 300, 104), w("A", 400, 105, 26), w("3.75", 500, 106),
+    w("CSE", 10, 165), w("109", 60, 164), w("3.00", 300, 168), w("A", 400, 168), w("3.75", 500, 170)]);
+  assert.deepEqual([...C.parseSheet(out).map(r => r.code + " " + r.grade)], ["CE 106 A", "CSE 109 A"]);
+});
+
+test("clearRules removes the whole grid but keeps a minus sign", () => {
+  const C = boot().window.CGPA;
+  const width = 400, height = 300, px = new Uint8ClampedArray(width * height * 4).fill(255);
+  const ink = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) px.set([0, 0, 0], (y * width + x) * 4); };
+  for (let y = 10; y < 300; y += 60) ink(10, y, 390, y + 3); // rows are shorter than the shortest rule
+  for (const x of [10, 200, 387]) ink(x, 10, x + 3, 253);
+  ink(50, 14, 70, 16);  // sliver beside a border
+  ink(100, 40, 112, 43); // minus sign inside a cell
+  C.clearRules(px, width, height);
+  let left = 0;
+  for (let i = 0; i < width * height; i++) if (px[i * 4] === 0) left++;
+  assert.equal(left, 12 * 3);
+  assert.equal(px[(41 * width + 105) * 4], 0);
+});
+
+test("results list the first three terms in BIIS order and leave the catalog alone", () => {
+  const { CGPA: C, BUET_CATALOG } = boot().window;
+  const codes = sem => [...C.resultCourses(sem).map(c => c.code)];
+  assert.deepEqual(codes("L1T1"), ["CE 106", "CSE 109", "CSE 110", "EEE 101", "EEE 102", "MATH 157", "MATH 159", "PHY 121"]);
+  assert.deepEqual(codes("L1T2"), ["CHEM 101", "CHEM 114", "EEE 105", "EEE 106", "HUM 127/277/137", "MATH 257", "PHY 102", "PHY 165"]);
+  assert.deepEqual(codes("L2T1"), ["EEE 201", "EEE 202", "EEE 203", "EEE 211", "EEE 212", "HUM 135", "HUM 272", "MATH 259"]);
+  assert.equal(codes("L2T2")[0], "EEE 205");
+  assert.equal(BUET_CATALOG.SEMESTERS.L1T1.courses[0].code, "EEE 101");
+});

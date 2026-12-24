@@ -140,21 +140,30 @@
 
   // One result per line with a course number and a grade: "EEE 101 Electrical Circuits I 3.00 A+ 4.00".
   // When a grade point follows the letter, it wins (digits survive OCR better than + and -).
+  // OCR slips allowed for: "375" for 3.75, "a+" or "aA" for the letter, "EEE1O5" for EEE 105.
+  const digits = value => value.replace(/[Oo]/g, "0").replace(/[Il]/g, "1").replace(/S/g, "5");
   function parseSheet(raw) {
     const rows = [];
     const lines = String(raw || "").split(/\r?\n/);
     for (let line of lines) {
       // OCR of bordered tables leaves | [ ] { } ~ _ where the cell lines were.
       line = line.replace(/[–—−]/g, "-").replace(/[|[\]{}~_]+/g, " ").replace(/\s+/g, " ").trim();
-      const code = /\b([A-Z]{2,4}) ?(\d{3})\b/.exec(line);
+      const code = /\b([A-Z]{2,4}|[a-z]{2,4}) ?(?=[OoIlS]*\d)([\dOoIlS]{3})\b/.exec(line);
       if (!code) continue;
-      const tail = line.slice(code.index + code[0].length).replace(/\b([ABC]) ([+-])(?=\s|$)/g, "$1$2");
-      // "credits [letter] point" (OCR often drops the lone letter) or "credits letter".
-      const re = /(?<![\d.])(\d(?:\.\d{1,2})?) (?:([ABC][+-]?|[DFIXSUW]) )?(\d\.\d{2})(?=\s|$)|(?<![\d.])(\d(?:\.\d{1,2})?) ([ABC][+-]?|[DFIXSUW])(?=\s|$)/g;
+      const tail = line.slice(code.index + code[0].length)
+        .replace(/(?<![\w.])([0-4]) ?[.,] ?(\d{2})(?![\w.])/g, "$1.$2")
+        .replace(/(?<![\w.])([0-4])(00|25|50|75)(?![\w.])/g, "$1.$2")
+        .replace(/\b([ABCabc]) ([+-])(?=\s|$)/g, "$1$2");
+      // "credits [letter] point" (OCR often drops or garbles the lone letter) or "credits letter".
+      const re = /(?<![\d.])(\d(?:\.\d{1,2})?) (?:([^\s\d]{1,3}) )?(\d\.\d{2})(?=\s|$)|(?<![\d.])(\d(?:\.\d{1,2})?) ([ABC][+-]?|[DFIXSUW])(?=\s|$)/gi;
       let hit = null, m;
-      while ((m = re.exec(tail))) hit = m;
+      while ((m = re.exec(tail))) {
+        // "Circuits 1 3.00 A+ 4.00": the 1 is part of the title, so look again from the next number.
+        if (m[2] || m[5] || /\./.test(m[1])) hit = m;
+        re.lastIndex = m.index + 1;
+      }
       if (!hit) continue;
-      const letter = hit[2] || hit[5] || "";
+      const letter = (hit[2] || hit[5] || "").toUpperCase();
       let grade = letter;
       if (hit[3] !== undefined) {
         const gp = Number(hit[3]);
@@ -162,7 +171,7 @@
         if (byPoint && (gp > 0 || letter === "" || letter === "F")) grade = byPoint;
       }
       if (!GRADES.includes(grade)) continue;
-      rows.push({ code: code[1] + " " + code[2], grade, credits: Number(hit[1] ?? hit[4]) });
+      rows.push({ code: code[1].toUpperCase() + " " + digits(code[2]), grade, credits: Number(hit[1] ?? hit[4]) });
     }
     return rows;
   }
@@ -235,11 +244,13 @@
   // Windows OCR returns words with boxes; rebuild text lines by vertical position.
   function ocrLines(words) {
     const list = (words || []).filter(w => w && text(w.text)).sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2));
+    // One odd box (a border read as a tall letter) must not move the row, so use the usual height.
+    const usual = list.map(w => w.h).sort((a, b) => a - b)[list.length >> 1] || 0;
     const lines = [];
     for (const w of list) {
       const mid = w.y + w.h / 2;
-      const line = lines.find(l => Math.abs(l.mid - mid) < Math.max(6, w.h * 0.6));
-      if (line) line.words.push(w);
+      const line = lines.find(l => Math.abs(l.mid - mid) < Math.max(6, usual * 0.7));
+      if (line) { line.words.push(w); line.mid += (mid - line.mid) / line.words.length; }
       else lines.push({ mid, words: [w] });
     }
     return lines.map(l => l.words.sort((a, b) => a.x - b.x).map(w => w.text).join(" ")).join("\n");
@@ -269,18 +280,19 @@
     return canvas.toDataURL("image/png");
   }
 
-  // Table borders make OCR merge or skip cells, so whiten long straight dark runs
-  // (far longer than any letter) before reading. px holds black/white RGBA pixels.
+  // Table borders make OCR merge or skip cells, so whiten long straight dark runs (far longer than any
+  // letter) before reading. Both directions are measured before either is cleared: a cleared row line
+  // would cut the column lines into pieces too short to notice. px holds black/white RGBA pixels.
   function clearRules(px, width, height) {
     const dark = (x, y) => px[(y * width + x) * 4] === 0;
-    const white = (x, y) => { const i = (y * width + x) * 4; px[i] = px[i + 1] = px[i + 2] = 255; };
     const minH = Math.max(120, Math.round(width * 0.08)), minV = Math.max(90, Math.round(height * 0.05));
+    const rule = new Uint8Array(width * height);
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width;) {
         if (!dark(x, y)) { x++; continue; }
         let end = x;
         while (end < width && dark(end, y)) end++;
-        if (end - x >= minH) for (let k = x; k < end; k++) white(k, y);
+        if (end - x >= minH) for (let k = x; k < end; k++) rule[y * width + k] = 1;
         x = end;
       }
     }
@@ -289,8 +301,38 @@
         if (!dark(x, y)) { y++; continue; }
         let end = y;
         while (end < height && dark(x, end)) end++;
-        if (end - y >= minV) for (let k = y; k < end; k++) white(x, k);
+        if (end - y >= minV) for (let k = y; k < end; k++) rule[k * width + x] = 1;
         y = end;
+      }
+    }
+    for (let i = 0; i < rule.length; i++) if (rule[i]) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = 255;
+    clearSpecks(px, width, height, rule);
+  }
+
+  // Slivers of a border stay beside it, and OCR then splits the row. Only flat bits right next to a
+  // cleared border go: a minus sign or the dot of an i is just as flat, but sits inside the cell.
+  function clearSpecks(px, width, height, rule) {
+    const near = 8, seen = new Uint8Array(width * height);
+    for (let at = 0; at < rule.length; at++) {
+      if (!rule[at]) continue;
+      const cx = at % width, cy = (at - cx) / width;
+      for (let y = Math.max(0, cy - near); y <= Math.min(height - 1, cy + near); y++) {
+        const start = y * width + cx;
+        if (seen[start] || px[start * 4] !== 0) continue;
+        const blob = [start];
+        let top = height, bottom = 0, left = width, right = 0;
+        seen[start] = 1;
+        for (let n = 0; n < blob.length; n++) {
+          const x = blob[n] % width, by = (blob[n] - x) / width;
+          top = Math.min(top, by); bottom = Math.max(bottom, by); left = Math.min(left, x); right = Math.max(right, x);
+          for (let ny = Math.max(0, by - 1); ny <= Math.min(height - 1, by + 1); ny++) {
+            for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+              const i = ny * width + nx;
+              if (!seen[i] && px[i * 4] === 0) { seen[i] = 1; blob.push(i); }
+            }
+          }
+        }
+        if (Math.min(bottom - top, right - left) < 4) for (const i of blob) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = 255;
       }
     }
   }
@@ -384,6 +426,13 @@
     plan.dataset.status = p?.status || "";
   }
 
+  // BIIS lists a term's courses by code. The first three terms follow it, to compare side by side.
+  const BIIS_ORDER = ["L1T1", "L1T2", "L2T1"];
+  function resultCourses(sem) {
+    const courses = [...catalog()[sem].courses];
+    return BIIS_ORDER.includes(sem) ? courses.sort((a, b) => a.code < b.code ? -1 : 1) : courses;
+  }
+
   function renderTerm(sem) {
     const term = catalog()[sem];
     const sum = termSummary(sem);
@@ -392,7 +441,7 @@
       make("span", { className: "cgpa-term-gpa", textContent: sum.gpa === null ? "No grades" : "GPA " + fmt(sum.gpa) }),
       make("span", { className: "cgpa-term-meta", textContent: sum.graded + "/" + sum.courses + " graded · " + sum.earned + " cr earned" }));
     const body = make("tbody");
-    for (const course of term.courses) {
+    for (const course of resultCourses(sem)) {
       const select = make("select", { className: "cgpa-grade", ariaLabel: "Grade for " + course.code });
       select.append(make("option", { value: "", textContent: "–" }));
       for (const g of GRADES) select.append(make("option", { value: g, textContent: g in POINTS ? g + " (" + POINTS[g].toFixed(2) + ")" : g + " · " + NO_POINT[g] }));
@@ -458,11 +507,17 @@
     out.append(" ", undo);
   }
 
+  function missingText(sem) {
+    const left = catalog()[sem].courses.filter(c => !gradeOf(sem, c.code)).map(c => c.code);
+    return left.length ? " Still without a grade: " + left.join(", ") + "." : "";
+  }
+
   function importMessage(result) {
     if (!result.applied) return "No grades found. The sheet needs course numbers with letter grades, like \"EEE 101 ... 3.00 A+ 4.00\".";
     return result.terms.map(t => {
       const label = catalog()[t.sem].label;
       return "Saved " + t.applied + " grade" + (t.applied === 1 ? "" : "s") + " to " + label + "." +
+        missingText(t.sem) +
         (t.unmatched.length ? " Not in " + label + ": " + [...new Set(t.unmatched)].join(", ") + ". Enter those by hand." : "");
     }).join(" ");
   }
@@ -565,7 +620,7 @@
 
   window.CGPA = {
     storageKey, POINTS, GRADES, MIN_CGPA, credits, gradeOf, setGrade, setTarget,
-    termSummary, overall, targetPlan, parseSheet, importSheet, importInput, termIn, ocrLines, render,
+    termSummary, overall, targetPlan, parseSheet, importSheet, importInput, resultCourses, clearRules, termIn, ocrLines, render,
     getBackup: () => structuredClone(state),
     restoreBackup: raw => put(normalize(raw))
   };

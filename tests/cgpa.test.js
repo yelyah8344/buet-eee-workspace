@@ -211,3 +211,11 @@ test("results list the first three terms in BIIS order and leave the catalog alo
   assert.equal(codes("L2T2")[0], "EEE 205");
   assert.equal(BUET_CATALOG.SEMESTERS.L1T1.courses[0].code, "EEE 101");
 });
+
+test("Windows OCR drops lone letters: the grade point decides, and a bare 0.00 is left alone", () => {
+  const C = boot().window.CGPA;
+  const w = (text, x, y) => ({ text, x, y, w: 60, h: 27 });
+  const rows = C.parseSheet(C.ocrLines([w("EEE", 40, 335), w("101", 120, 336), w("I", 635, 336), w("3.00", 1491, 339), w("4.00", 1916, 339),
+    w("CE", 40, 135), w("106", 100, 135), w("1.50", 1494, 134), w("3.75", 1918, 134), w("PHY", 40, 606), w("121", 120, 606), w("3.00", 1491, 609), w("0.00", 1916, 609)]));
+  assert.deepEqual([...rows.map(r => r.code + " " + r.grade)], ["CE 106 A", "EEE 101 A+"]);
+});

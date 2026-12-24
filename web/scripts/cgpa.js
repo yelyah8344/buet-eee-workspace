@@ -168,7 +168,8 @@
       if (hit[3] !== undefined) {
         const gp = Number(hit[3]);
         const byPoint = Object.keys(POINTS).find(g => POINTS[g] === gp);
-        if (byPoint && (gp > 0 || letter === "" || letter === "F")) grade = byPoint;
+        // 0.00 without a readable letter may be F, S, I, X or W: leave it to the student.
+        if (byPoint && gp > 0) grade = byPoint;
       }
       if (!GRADES.includes(grade)) continue;
       rows.push({ code: code[1].toUpperCase() + " " + digits(code[2]), grade, credits: Number(hit[1] ?? hit[4]) });

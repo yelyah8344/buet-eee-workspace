@@ -1,0 +1,922 @@
+namespace planner
+
+// Power tools: machines, per unit, three-phase circuits, lines, faults, load flow and converters.
+
+fn radian() -> f64 { std.f64.PI / 180.0 }
+fn root3() -> f64 { std.f64.sqrt(3.0) }
+
+fn read_pf(params: std.json.Value, key: str, fallback: str, label: str) -> f64 fails { ExportProblem } {
+    let pf = tool_number(given(params, key, fallback), label)?
+    if pf <= 0.0 || pf > 1.0 { fail problem("$label must be greater than 0 and at most 1.") }
+    pf
+}
+
+fn read_pf_type(params: std.json.Value, key: str, pf: f64) -> str fails { ExportProblem } {
+    let kind = plain_text(given(params, key, "lagging"))
+    if kind != "lagging" && kind != "leading" && kind != "unity" { fail problem("Power factor type must be lagging, leading, or unity.") }
+    if pf == 1.0 { "unity" } else { kind }
+}
+
+fn pf_angle(pf: f64, kind: str) -> f64 { if kind == "unity" { 0.0 } else { std.f64.acos(pf) } }
+
+fn load_current(size: f64, pf: f64, kind: str) -> Complex {
+    let angle = pf_angle(pf, kind)
+    complex(size * std.f64.cos(angle), if kind == "leading" { size * std.f64.sin(angle) } else { 0.0 - size * std.f64.sin(angle) })
+}
+
+fn positive(params: std.json.Value, key: str, label: str, max: f64) -> f64 fails { ExportProblem } { tool_positive(read_text(params, key), label, max, 1e15)? }
+fn nonnegative(params: std.json.Value, key: str, label: str, max: f64) -> f64 fails { ExportProblem } { tool_nonnegative(read_text(params, key), label, max, 1e15)? }
+fn nonnegative_or_zero(params: std.json.Value, key: str, label: str, max: f64) -> f64 fails { ExportProblem } { tool_nonnegative(given(params, key, "0"), label, max, 1e15)? }
+
+fn even_poles(typed: str, max: i64) -> f64 fails { ExportProblem } {
+    let poles = tool_integer(typed, 2, max, "Number of poles")?
+    if poles % 2 != 0 { fail problem("Number of poles must be an even integer.") }
+    poles.to_f64()
+}
+
+fn system_type(params: std.json.Value) -> str fails { ExportProblem } {
+    let kind = choice(params, "systemType", "three-phase")
+    if kind != "three-phase" && kind != "single-phase" { fail problem("System type must be three-phase or single-phase.") }
+    kind
+}
+
+fn winding(rc: f64, xm: f64, r: f64, x: f64) -> std.json.Value {
+    let out = std.json.object()
+    put_if(mut out, "rc", rc > 0.0, rc)
+    put_if(mut out, "xm", xm > 0.0, xm)
+    put(mut out, "req", r)
+    put(mut out, "xeq", x)
+    put(mut out, "zeq", std.f64.hypot(r, x))
+    out.finish()
+}
+
+fn transformer(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let rated = positive(params, "sRated", "Rated apparent power S", 1e12)?
+    let v1 = positive(params, "v1Rated", "Primary rated voltage V1", 1e7)?
+    let v2 = positive(params, "v2Rated", "Secondary rated voltage V2", 1e7)?
+    let oc = choice(params, "ocSide", "secondary")
+    let sc = choice(params, "scSide", "primary")
+    if (oc != "primary" && oc != "secondary") || (sc != "primary" && sc != "secondary") { fail problem("Test sides must be primary or secondary.") }
+    let voc = positive(params, "voc", "Open-circuit voltage Voc", 1e7)?
+    let ioc = positive(params, "ioc", "Open-circuit current Ioc", 1e7)?
+    let poc = nonnegative(params, "poc", "Open-circuit power Poc", 1e12)?
+    if poc > voc * ioc * (1.0 + 1e-9) { fail problem("Open-circuit power Poc cannot exceed Voc * Ioc.") }
+    let vsc = positive(params, "vsc", "Short-circuit voltage Vsc", 1e7)?
+    let isc = positive(params, "isc", "Short-circuit current Isc", 1e7)?
+    let psc = nonnegative(params, "psc", "Short-circuit power Psc", 1e12)?
+    if psc > vsc * isc * (1.0 + 1e-9) { fail problem("Short-circuit power Psc cannot exceed Vsc * Isc.") }
+    let fraction = tool_nonnegative(given(params, "loadFraction", "1"), "Load fraction", 2.0, 1e15)?
+    let pf = read_pf(params, "pf", "0.85", "Load power factor")?
+    let kind = read_pf_type(params, "pfType", pf)?
+    let a = v1 / v2
+    let a2 = a * a
+    let y = ioc / voc
+    let g = std.f64.min(y, poc / (voc * voc))
+    let b = std.f64.sqrt(std.f64.max(0.0, y * y - g * g))
+    // Zero stands for a branch that is not there.
+    let rc = if g > 0.0 { 1.0 / g } else { 0.0 }
+    let xm = if b > 0.0 { 1.0 / b } else { 0.0 }
+    let z = vsc / isc
+    let r = std.f64.min(z, psc / (isc * isc))
+    let x = std.f64.sqrt(std.f64.max(0.0, z * z - r * r))
+    let oc1 = if oc == "primary" { 1.0 } else { a2 }
+    let oc2 = if oc == "secondary" { 1.0 } else { 1.0 / a2 }
+    let sc1 = if sc == "primary" { 1.0 } else { a2 }
+    let sc2 = if sc == "secondary" { 1.0 } else { 1.0 / a2 }
+    let i_rated = rated / v2
+    let i = fraction * i_rated
+    let source = c_add(complex(v2, 0.0), c_mul(load_current(i, pf, kind), complex(r * sc2, x * sc2)))
+    let p_out = fraction * rated * pf
+    let core = if rc > 0.0 { v1 * v1 / (rc * oc1) } else { 0.0 }
+    let copper_rated = i_rated * i_rated * r * sc2
+    let copper = i * i * r * sc2
+    let best = if copper_rated > 0.0 { std.f64.sqrt(core / copper_rated) } else { 0.0 }
+    let best_out = best * rated * pf
+    out.push("primary", winding(rc * oc1, xm * oc1, r * sc1, x * sc1))
+    out.push("secondary", winding(rc * oc2, xm * oc2, r * sc2, x * sc2))
+    put(mut out, "turnsRatio", a)
+    put(mut out, "loadFraction", fraction)
+    put(mut out, "pf", pf)
+    out.push("pfType", text(kind))
+    put(mut out, "i2Rated", i_rated)
+    put(mut out, "i2Mag", i)
+    put_phasor(mut out, "v1Ref2", source)
+    put(mut out, "voltageRegulationPct", (c_abs(source) - v2) / v2 * 100.0)
+    put(mut out, "pOut", p_out)
+    put(mut out, "pCore", core)
+    put(mut out, "pCu", copper)
+    put(mut out, "pCuRated", copper_rated)
+    put(mut out, "efficiencyPct", share_pct(p_out, p_out + copper + core))
+    put_if(mut out, "maxEffLoadFraction", copper_rated > 0.0, best)
+    put_if(mut out, "maxEfficiencyPct", copper_rated > 0.0, share_pct(best_out, best_out + best * best * copper_rated + core))
+    let curve = Vec.new<Vec<f64>>()
+    for k in 1..26 {
+        let part = k.to_f64() * 0.05
+        let p = part * rated * pf
+        curve.push(point(part * 100.0, share_pct(p, p + part * part * copper_rated + core)))
+    }
+    put_points(mut out, "efficiencyCurve", curve)
+}
+
+fn share_pct(part: f64, whole: f64) -> f64 { if part > 0.0 { part / whole * 100.0 } else { 0.0 } }
+
+fn dc_machine(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let mode = choice(params, "mode", "shunt")
+    if mode != "shunt" && mode != "separately" { fail problem("DC machine mode must be shunt or separately.") }
+    let shunt = mode == "shunt"
+    let vt = positive(params, "vt", "Terminal voltage Vt", 1e6)?
+    let vf = if shunt || !has(params, "vf") { vt } else { positive(params, "vf", "Field voltage Vf", 1e6)? }
+    let ra = positive(params, "ra", "Armature resistance Ra", 1e5)?
+    let rf = positive(params, "rf", "Field resistance Rf", 1e6)?
+    let k = positive(params, "kPhi", "Machine flux constant K*Phi", 1e4)?
+    let rotational = nonnegative_or_zero(params, "pRot", "Rotational loss Prot", 1e9)?
+    let torque = nonnegative_or_zero(params, "tauLoad", "Shaft load torque", 1e7)?
+    let rpm = 60.0 / (2.0 * std.f64.PI)
+    let field = vf / rf
+    let a = k * k / ra
+    let b = k * vt / ra - torque
+    let inside = b * b - 4.0 * a * rotational
+    if b <= 0.0 || inside < 0.0 { fail problem("Load torque plus rotational losses exceed motor pull-out capability at this terminal voltage.") }
+    let omega = (b + std.f64.sqrt(inside)) / (2.0 * a)
+    if omega <= 0.0 { fail problem("Motor stalls under this load torque and rotational loss.") }
+    let ea = k * omega
+    let ia = (vt - ea) / ra
+    let p_in = vt * ia + vf * field
+    out.push("mode", text(mode))
+    put(mut out, "vt", vt)
+    put(mut out, "vf", vf)
+    put(mut out, "ifield", field)
+    put(mut out, "ia", ia)
+    put(mut out, "iLine", if shunt { ia + field } else { ia })
+    put(mut out, "ea", ea)
+    put(mut out, "omega", omega)
+    put(mut out, "nRpm", omega * rpm)
+    put(mut out, "omega0", vt / k)
+    put(mut out, "n0Rpm", vt / k * rpm)
+    put(mut out, "iaStart", vt / ra)
+    put(mut out, "tauStart", k * vt / ra)
+    put(mut out, "tauInd", k * ia)
+    put(mut out, "tauLoad", torque)
+    put(mut out, "pIn", p_in)
+    put(mut out, "pField", vf * field)
+    put(mut out, "pCuArm", ia * ia * ra)
+    put(mut out, "pConv", ea * ia)
+    put(mut out, "pRot", rotational)
+    put(mut out, "pOut", torque * omega)
+    put(mut out, "efficiencyPct", if p_in > 0.0 { torque * omega / p_in * 100.0 } else { 0.0 })
+    put(mut out, "speedRegulationPct", (vt / k - omega) / omega * 100.0)
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..41 {
+        let t = k * vt / ra * i.to_f64() / 40.0
+        curve.push(point(t, clean_zero((vt / k - ra / (k * k) * t) * rpm)))
+    }
+    put_points(mut out, "torqueSpeedCurve", curve)
+}
+
+fn induction_motor(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let v_line = positive(params, "vLine", "Line-to-line voltage V_LL", 1e7)?
+    let freq = positive(params, "freq", "Supply frequency", 1000.0)?
+    let poles = even_poles(read_text(params, "poles"), 24)?
+    let r1 = nonnegative(params, "r1", "Stator resistance R1", 1e5)?
+    let x1 = nonnegative(params, "x1", "Stator reactance X1", 1e5)?
+    let r2 = positive(params, "r2", "Rotor resistance R2", 1e5)?
+    let x2 = nonnegative(params, "x2", "Rotor reactance X2", 1e5)?
+    let xm = positive(params, "xm", "Magnetizing reactance Xm", 1e6)?
+    let slip = tool_number(read_text(params, "slip"), "Operating slip s")?
+    if slip <= 0.0 || slip > 2.0 { fail problem("Operating slip s must be greater than 0 and at most 2.") }
+    let rotational = nonnegative_or_zero(params, "pRot", "Core and rotational losses", 1e9)?
+    let n_sync = 120.0 * freq / poles
+    let w_sync = 2.0 * std.f64.PI * n_sync / 60.0
+    let v = v_line / root3()
+    let z1 = complex(r1, x1)
+    let zm = complex(0.0, xm)
+    let th = c_div(c_mul(zm, z1), c_add(zm, z1), "Thevenin magnetizing branch")?
+    let v_th = v * xm / std.f64.hypot(r1, x1 + xm)
+    let reach = std.f64.hypot(th.re, th.im + x2)
+    let rotor = complex(r2 / slip, x2)
+    let z_in = c_add(z1, c_div(c_mul(rotor, zm), c_add(rotor, zm), "Rotor-magnetizing branch")?)
+    let i1 = c_div(complex(v, 0.0), z_in, "Input impedance")?
+    let i2 = c_div(c_mul(i1, zm), c_add(rotor, zm), "Rotor branch")?
+    let gap = 3.0 * c_abs(i2) * c_abs(i2) * (r2 / slip)
+    let p_in = 3.0 * v * i1.re
+    let p_out = (1.0 - slip) * gap - rotational
+    let w = (1.0 - slip) * w_sync
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..101 {
+        let at = i.to_f64() / 100.0
+        curve.push(point(n_sync * i.to_f64() / 100.0, motor_torque(1.0 - at, v_th, th, r2, x2, w_sync)))
+    }
+    let thevenin = std.json.object()
+    put(mut thevenin, "rTh", th.re)
+    put(mut thevenin, "xTh", th.im)
+    put(mut thevenin, "vThMag", v_th)
+    out.push("zTh", thevenin.finish())
+    put(mut out, "vPh", v)
+    put(mut out, "nSync", n_sync)
+    put(mut out, "omegaSync", w_sync)
+    put(mut out, "nRpm", (1.0 - slip) * n_sync)
+    put(mut out, "omegaM", w)
+    put(mut out, "slip", slip)
+    put_phasor(mut out, "i1", i1)
+    put_phasor(mut out, "i2", i2)
+    put(mut out, "pf", if c_abs(z_in) > 0.0 { z_in.re / c_abs(z_in) } else { 0.0 })
+    put(mut out, "sMax", r2 / reach)
+    put(mut out, "tauMax", 3.0 * v_th * v_th / (2.0 * w_sync * (th.re + reach)))
+    put(mut out, "tauStart", motor_torque(1.0, v_th, th, r2, x2, w_sync))
+    put(mut out, "tauInd", motor_torque(slip, v_th, th, r2, x2, w_sync))
+    put(mut out, "tauLoad", if w > 0.0 { p_out / w } else { 0.0 })
+    put(mut out, "pIn", p_in)
+    put(mut out, "pScl", 3.0 * c_abs(i1) * c_abs(i1) * r1)
+    put(mut out, "pAg", gap)
+    put(mut out, "pRcl", slip * gap)
+    put(mut out, "pConv", (1.0 - slip) * gap)
+    put(mut out, "pRot", rotational)
+    put(mut out, "pOut", p_out)
+    put(mut out, "efficiencyPct", if p_in > 0.0 { share_pct(p_out, p_in) } else { 0.0 })
+    put_points(mut out, "torqueSpeedCurve", curve)
+}
+
+fn motor_torque(s: f64, v: f64, th: Complex, r2: f64, x2: f64, w: f64) -> f64 {
+    if s <= 0.0 { return 0.0 }
+    let r = th.re + r2 / s
+    let x = th.im + x2
+    3.0 * v * v * (r2 / s) / (w * (r * r + x * x))
+}
+
+fn synchronous_machine(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let mode = choice(params, "mode", "generator")
+    if mode != "generator" && mode != "motor" { fail problem("Synchronous machine mode must be generator or motor.") }
+    let v_line = positive(params, "vLine", "Line-to-line terminal voltage V_LL", 1e7)?
+    let p = nonnegative(params, "p3ph", "Three-phase active power P", 1e12)?
+    let pf = read_pf(params, "pf", "0.85", "Power factor")?
+    let kind = read_pf_type(params, "pfType", pf)?
+    let xs = positive(params, "xs", "Synchronous reactance Xs", 1e5)?
+    let ra = nonnegative_or_zero(params, "ra", "Armature resistance Ra", 1e5)?
+    let freq = tool_positive(given(params, "freq", "60"), "Frequency", 1000.0, 1e15)?
+    let poles = even_poles(given(params, "poles", "4"), 48)?
+    // A motor takes its power in, so its angle and power have the other sign.
+    let sign: f64 = if mode == "generator" { 1.0 } else { -1.0 }
+    let v = complex(v_line / root3(), 0.0)
+    let ia = load_current(p / (root3() * v_line * pf), pf, kind)
+    let zs = complex(ra, xs)
+    let ef = c_add(v, c_scale(c_mul(ia, zs), sign))
+    let s = c_scale(c_mul(v, c_conj(ia)), 3.0)
+    let size = c_abs(zs)
+    let turn = std.f64.atan2(xs, ra)
+    let transfer = c_abs(ef) * v.re / size
+    let own = v.re * v.re / size * std.f64.cos(turn)
+    let n_sync = 120.0 * freq / poles
+    let w = 2.0 * std.f64.PI * n_sync / 60.0
+    let start: f64 = if sign > 0.0 { 0.0 } else { -180.0 }
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..91 {
+        let degrees = start + 2.0 * i.to_f64()
+        curve.push(point(degrees, clean_zero(3.0 * sign * (transfer * std.f64.cos(turn - degrees * radian()) - own))))
+    }
+    out.push("mode", text(mode))
+    put(mut out, "vPh", v.re)
+    put_phasor(mut out, "ia", ia)
+    put_phasor(mut out, "ef", ef)
+    put(mut out, "efLineEq", c_abs(ef) * root3())
+    put(mut out, "deltaDeg", c_degrees(ef))
+    put(mut out, "p3ph", p)
+    put(mut out, "q3ph", s.im)
+    put(mut out, "s3ph", c_abs(s))
+    put(mut out, "pf", pf)
+    out.push("pfType", text(kind))
+    put(mut out, "pMax", 3.0 * (transfer - sign * own))
+    put(mut out, "deltaPulloutDeg", if sign > 0.0 { turn / radian() } else { turn / radian() - 180.0 })
+    put(mut out, "nSync", n_sync)
+    put(mut out, "omegaSync", w)
+    put(mut out, "torque", p / w)
+    put(mut out, "voltageRegulationPct", (c_abs(ef) - v.re) / v.re * 100.0)
+    put_points(mut out, "powerAngleCurve", curve)
+}
+
+fn per_unit(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let mode = choice(params, "inputMode", "change_base")
+    if mode != "change_base" && mode != "from_ohms" { fail problem("Per-unit input mode must be change_base or from_ohms.") }
+    let system = system_type(params)?
+    let s_new = positive(params, "sNew", "New base apparent power S_new", 1e12)?
+    let v_new = positive(params, "vNew", "New base voltage V_new", 1e7)?
+    let z = read_complex(read_text(params, "zInput"), "Impedance")?
+    let phase = if system == "three-phase" { root3() } else { 1.0 }
+    let z_new = v_new * v_new / s_new
+    let change = mode == "change_base"
+    let s_old = if change { positive(params, "sOld", "Old base apparent power S_old", 1e12)? } else { 1.0 }
+    let v_old = if change { positive(params, "vOld", "Old base voltage V_old", 1e7)? } else { 1.0 }
+    let z_old = v_old * v_old / s_old
+    out.push("inputMode", text(mode))
+    out.push("systemType", text(system))
+    put_if(mut out, "sOld", change, s_old)
+    put_if(mut out, "vOld", change, v_old)
+    put(mut out, "sNew", s_new)
+    put(mut out, "vNew", v_new)
+    put_if(mut out, "zBaseOld", change, z_old)
+    put_if(mut out, "iBaseOld", change, s_old / (phase * v_old))
+    put(mut out, "zBaseNew", z_new)
+    put(mut out, "iBaseNew", s_new / (phase * v_new))
+    put(mut out, "yBaseNew", 1.0 / z_new)
+    if change {
+        put_phasor(mut out, "zActual", c_scale(z, z_old))
+        put_phasor(mut out, "zPuOld", z)
+        put_phasor(mut out, "zPuNew", c_scale(z, (s_new / s_old) * (v_old / v_new) * (v_old / v_new)))
+    } else {
+        put_phasor(mut out, "zActual", z)
+        out.push("zPuOld", std.json.Value.Null)
+        put_phasor(mut out, "zPuNew", c_scale(z, 1.0 / z_new))
+    }
+}
+
+fn optional_complex(params: std.json.Value, key: str, label: str) -> Complex fails { ExportProblem } {
+    let typed = read_text(params, key)
+    if typed.trim().is_empty() { complex(0.0, 0.0) } else { read_complex(typed, label)? }
+}
+
+fn three_phase(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let connection = choice(params, "connection", "wye")
+    if connection != "wye" && connection != "delta" { fail problem("Load connection must be wye or delta.") }
+    let wye = connection == "wye"
+    let v_line = positive(params, "vLine", "Supply line-to-line voltage V_LL", 1e7)?
+    let load = read_complex(read_text(params, "zLoad"), "Per-phase load impedance")?
+    if load.re < -1e-12 || c_abs(load) == 0.0 { fail problem("Load impedance must be nonzero with nonnegative resistance.") }
+    let line = optional_complex(params, "zLine", "Line impedance")?
+    if line.re < -1e-12 { fail problem("Line resistance cannot be negative.") }
+    let star = if wye { load.clone() } else { c_scale(load, 1.0 / 3.0) }
+    let total = c_add(line, star)
+    if c_abs(total) == 0.0 { fail problem("Total per-phase impedance cannot be zero.") }
+    let source = complex(v_line / root3(), 0.0)
+    let i = c_div(source, total, "Total per-phase impedance")?
+    let v_star = c_mul(i, star)
+    let v_ab = c_mul(v_star, c_polar(root3(), 30.0))
+    let used = c_scale(c_mul(v_star, c_conj(i)), 3.0)
+    let sent = c_scale(c_mul(source, c_conj(i)), 3.0)
+    let size = c_abs(i)
+    out.push("connection", text(connection))
+    put(mut out, "vLineSource", v_line)
+    put(mut out, "vPhaseSource", source.re)
+    put_phasor(mut out, "vLineLoad", v_ab)
+    put_phasor(mut out, "vPhaseLoad", if wye { v_star } else { v_ab.clone() })
+    put_phasor(mut out, "iPhase", if wye { i.clone() } else { c_div(v_ab, load, "Delta load impedance")? })
+    put_phasor(mut out, "iLine", i)
+    put_phasor(mut out, "zYEquiv", star)
+    put_phasor(mut out, "zDeltaEquiv", c_scale(star, 3.0))
+    put(mut out, "pLoad", used.re)
+    put(mut out, "qLoad", used.im)
+    put(mut out, "sLoad", c_abs(used))
+    put(mut out, "pSource", sent.re)
+    put(mut out, "qSource", sent.im)
+    put(mut out, "sSource", c_abs(sent))
+    put(mut out, "pLineLoss", 3.0 * size * size * line.re)
+    put(mut out, "qLineLoss", 3.0 * size * size * line.im)
+    put(mut out, "pf", if c_abs(star) > 0.0 { std.f64.min(1.0, std.f64.max(0.0, star.re / c_abs(star))) } else { 0.0 })
+    out.push("pfType", text(if std.f64.abs(star.im) < 1e-12 { "unity" } else if star.im > 0.0 { "lagging" } else { "leading" }))
+}
+
+fn pf_correction(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let system = system_type(params)?
+    let p = positive(params, "pLoad", "Real load power P", 1e12)?
+    let v = positive(params, "vRms", "RMS voltage", 1e7)?
+    let freq = tool_positive(given(params, "freq", "50"), "Frequency", 1000.0, 1e15)?
+    let old = read_pf(params, "pfOld", "", "Existing power factor")?
+    let old_kind = read_pf_type(params, "pfOldType", old)?
+    let new = read_pf(params, "pfNew", "", "Target power factor")?
+    let new_kind = read_pf_type(params, "pfNewType", new)?
+    let bank = choice(params, "bankConnection", "delta")
+    if bank != "delta" && bank != "wye" { fail problem("Three-phase bank connection must be delta or wye.") }
+    let three = system == "three-phase"
+    let q_old = p * std.f64.tan(pf_angle(old, old_kind)) * (if old_kind == "leading" { -1.0 } else { 1.0 })
+    let q_new = p * std.f64.tan(pf_angle(new, new_kind)) * (if new_kind == "leading" { -1.0 } else { 1.0 })
+    // Above zero, the bank must supply capacitive VAR.
+    let q = q_old - q_new
+    let w = 2.0 * std.f64.PI * freq
+    let phases = if three && bank == "delta" { 3.0 } else { 1.0 }
+    let line = if three { root3() * v } else { v }
+    let ratio = old / new
+    out.push("systemType", text(system))
+    out.push("bankConnection", text(if three { bank } else { "single-phase" }))
+    put(mut out, "pLoad", p)
+    put(mut out, "vRms", v)
+    put(mut out, "freq", freq)
+    put(mut out, "pfOld", old)
+    out.push("pfOldType", text(old_kind))
+    put(mut out, "pfNew", new)
+    out.push("pfNewType", text(new_kind))
+    put(mut out, "qOld", q_old)
+    put(mut out, "qNew", q_new)
+    put(mut out, "qComp", q)
+    out.push("compensationKind", text(if q > 1e-9 { "capacitive" } else if q < -1e-9 { "inductive" } else { "none" }))
+    put(mut out, "cPerPhase", if q > 1e-9 { q / (phases * w * v * v) } else { 0.0 })
+    put_if(mut out, "lPerPhase", q < -1e-9, phases * v * v / (w * (0.0 - q)))
+    put(mut out, "sOld", p / old)
+    put(mut out, "sNew", p / new)
+    put(mut out, "iOld", p / old / line)
+    put(mut out, "iNew", p / new / line)
+    put(mut out, "currentReductionPct", (1.0 - ratio) * 100.0)
+    put(mut out, "lossReductionPct", (1.0 - ratio * ratio) * 100.0)
+}
+
+fn transmission_line(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let model = choice(params, "model", "medium")
+    if model != "short" && model != "medium" && model != "long" { fail problem("Transmission line model must be short, medium, or long.") }
+    let length = positive(params, "lengthKm", "Line length", 2000.0)?
+    let r = nonnegative(params, "rPerKm", "Series resistance r", 1e4)?
+    let x = nonnegative(params, "xPerKm", "Series reactance x", 1e4)?
+    let g = nonnegative_or_zero(params, "gPerKm", "Shunt conductance g", 1.0)?
+    let b = nonnegative_or_zero(params, "bPerKm", "Shunt susceptance b", 1.0)?
+    let v_line = positive(params, "vrLine", "Receiving-end voltage V_R", 1e7)?
+    let p = nonnegative(params, "pr3ph", "Receiving-end power P_R", 1e12)?
+    let pf = read_pf(params, "pf", "0.9", "Receiving-end power factor")?
+    let kind = read_pf_type(params, "pfType", pf)?
+    let short = model == "short"
+    let one = complex(1.0, 0.0)
+    let z = complex(r * length, x * length)
+    let y = if short { complex(0.0, 0.0) } else { complex(g * length, b * length) }
+    let a = one.clone()
+    let bb = z.clone()
+    let cc = y.clone()
+    let surge: Option<Complex> = .None
+    if model == "medium" {
+        let yz = c_mul(y, z)
+        a = c_add(one, c_scale(yz, 0.5))
+        cc = c_mul(y, c_add(one, c_scale(yz, 0.25)))
+    } else if model == "long" && c_abs(y) != 0.0 && c_abs(z) != 0.0 {
+        let zc = c_sqrt(c_div(z, y, "Shunt admittance")?)
+        let gamma = c_sqrt(c_mul(z, y))
+        a = c_cosh(gamma)
+        bb = c_mul(zc, c_sinh(gamma))
+        cc = c_div(c_sinh(gamma), zc, "Characteristic impedance")?
+        surge = .Some(zc)
+    }
+    let vr = complex(v_line / root3(), 0.0)
+    let ir = load_current(p / (root3() * v_line * pf), pf, kind)
+    let vs = c_add(c_mul(a, vr), c_mul(bb, ir))
+    let is = c_add(c_mul(cc, vr), c_mul(a, ir))
+    let sent = c_scale(c_mul(vs, c_conj(is)), 3.0)
+    let lossless = b > 0.0 && !short
+    let z0 = if lossless { std.f64.sqrt(x / b) } else { 0.0 }
+    out.push("model", text(model))
+    put(mut out, "lengthKm", length)
+    put_phasor(mut out, "zTotal", z)
+    put_phasor(mut out, "yTotal", y)
+    put_phasor(mut out, "A", a)
+    put_phasor(mut out, "B", bb)
+    put_phasor(mut out, "C", cc)
+    put_phasor(mut out, "D", a)
+    put(mut out, "reciprocityError", c_abs(c_sub(c_sub(c_mul(a, a), c_mul(bb, cc)), one)))
+    put(mut out, "vrLine", v_line)
+    put_phasor(mut out, "vrPh", vr)
+    put_phasor(mut out, "ir", ir)
+    put(mut out, "vsLine", root3() * c_abs(vs))
+    put_phasor(mut out, "vsPh", vs)
+    put_phasor(mut out, "is", is)
+    put(mut out, "pRecv", p)
+    put(mut out, "qRecv", 0.0 - 3.0 * vr.re * ir.im)
+    put(mut out, "pSend", sent.re)
+    put(mut out, "qSend", sent.im)
+    put(mut out, "pLoss", sent.re - p)
+    put(mut out, "efficiencyPct", if sent.re > 0.0 { p / sent.re * 100.0 } else if p == 0.0 { 100.0 } else { 0.0 })
+    put(mut out, "voltageRegulationPct", if c_abs(a) > 0.0 { (c_abs(vs) / c_abs(a) - vr.re) / vr.re * 100.0 } else { 0.0 })
+    if surge is .Some(zc) { put_phasor(mut out, "zc", zc) } else { out.push("zc", std.json.Value.Null) }
+    put_if(mut out, "z0Lossless", lossless, z0)
+    put_if(mut out, "sil", z0 > 0.0, v_line * v_line / z0)
+}
+
+// Phase values a, b and c from the zero, positive and negative sequences.
+fn phases_of(zero: Complex, plus: Complex, minus: Complex) -> Vec<Complex> {
+    let turn = complex(-0.5, root3() / 2.0)
+    let back = c_conj(turn)
+    [
+        c_add(c_add(zero, plus), minus),
+        c_add(c_add(zero, c_mul(back, plus)), c_mul(turn, minus)),
+        c_add(c_add(zero, c_mul(turn, plus)), c_mul(back, minus))
+    ].to_vec()
+}
+
+fn three_phasors(names: Vec<str>, values: Vec<Complex>) -> std.json.Value {
+    let out = std.json.object()
+    for i in 0..3 { put_phasor(mut out, names[i], values[i]) }
+    out.finish()
+}
+
+fn fault_analysis(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let kind = choice(params, "faultType", "slg")
+    if !["3ph", "slg", "ll", "dlg"].to_vec().contains(kind) { fail problem("Fault type must be 3ph, slg, ll, or dlg.") }
+    let none = complex(0.0, 0.0)
+    let vf = read_complex(given(params, "vf", "1"), "Pre-fault voltage Vf")?
+    if c_abs(vf) == 0.0 { fail problem("Pre-fault voltage Vf cannot be zero.") }
+    let z1 = read_complex(read_text(params, "z1"), "Positive-sequence impedance Z1")?
+    let z2 = read_complex(read_text(params, "z2"), "Negative-sequence impedance Z2")?
+    if c_abs(z1) == 0.0 || c_abs(z2) == 0.0 { fail problem("Positive and negative sequence impedances Z1 and Z2 must be nonzero.") }
+    let typed = plain_text(read_text(params, "z0"))
+    let open = typed == "inf" || typed == "infinity" || typed == "open"
+    let z0 = if open { none.clone() } else { read_complex(read_text(params, "z0"), "Zero-sequence impedance Z0")? }
+    if !open && c_abs(z0) == 0.0 { fail problem("Zero-sequence impedance Z0 cannot be zero (use small positive or inf for open).") }
+    let zf = optional_complex(params, "zf", "Fault impedance Zf")?
+    if zf.re < -1e-12 { fail problem("Fault resistance cannot be negative.") }
+    let s_base = tool_positive(given(params, "sBase", "100M"), "Base apparent power S_base", 1e12, 1e15)?
+    let v_base = tool_positive(given(params, "vBase", "13.8k"), "Base L-L voltage V_base", 1e7, 1e15)?
+    let i0 = none.clone()
+    let i1 = none.clone()
+    let i2 = none.clone()
+    let ground = c_add(z0, c_scale(zf, 3.0))
+    if kind == "3ph" { i1 = c_div(vf, c_add(z1, zf), "Fault loop impedance Z1 + Zf")? }
+    else if kind == "slg" {
+        if !open {
+            i1 = c_div(vf, c_add(c_add(z1, z2), ground), "Zero/positive/negative sequence impedance sum")?
+            i2 = i1.clone()
+            i0 = i1.clone()
+        }
+    } else if kind == "ll" {
+        i1 = c_div(vf, c_add(c_add(z1, z2), zf), "LL fault impedance Z1 + Z2 + Zf")?
+        i2 = c_scale(i1, -1.0)
+    } else if open {
+        i1 = c_div(vf, c_add(z1, z2), "DLG ungrounded impedance Z1 + Z2")?
+        i2 = c_scale(i1, -1.0)
+    } else {
+        let beside = c_div(c_mul(z2, ground), c_add(z2, ground), "Parallel Z2 || (Z0 + 3Zf)")?
+        i1 = c_div(vf, c_add(z1, beside), "DLG total impedance")?
+        let left = c_scale(c_sub(vf, c_mul(i1, z1)), -1.0)
+        i2 = c_div(left, z2, "Negative-sequence impedance")?
+        i0 = c_div(left, ground, "Zero-sequence branch impedance")?
+    }
+    let v1 = c_sub(vf, c_mul(i1, z1))
+    let v2 = c_scale(c_mul(i2, z2), -1.0)
+    let v0 = c_scale(c_mul(i0, z0), -1.0)
+    let currents = phases_of(i0, i1, i2)
+    let i_base = s_base / (root3() * v_base)
+    let size = if kind == "ll" { c_abs(currents[1]) } else if kind == "dlg" { std.f64.max(c_abs(currents[1]), c_abs(currents[2])) } else { c_abs(currents[0]) }
+    out.push("faultType", text(kind))
+    put(mut out, "iBase", i_base)
+    put(mut out, "vBasePh", v_base / root3())
+    put_phasor(mut out, "groundCurrent", c_scale(i0, 3.0))
+    put(mut out, "faultCurrentPu", size)
+    put(mut out, "faultCurrentA", size * i_base)
+    put(mut out, "faultMva", size * c_abs(vf) * (s_base / 1e6))
+    out.push("phaseCurrents", three_phasors(["a", "b", "c"].to_vec(), currents))
+    out.push("phaseVoltages", three_phasors(["a", "b", "c"].to_vec(), phases_of(v0, v1, v2)))
+    out.push("sequenceCurrents", three_phasors(["i0", "i1", "i2"].to_vec(), [i0, i1, i2].to_vec()))
+    out.push("sequenceVoltages", three_phasors(["v0", "v1", "v2"].to_vec(), [v0, v1, v2].to_vec()))
+}
+
+// Gauss-Jordan with row scaling. The last column holds the right-hand side.
+fn solve_linear(mut m: Vec<Vec<f64>>, message: str) -> Vec<f64> fails { ExportProblem } {
+    let n = m.len()
+    for i in 0..n {
+        let largest: f64 = 0.0
+        for j in 0..n { largest = std.f64.max(largest, std.f64.abs(m[i][j])) }
+        if largest == 0.0 || !std.f64.is_finite(largest) { fail problem(message) }
+        for j in 0..(n + 1) { m[i][j] = m[i][j] / largest }
+    }
+    for i in 0..n {
+        let pivot = i
+        for j in (i + 1)..n { if std.f64.abs(m[j][i]) > std.f64.abs(m[pivot][i]) { pivot = j } }
+        if std.f64.abs(m[pivot][i]) < 1e-12 { fail problem(message) }
+        let diagonal = m[pivot][i]
+        for j in 0..(n + 1) {
+            let above = m[i][j]
+            m[i][j] = m[pivot][j] / diagonal
+            if pivot != i { m[pivot][j] = above }
+        }
+        for j in 0..n {
+            let factor = m[j][i]
+            if j == i || factor == 0.0 { continue }
+            for k in i..(n + 1) { m[j][k] = m[j][k] - factor * m[i][k] }
+        }
+    }
+    let result = Vec.new<f64>()
+    for i in 0..n {
+        if !std.f64.is_finite(m[i][n]) { fail problem(message) }
+        result.push(clean_zero(m[i][n]))
+    }
+    result
+}
+
+struct Bus { id: str, kind: str, v: f64, angle: f64, p: f64, q: f64 }
+
+struct Branch { from: u64, to: u64, y: Complex, half: Complex }
+
+fn bus_kind(raw: str, line: u64) -> str fails { ExportProblem } {
+    match std.text.upper(raw.trim()) {
+        "SLACK" | "SW" | "S" => "SLACK",
+        "PV" | "GEN" => "PV",
+        "PQ" | "LOAD" => "PQ",
+        _ => fail problem("Bus line $line type must be SLACK, PV, or PQ.")
+    }
+}
+
+fn bus_at(buses: Vec<Bus>, id: str) -> u64 {
+    for i in 0..buses.len() { if std.text.lower(buses[i].id) == std.text.lower(id) { return i } }
+    buses.len()
+}
+
+// Real and reactive power leaving each bus.
+fn bus_powers(buses: Vec<Bus>, y: Vec<Vec<Complex>>) -> Vec<Complex> {
+    let result = Vec.new<Complex>()
+    for i in 0..buses.len() {
+        let p: f64 = 0.0
+        let q: f64 = 0.0
+        for k in 0..buses.len() {
+            let turn = buses[i].angle - buses[k].angle
+            let v = buses[i].v * buses[k].v
+            p += v * (y[i][k].re * std.f64.cos(turn) + y[i][k].im * std.f64.sin(turn))
+            q += v * (y[i][k].re * std.f64.sin(turn) - y[i][k].im * std.f64.cos(turn))
+        }
+        result.push(complex(p, q))
+    }
+    result
+}
+
+fn load_flow(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let bus_lines = numbered_lines(read_text(params, "buses"))
+    if bus_lines.is_empty() { fail problem("Enter at least one bus.") }
+    if bus_lines.len() > 10 { fail problem("Load flow supports up to 10 buses.") }
+    let buses = Vec.new<Bus>()
+    let slack: u64 = 0
+    let slacks: i64 = 0
+    for row in bus_lines {
+        let (line, words) = row
+        let field = space_words(words)
+        if field.len() != 6 { fail problem("Bus line $line needs 6 fields: Bus Type V(pu) Angle(deg) P_net(pu) Q_net(pu).") }
+        let id = field[0].clone()
+        if bus_at(buses, id) < buses.len() { fail problem("Duplicate bus ID \"$id\" on line $line.") }
+        let kind = bus_kind(field[1], line)?
+        if kind == "SLACK" { slacks += 1; slack = buses.len() }
+        let v = tool_positive(field[2], "Bus $id voltage magnitude", 2.5, 1e15)?
+        if v < 0.1 { fail problem("Bus $id voltage magnitude must be at least 0.1 pu.") }
+        let angle = tool_number(field[3], "Bus $id angle")? * radian()
+        let p = tool_number(field[4], "Bus $id P_net")?
+        let q = tool_number(field[5], "Bus $id Q_net")?
+        buses.push(Bus { id, kind, v, angle, p, q })
+    }
+    if slacks != 1 { fail problem("Load flow requires exactly one SLACK bus (found $slacks).") }
+    let branch_lines = numbered_lines(read_text(params, "branches"))
+    if branch_lines.len() > 45 { fail problem("Load flow supports up to 45 branches.") }
+    if buses.len() > 1 && branch_lines.is_empty() { fail problem("Enter branches connecting the buses.") }
+    let n = buses.len()
+    let y = Vec.new<Vec<Complex>>()
+    for i in 0..n {
+        let row = Vec.new<Complex>()
+        for k in 0..n { row.push(complex(0.0, 0.0)) }
+        y.push(row)
+    }
+    let branches = Vec.new<Branch>()
+    for row in branch_lines {
+        let (line, words) = row
+        let field = space_words(words)
+        if field.len() < 4 || field.len() > 5 { fail problem("Branch line $line needs 4 or 5 fields: From To R(pu) X(pu) [B_total(pu)].") }
+        let from = bus_at(buses, field[0])
+        let to = bus_at(buses, field[1])
+        if from == n || to == n { fail problem("Branch line $line references an unknown bus.") }
+        if from == to { fail problem("Branch line $line must connect two different buses.") }
+        let r = tool_nonnegative(field[2], "Branch line $line resistance R", 1e4, 1e15)?
+        let x = tool_number(field[3], "Branch line $line reactance X")?
+        if std.f64.hypot(r, x) < 1e-12 { fail problem("Branch line $line impedance R + jX cannot be zero.") }
+        let charging = if field.len() == 5 { tool_nonnegative(field[4], "Branch line $line charging B", 100.0, 1e15)? } else { 0.0 }
+        let series = c_div(complex(1.0, 0.0), complex(r, x), "Complex divisor")?
+        let half = complex(0.0, charging * 0.5)
+        y[from][from] = c_add(y[from][from], c_add(series, half))
+        y[to][to] = c_add(y[to][to], c_add(series, half))
+        y[from][to] = c_sub(y[from][to], series)
+        y[to][from] = c_sub(y[to][from], series)
+        branches.push(Branch { from, to, y: series, half })
+    }
+    // Every bus must be reachable from the slack bus.
+    let reached = Vec.filled<bool>(n, false)
+    reached[slack] = true
+    for pass in 0..n {
+        for branch in branches {
+            if reached[branch.from] || reached[branch.to] { reached[branch.from] = true; reached[branch.to] = true }
+        }
+    }
+    for i in 0..n { if !reached[i] { fail problem("Bus \"${buses[i].id}\" is disconnected from the slack bus.") } }
+    let tolerance = tool_positive(given(params, "tolerance", "1e-6"), "Convergence tolerance", 1e-2, 1e15)?
+    if tolerance < 1e-10 { fail problem("Convergence tolerance must be at least 1e-10 pu.") }
+    let most = tool_integer(given(params, "maxIter", "25"), 1, 100, "Maximum iterations")?
+
+    // One equation per unknown: the angle of each bus but the slack, then the voltage of each PQ bus.
+    let unknowns = Vec.new<(u64, bool)>()
+    for i in 0..n { if buses[i].kind != "SLACK" { unknowns.push((i, false)) } }
+    for i in 0..n { if buses[i].kind == "PQ" { unknowns.push((i, true)) } }
+    let size = unknowns.len()
+    let round: i64 = 0
+    let worst: f64 = 0.0
+    let powers = bus_powers(buses, y)
+    let history = Vec.new<Vec<f64>>()
+    if size == 0 { history.push(point(0.0, 0.0)) }
+    while size > 0 {
+        let matrix = Vec.new<Vec<f64>>()
+        worst = 0.0
+        for row in unknowns {
+            let (i, reactive) = row
+            let v = buses[i].v
+            let gap = if reactive { buses[i].q - powers[i].im } else { buses[i].p - powers[i].re }
+            worst = std.f64.max(worst, std.f64.abs(gap))
+            let line = Vec.new<f64>()
+            for column in unknowns {
+                let (k, voltage) = column
+                let g = y[i][k].re
+                let b = y[i][k].im
+                if i == k {
+                    line.push(if reactive { if voltage { powers[i].im / v - b * v } else { powers[i].re - g * v * v } }
+                        else { if voltage { powers[i].re / v + g * v } else { (0.0 - powers[i].im) - b * v * v } })
+                } else {
+                    let turn = buses[i].angle - buses[k].angle
+                    let along = g * std.f64.cos(turn) + b * std.f64.sin(turn)
+                    let across = g * std.f64.sin(turn) - b * std.f64.cos(turn)
+                    line.push(if voltage { v * (if reactive { across } else { along }) } else { v * buses[k].v * (if reactive { 0.0 - along } else { across }) })
+                }
+            }
+            line.push(gap)
+            matrix.push(line)
+        }
+        history.push(point(round.to_f64(), worst))
+        if worst <= tolerance { break }
+        if round >= most { fail problem("Newton-Raphson did not converge within $most iterations (max mismatch ${exponent_words(worst, 3)} pu).") }
+        let step = solve_linear(mut matrix, "Load flow Jacobian is singular. Check slack bus, PV/PQ setup, and branch impedances.")?
+        for r in 0..size {
+            let (i, voltage) = unknowns[r]
+            if !voltage { buses[i].angle += step[r]; continue }
+            buses[i].v += step[r]
+            if buses[i].v <= 0.05 || buses[i].v > 5.0 { fail problem("Load flow diverged: bus \"${buses[i].id}\" voltage moved out of range.") }
+        }
+        round += 1
+        powers = bus_powers(buses, y)
+    }
+    let bus_rows = Vec.new<std.json.Value>()
+    let volts = Vec.new<Complex>()
+    for i in 0..n {
+        let row = std.json.object()
+        row.push("id", text(buses[i].id))
+        row.push("type", text(buses[i].kind))
+        put(mut row, "vMag", buses[i].v)
+        put(mut row, "angleDeg", buses[i].angle / radian())
+        put(mut row, "pCalc", powers[i].re)
+        put(mut row, "qCalc", powers[i].im)
+        bus_rows.push(row.finish())
+        volts.push(complex(buses[i].v * std.f64.cos(buses[i].angle), buses[i].v * std.f64.sin(buses[i].angle)))
+    }
+    let flows = Vec.new<std.json.Value>()
+    let lost = complex(0.0, 0.0)
+    for branch in branches {
+        let a = volts[branch.from].clone()
+        let b = volts[branch.to].clone()
+        let there = c_mul(a, c_conj(c_add(c_mul(c_sub(a, b), branch.y), c_mul(a, branch.half))))
+        let back = c_mul(b, c_conj(c_add(c_mul(c_sub(b, a), branch.y), c_mul(b, branch.half))))
+        let loss = c_add(there, back)
+        lost = c_add(lost, loss)
+        let row = std.json.object()
+        row.push("from", text(buses[branch.from].id))
+        row.push("to", text(buses[branch.to].id))
+        put(mut row, "pFromTo", there.re)
+        put(mut row, "qFromTo", there.im)
+        put(mut row, "pToFrom", back.re)
+        put(mut row, "qToFrom", back.im)
+        put(mut row, "pLoss", loss.re)
+        put(mut row, "qLoss", loss.im)
+        flows.push(row.finish())
+    }
+    let total = std.json.object()
+    put(mut total, "p", lost.re)
+    put(mut total, "q", lost.im)
+    put_flag(mut out, "converged", true)
+    put(mut out, "iterations", round.to_f64())
+    put(mut out, "maxMismatch", worst)
+    put_points(mut out, "mismatchHistory", history)
+    out.push("buses", row_values(bus_rows))
+    out.push("branches", row_values(flows))
+    out.push("totalLoss", total.finish())
+}
+
+// Ideal switches. The inductive cases take a constant load current.
+fn rectifier(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let pi = std.f64.PI
+    let v = positive(params, "supply", "Supply voltage", 1e15)?
+    let f = positive(params, "frequency", "Frequency", 1e15)?
+    let r = positive(params, "resistance", "Load resistance", 1e15)?
+    let degrees = nonnegative(params, "alpha", "Firing angle", 1e15)?
+    let circuit = read_text(params, "circuit")
+    if !["half", "bridge", "bridge-inductive", "three-phase"].to_vec().contains(circuit) { fail problem("Choose a rectifier circuit.") }
+    let three = circuit == "three-phase"
+    let half = circuit == "half"
+    let inductive = three || circuit == "bridge-inductive"
+    let limit = if inductive { 90.0 } else { 180.0 }
+    if degrees >= limit { fail problem("Firing angle must be below ${number_words(limit)}° for this circuit.") }
+    let a = degrees * radian()
+    let peak = std.f64.sqrt(2.0) * v
+    let part = std.f64.sqrt((pi - a + std.f64.sin(2.0 * a) / 2.0) / pi)
+    let dc = if half { peak * (1.0 + std.f64.cos(a)) / (2.0 * pi) } else if !inductive { peak * (1.0 + std.f64.cos(a)) / pi }
+        else { (if three { 3.0 } else { 2.0 }) * peak * std.f64.cos(a) / pi }
+    let rms = if half { peak / 2.0 * part } else if !inductive { v * part } else if !three { v }
+        else { peak * std.f64.sqrt(0.5 + 3.0 * root3() * std.f64.cos(2.0 * a) / (4.0 * pi)) }
+    let idc = dc / r
+    let irms = if inductive { idc } else { rms / r }
+    let supply = if three { std.f64.sqrt(2.0 / 3.0) * idc } else { irms }
+    let power = if inductive { dc * idc } else { rms * irms }
+    let wave = Vec.new<Vec<f64>>()
+    for i in 0..721 {
+        let angle = i.to_f64() / 720.0 * 4.0 * pi
+        let volts: f64 = 0.0
+        if inductive {
+            let step = if three { pi / 3.0 } else { pi }
+            let t = ((angle - a) % step + step) % step
+            volts = peak * std.f64.sin(t + a + (if three { pi / 3.0 } else { 0.0 }))
+        } else {
+            let t = angle % (if half { 2.0 * pi } else { pi })
+            if t >= a && t <= pi { volts = peak * std.f64.sin(t) }
+        }
+        wave.push(point(angle / (2.0 * pi * f) * 1000.0, volts))
+    }
+    put(mut out, "dc", dc)
+    put(mut out, "rms", rms)
+    put(mut out, "idc", idc)
+    put(mut out, "irms", irms)
+    put(mut out, "power", power)
+    put(mut out, "supplyCurrent", supply)
+    put_flag(mut out, "inductive", inductive)
+    put(mut out, "peakInverse", peak)
+    put(mut out, "formFactor", rms / dc)
+    put(mut out, "ripple", std.f64.sqrt(std.f64.max(0.0, (rms / dc) * (rms / dc) - 1.0)))
+    put_if(mut out, "efficiency", !inductive, (dc / rms) * (dc / rms))
+    put(mut out, "powerFactor", power / ((if three { root3() } else { 1.0 }) * v * supply))
+    put_points(mut out, "waveform", wave)
+}
+
+// Ideal parts in steady state, with a small output ripple.
+fn converter(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let vin = positive(params, "input", "Input voltage", 1e15)?
+    let d = positive(params, "duty", "Duty cycle", 1e15)?
+    let r = positive(params, "resistance", "Load resistance", 1e15)?
+    let f = positive(params, "frequency", "Switching frequency", 1e15)?
+    let l = positive(params, "inductance", "Inductance", 1e15)?
+    let c = positive(params, "capacitance", "Capacitance", 1e15)?
+    if d >= 1.0 { fail problem("Duty cycle must be below 1.") }
+    let circuit = read_text(params, "circuit")
+    if circuit != "buck" && circuit != "boost" && circuit != "buck-boost" { fail problem("Choose a converter.") }
+    let buck = circuit == "buck"
+    let boost = circuit == "boost"
+    let off = 1.0 - d
+    let k = 2.0 * l * f / r
+    let critical = (if buck { off } else if boost { d * off * off } else { off * off }) * r / (2.0 * f)
+    let continuous = l >= critical
+    let gain = if continuous { if buck { d } else if boost { 1.0 / off } else { d / off } }
+        else if buck { 2.0 / (1.0 + std.f64.sqrt(1.0 + 4.0 * k / (d * d))) }
+        else if boost { (1.0 + std.f64.sqrt(1.0 + 4.0 * d * d / k)) / 2.0 } else { d / std.f64.sqrt(k) }
+    let vo = gain * vin
+    let io = vo / r
+    // Inductor voltage while the switch is on, and while it is off.
+    let rise = if buck { vin - vo } else { vin }
+    let fall = if boost { vo - vin } else { vo }
+    let ripple = rise * d / (l * f)
+    let off_time = if continuous { off } else { ripple * l * f / fall }
+    let low = if continuous { (if buck { io } else { io / off }) - ripple / 2.0 } else { 0.0 }
+    let period = 1e6 / f
+    let current = Vec.new<Vec<f64>>()
+    for i in 0..3 {
+        let n = i.to_f64()
+        current.push(point(n * period, low))
+        current.push(point((n + d) * period, low + ripple))
+        current.push(point((n + d + off_time) * period, low))
+        current.push(point((n + 1.0) * period, low))
+    }
+    put(mut out, "vo", vo)
+    put(mut out, "io", io)
+    put_flag(mut out, "continuous", continuous)
+    put(mut out, "criticalL", critical)
+    put(mut out, "ripple", ripple)
+    put_flag(mut out, "inverted", circuit == "buck-boost")
+    put(mut out, "inductorAverage", if continuous { low + ripple / 2.0 } else { ripple * (d + off_time) / 2.0 })
+    put(mut out, "inductorPeak", low + ripple)
+    put_if(mut out, "voltageRipple", continuous, if buck { vo * off / (8.0 * l * c * f * f) } else { vo * d / (r * c * f) })
+    put_points(mut out, "current", current)
+}
+
+fn power_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let out = std.json.object()
+    match read_text(root, "op") {
+        "transformer" => transformer(params, mut out)?,
+        "dcMachine" => dc_machine(params, mut out)?,
+        "inductionMotor" => induction_motor(params, mut out)?,
+        "synchronousMachine" => synchronous_machine(params, mut out)?,
+        "perUnit" => per_unit(params, mut out)?,
+        "threePhase" => three_phase(params, mut out)?,
+        "pfCorrection" => pf_correction(params, mut out)?,
+        "transmissionLine" => transmission_line(params, mut out)?,
+        "faultAnalysis" => fault_analysis(params, mut out)?,
+        "loadFlow" => load_flow(params, mut out)?,
+        "rectifier" => rectifier(params, mut out)?,
+        _ => converter(params, mut out)?
+    }
+    out.finish().encode()
+}
+
+@export("power_tool")
+pub fn power_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = power_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

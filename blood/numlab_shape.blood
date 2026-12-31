@@ -1,0 +1,528 @@
+namespace planner
+
+// Numeric Lab functions that make, reshape, search, sort and compare arrays.
+
+const SHAPE_FUNCTIONS: str = " zeros ones eye true false linspace logspace length numel ndims isempty size reshape repmat cat horzcat vertcat transpose ctranspose diag trace triu tril fliplr flipud sum prod cumsum cumprod mean median std var any all max min sort find unique ismember setdiff union intersect sortrows mode histc histcounts meshgrid cell cell2mat struct rmfield num2cell isfield fieldnames class isa isrow iscolumn isvector isscalar ismatrix isnumeric ischar islogical iscell isstruct rot90 circshift fftshift ifftshift nnz "
+
+fn made_grid(m: u64, n: u64, move data: Vec<Val>) -> Val { array_of(m, n, data) }
+
+fn size_from(a: Val, b: Val) -> (u64, u64) fails { ExportProblem } {
+    if a is .Nothing { return (1, 1) }
+    let (m, n) = (0.0f64, 0.0f64)
+    if plain_array(a) {
+        let list = reals(a)?
+        if list.len() < 2 { fail problem("Invalid or too large array size") }
+        m = list[0]; n = list[1]
+    } else { m = real_scalar(a)?; n = if b is .Nothing { m } else { real_scalar(b)? } }
+    check_size(m, n)?
+    (m.to_u64(), n.to_u64())
+}
+fn whole_count(v: Val, standard: u64) -> u64 fails { ExportProblem } {
+    if v is .Nothing { return standard }
+    let x = real_of(v)?
+    check_size(1.0, x)?
+    x.to_u64()
+}
+fn real_or(v: Val, standard: f64) -> f64 fails { ExportProblem } { if v is .Nothing { standard } else { real_of(v)? } }
+fn or_value(v: Val, standard: Val) -> Val { if v is .Nothing { standard.clone() } else { v.clone() } }
+fn many(count: u64, move values: Vec<Val>) -> Val { if count > 1 { .Multi(values) } else { values[0].clone() } }
+fn listed_words(r: Vec<Val>) -> Vec<str> { let out = Vec.new<str>(); for x in r { out.push(words_of(x)) }; out }
+
+fn spread_between(a: Val, b: Val, n: u64) -> Val fails { ExportProblem } {
+    let out = no_values()
+    let (x, y) = (number_of(a, "linspace")?, number_of(b, "linspace")?)
+    for k in 0..n { out.push(if n == 1 || k == n - 1 { from_z(y) } else { from_z(za(x, zscale(zscale(zs(y, x), k.to_f64()), 1.0 / (n - 1).to_f64()))) }) }
+    if !x.c && !y.c { for k in 0..n { if n > 1 && k < n - 1 { out[k] = .Num(x.re + (y.re - x.re) * k.to_f64() / (n - 1).to_f64()) } } }
+    row_of(out)
+}
+
+// Which way a function runs: down columns (1), along rows (2), or entry by entry (3).
+fn direction_of(v: Val, dim: Val) -> u64 fails { ExportProblem } {
+    if dim is .Nothing { return if rows_in(v) == 1 { 2 } else { 1 } }
+    let d = real_of(dim)?
+    if d == 1.0 { 1 } else if d == 2.0 { 2 } else { 3 }
+}
+
+fn by_slices(v: Val, dim: u64, f: (Vec<Val>) -> Vec<Val> fails E) -> Val fails E {
+    let (m, n, data) = (rows_in(v), cols_in(v), entries(v))
+    if dim == 1 {
+        if n == 0 { return empty_array() }
+        let results = Vec.new<Vec<Val>>()
+        for c in 0..n { let column = no_values(); for r in 0..m { column.push(data[r * n + c].clone()) }; results.push(f(column)?) }
+        let rows = results[0].len()
+        if rows == 0 { return empty_array() }
+        let out = no_values()
+        for r in 0..rows { for c in 0..n { out.push(results[c][r].clone()) } }
+        return array_of(rows, n, out)
+    }
+    let out = no_values()
+    let width: u64 = 0
+    if dim == 2 {
+        if m == 0 { return empty_array() }
+        for r in 0..m { let next = f(data.slice(r * n, (r + 1) * n))?; width = next.len(); out.append_move(next) }
+        return array_of(m, width, out)
+    }
+    for x in data { out.push(f([x.clone()].to_vec())?[0].clone()) }
+    array_of(m, n, out)
+}
+
+fn sum_z(list: Vec<Val>) -> Z fails { ExportProblem } { let s = z(0.0); for x in list { s = za(s, number_of(x, "add")?) }; s }
+
+fn spread_of(list: Vec<Val>, whole_group: bool) -> Z fails { ExportProblem } {
+    let n = list.len()
+    if n == 1 { return z(0.0) }
+    if n == 0 { fail problem("Function variance requires one or more values") }
+    let mean = zscale(sum_z(list)?, 1.0)
+    mean = zd(mean, z(n.to_f64()))
+    let s = z(0.0)
+    for x in list { let d = zs(number_of(x, "variance")?, mean); s = za(s, zm(d, d)) }
+    zd(s, z((if whole_group { n } else { n - 1 }).to_f64()))
+}
+
+fn reduced(name: str, list: Vec<Val>, weight: bool) -> Vec<Val> fails { ExportProblem } {
+    let one: Val = match name {
+        "sum" => from_z(sum_z(list)?),
+        "prod" => { let p = z(1.0); for x in list { p = zm(p, number_of(x, "multiply")?) }; from_z(p) },
+        "mean" => from_z(zd(sum_z(list)?, z(list.len().to_f64()))),
+        "median" => {
+            if list.is_empty() { fail problem("Cannot calculate median of an empty array") }
+            let order = sorted_places(list, false)?
+            let k = list.len() / 2
+            let top = number_of(list[order[k]], "median")?
+            if list.len() % 2 == 1 { from_z(top) } else { from_z(zd(za(number_of(list[order[k - 1]], "median")?, top), z(2.0))) }
+        },
+        "var" => from_z(spread_of(list, weight)?),
+        "std" => from_z(zsqrt(spread_of(list, weight)?)),
+        "any" => { let found = false; for x in list { found = found || truth(x) }; .Bool(found) },
+        "all" => { let every = true; for x in list { every = every && truth(x) }; .Bool(every) },
+        "cumsum" => { let s = z(0.0); let out = no_values(); for x in list { s = za(s, number_of(x, "add")?); out.push(from_z(s)) }; return out },
+        _ => { let p = z(1.0); let out = no_values(); for x in list { p = zm(p, number_of(x, "multiply")?); out.push(from_z(p)) }; return out }
+    }
+    [one].to_vec()
+}
+
+// Places in sorted order. Equal entries keep their order, and NaN goes last.
+fn sorted_places(list: Vec<Val>, down: bool) -> Vec<u64> fails { ExportProblem } {
+    let keys = Vec.new<Z>()
+    let order = Vec.new<u64>()
+    for i in 0..list.len() { keys.push(number_of(list[i], "compare")?); order.push(i) }
+    for k in keys { if k.c && list.len() > 1 { fail problem("No ordering relation is defined for complex numbers") } }
+    order.sort_by({ a, b =>
+        let (x, y) = (keys[a].re, keys[b].re)
+        let side: i64 = if x != x || y != y { (if x != x { 1 } else { 0 }) - (if y != y { 1 } else { 0 }) } else if near(x, y) { 0 } else if x > y { 1 } else { -1 }
+        let turn = if down { 0 - side } else { side }
+        if turn < 0 { Ordering.Less } else if turn > 0 { Ordering.Greater } else { a.cmp(b) }
+    })
+    order
+}
+
+fn best_place(list: Vec<Val>, most: bool) -> (Val, Val) fails { ExportProblem } {
+    if list.is_empty() { return (.Num(std.f64.NAN), .Num(0.0)) }
+    let at: u64 = 0
+    for i in 1..list.len() {
+        let side = z_order(number_of(list[i], "compare")?, number_of(list[at], "compare")?)?
+        if (most && side > 0) || (!most && side < 0) { at = i }
+    }
+    let best = number_of(list[at], "compare")?
+    if best.re != best.re { return (list[at].clone(), .Num(0.0)) }
+    for i in 0..(at + 1) { let x = number_of(list[i], "compare")?; if x.re == best.re && x.im == best.im { return (list[at].clone(), whole(i + 1)) } }
+    (list[at].clone(), whole(at + 1))
+}
+
+// ── Sets ──
+
+fn set_key(v: Val) -> str {
+    match v {
+        .Chars(s) => "t$s", .Words(s) => "t$s",
+        .Com(re, im) => if im != 0.0 { "c${number_words(re)},${number_words(im)}" } else { "n${number_words(re)}" },
+        .Num(x) => "n${number_words(x)}", .Bool(b) => if b { "n1" } else { "n0" },
+        _ => "nNaN"
+    }
+}
+fn row_key(row: Vec<Val>) -> str { let out = std.text.Builder.new(); for x in row { let k = set_key(x); out.push_str("${k.len()}:$k") }; out.finish() }
+
+fn text_order(a: str, b: str) -> f64 { if a == b { 0.0 } else if a < b { -1.0 } else { 1.0 } }
+fn value_order(a: Val, b: Val) -> f64 {
+    if is_words(a) && is_words(b) { return text_order(words_of(a), words_of(b)) }
+    let (x, y) = (as_z(a) ?? z(std.f64.NAN), as_z(b) ?? z(std.f64.NAN))
+    if x.c || y.c { let side = plain_order(zabs(x), zabs(y)); return if side != 0.0 { side } else { plain_order(zarg(x), zarg(y)) } }
+    plain_order(x.re, y.re)
+}
+fn plain_order(a: f64, b: f64) -> f64 { if a != a { if b != b { 0.0 } else { 1.0 } } else if b != b { -1.0 } else if a < b { -1.0 } else if a > b { 1.0 } else { 0.0 } }
+fn row_order(a: Vec<Val>, b: Vec<Val>, columns: Vec<f64>) -> f64 {
+    for c in columns {
+        let i = std.f64.abs(c).to_u64() - 1
+        let side = value_order(a[i], b[i])
+        if side != 0.0 { return if c < 0.0 { 0.0 - side } else { side } }
+    }
+    0.0
+}
+fn as_ordering(side: f64, a: u64, b: u64) -> Ordering { if side < 0.0 { Ordering.Less } else if side > 0.0 { Ordering.Greater } else { a.cmp(b) } }
+fn all_columns(n: u64) -> Vec<f64> { let out = Vec.new<f64>(); for i in 0..n { out.push((i + 1).to_f64()) }; out }
+
+fn grid_rows(v: Val) -> Vec<Vec<Val>> { let (n, data) = (cols_in(v), entries(v)); let out = Vec.new<Vec<Val>>(); for r in 0..rows_in(v) { out.push(data.slice(r * n, (r + 1) * n)) }; out }
+fn set_items(v: Val, by_row: bool) -> Vec<Vec<Val>> {
+    if by_row { return grid_rows(v) }
+    let out = Vec.new<Vec<Val>>()
+    for x in flat(v) { out.push([x.clone()].to_vec()) }
+    out
+}
+
+// Each different item once, with its key and the place it came from.
+struct ItemSet { keys: Vec<str>, items: Vec<Vec<Val>>, places: Vec<u64>, find: Map<str, u64> }
+fn item_set(items: Vec<Vec<Val>>, last: bool) -> ItemSet {
+    let s = ItemSet { keys: Vec.new<str>(), items: Vec.new<Vec<Val>>(), places: Vec.new<u64>(), find: Map.new<str, u64>() }
+    for i in 0..items.len() {
+        let k = row_key(items[i])
+        if s.find.get_view(k) is .Some(at) { let place = at + 0; if last { s.items[place] = items[i].clone(); s.places[place] = i + 1 }; continue }
+        s.find.insert(k.clone(), s.keys.len())
+        s.keys.push(k)
+        s.items.push(items[i].clone())
+        s.places.push(i + 1)
+    }
+    s
+}
+fn place_in(s: ItemSet, key: str) -> Option<u64> { if s.find.get_view(key) is .Some(at) { .Some(at + 0) } else { .None } }
+
+fn rebuilt(v: Val, items: Vec<Vec<Val>>, by_row: bool, across: bool) -> Val fails { ExportProblem } {
+    let data = no_values()
+    for item in items { data.append_cloned(item) }
+    let n = if items.is_empty() { 0 } else { items[0].len() }
+    if by_row { alike(v, items.len(), n, data)? } else if across { alike(v, 1, items.len(), data)? } else { alike(v, items.len(), if items.is_empty() { 0 } else { 1 }, data)? }
+}
+fn count_column(list: Vec<u64>) -> Val { let out = no_values(); for i in list { out.push(whole(i)) }; column_of(out) }
+
+struct SetOptions { by_row: bool, stable: bool, last: bool }
+fn set_options(args: Vec<Val>, from: u64, given: u64) -> SetOptions fails { ExportProblem } {
+    let o = SetOptions { by_row: false, stable: false, last: false }
+    for i in from..given {
+        match words_of(args[i]) { "rows" => { o.by_row = true }, "stable" => { o.stable = true }, "last" => { o.last = true }, "sorted" => {}, "first" => {}, _ => fail problem("Invalid set option") }
+    }
+    o
+}
+fn set_sorted(items: Vec<Vec<Val>>, stable: bool) -> Vec<u64> {
+    let order = Vec.new<u64>()
+    for i in 0..items.len() { order.push(i) }
+    if stable || items.is_empty() { return order }
+    let columns = all_columns(items[0].len())
+    order.sort_by({ a, b => as_ordering(row_order(items[a], items[b], columns), a, b) })
+    order
+}
+
+fn set_function(name: str, args: Vec<Val>, given: u64, count: u64) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    if name == "unique" {
+        let o = set_options(args, 1, given)?
+        let items = set_items(a, o.by_row)
+        let s = item_set(items, o.last)
+        let order = set_sorted(s.items, o.stable)
+        let rank = Vec.filled<u64>(order.len(), 0)
+        for i in 0..order.len() { rank[order[i]] = i + 1 }
+        let (picks, places, back) = (Vec.new<Vec<Val>>(), Vec.new<u64>(), Vec.new<u64>())
+        for i in order { picks.push(s.items[i].clone()); places.push(s.places[i]) }
+        for item in items { back.push(rank[place_in(s, row_key(item)) ?? 0]) }
+        return many(count, [rebuilt(a, picks, o.by_row, rows_in(a) == 1)?, count_column(places), count_column(back)].to_vec())
+    }
+    let b: view Val = args[1]
+    let o = set_options(args, 2, given)?
+    if o.by_row && cols_in(a) != cols_in(b) && count_in(a) > 0 && count_in(b) > 0 { fail problem("Column counts must agree") }
+    let left = set_items(a, o.by_row)
+    let second = item_set(set_items(b, o.by_row), false)
+    if name == "ismember" {
+        let (found, places) = (no_values(), no_values())
+        for item in left { let at = place_in(second, row_key(item)); found.push(.Bool(at is .Some(_))); places.push(whole(if at is .Some(i) { second.places[i] } else { 0 })) }
+        let (m, n) = if o.by_row { (left.len(), 1u64) } else { (rows_in(a), cols_in(a)) }
+        return many(count, [reshaped(found, m, n), reshaped(places, m, n)].to_vec())
+    }
+    let first = item_set(left, false)
+    let (items, keys) = (Vec.new<Vec<Val>>(), Vec.new<str>())
+    for i in 0..first.keys.len() {
+        let shared = place_in(second, first.keys[i]) is .Some(_)
+        if (name == "setdiff" && shared) || (name == "intersect" && !shared) { continue }
+        items.push(first.items[i].clone())
+        keys.push(first.keys[i].clone())
+    }
+    if name == "union" { for i in 0..second.keys.len() { if place_in(first, second.keys[i]) is .None { items.push(second.items[i].clone()); keys.push(second.keys[i].clone()) } } }
+    let (picks, i_places, j_places) = (Vec.new<Vec<Val>>(), Vec.new<u64>(), Vec.new<u64>())
+    for i in set_sorted(items, o.stable) {
+        picks.push(items[i].clone())
+        let (p, q) = (place_in(first, keys[i]), place_in(second, keys[i]))
+        if p is .Some(at) { i_places.push(first.places[at]) }
+        if q is .Some(at) { if name != "union" || p is .None { j_places.push(second.places[at]) } }
+    }
+    many(count, [rebuilt(a, picks, o.by_row, rows_in(a) == 1 && (name == "setdiff" || rows_in(b) == 1))?, count_column(i_places), count_column(j_places)].to_vec())
+}
+
+fn bin_place(edges: Vec<f64>, v: f64, last_alone: bool) -> u64 {
+    let n = edges.len()
+    if v != v || v < edges[0] || v > edges[n - 1] { return 0 }
+    if v == edges[n - 1] { return if last_alone { n } else { n - 1 } }
+    let (lo, hi) = (0u64, n - 1)
+    while hi - lo > 1 { let mid = (lo + hi) / 2; if v < edges[mid] { hi = mid } else { lo = mid } }
+    lo + 1
+}
+fn rising_edges(v: Val) -> Vec<f64> fails { ExportProblem } {
+    let list = reals(v)?
+    let good = list.len() >= 2
+    for i in 0..list.len() { if list[i] != list[i] || (i > 0 && list[i] <= list[i - 1]) { good = false } }
+    if !good { fail problem("Bin edges must increase strictly") }
+    list
+}
+
+fn turned_index(i: u64, k: f64, n: u64) -> u64 { let x = i.to_f64() - k; (x - n.to_f64() * std.f64.floor(x / n.to_f64())).to_u64() }
+fn circular(v: Val, amount: Vec<f64>, dim: Val) -> Val fails { ExportProblem } {
+    let shifts = amount.clone()
+    let d = if dim is .Nothing { 0.0 } else { real_of(dim)? }
+    if !(dim is .Nothing) || amount.len() <= 1 {
+        if amount.len() != 1 { fail problem("Expected a numeric scalar") }
+        let way = direction_of(v, dim)?
+        shifts = if way == 1 { [amount[0], 0.0f64].to_vec() } else if way == 2 { [0.0f64, amount[0]].to_vec() } else { [0.0f64, 0.0].to_vec() }
+    }
+    let good = shifts.len() <= 2 && (dim is .Nothing || (is_whole(d) && d >= 1.0))
+    for s in shifts { good = good && is_whole(s) }
+    if !good { fail problem("Use integer shifts and a positive integer dimension") }
+    let (m, n, data) = (rows_in(v), cols_in(v), entries(v))
+    let out = no_values()
+    for r in 0..m { for c in 0..n { out.push(data[turned_index(r, shifts[0], m) * n + turned_index(c, shifts[1], n)].clone()) } }
+    alike(v, m, n, out)?
+}
+fn half_of(n: u64, back: bool) -> f64 { let x = (n / 2).to_f64(); if back { 0.0 - x } else { x } }
+fn half_shift(v: Val, dim: Val, back: bool) -> Val fails { ExportProblem } {
+    if dim is .Nothing { return circular(v, [half_of(rows_in(v), back), half_of(cols_in(v), back)].to_vec(), dim)? }
+    let way = direction_of(v, dim)?
+    circular(v, [half_of(if way == 1 { rows_in(v) } else if way == 2 { cols_in(v) } else { 1 }, back)].to_vec(), dim)?
+}
+
+fn made_struct(args: Vec<Val>, given: u64) -> Val fails { ExportProblem } {
+    if given % 2 == 1 { fail problem("Use field names paired with values") }
+    let shape: Option<(u64, u64)> = .None
+    for i in 0..(given / 2) {
+        if !is_words(args[2 * i]) || !like(words_of(args[2 * i]), r"^[A-Za-z]\w*$") { fail problem("Invalid field name") }
+        let v: view Val = args[2 * i + 1]
+        if !is_cell(v) || count_in(v) == 1 { continue }
+        if shape is .Some(s) { let (m, n) = s; if m != rows_in(v) || n != cols_in(v) { fail problem("Cell dimensions must agree") } } else { shape = .Some((rows_in(v), cols_in(v))) }
+    }
+    let (m, n) = shape ?? (1, 1)
+    let out = no_values()
+    for k in 0..(m * n) {
+        let r = new_record()
+        for i in 0..(given / 2) {
+            let v: view Val = args[2 * i + 1]
+            let x = if v is .Table(g) { if g.kind != Kind.Cell { v.to_owned() } else if g.data.len() == 1 { g.data[0].clone() } else { g.data[k].clone() } } else { v.to_owned() }
+            set_var(mut r, words_of(args[2 * i]), x)
+        }
+        out.push(.Struct(r))
+    }
+    if shape is .None { return out[0].clone() }
+    .Table(Grid { kind: Kind.Structs, m, n, data: out })
+}
+
+fn without_fields(v: Val, names: Vec<str>) -> Val fails { ExportProblem } {
+    if v is .Table(g) { if g.kind != Kind.Cell { let out = no_values(); for x in g.data { out.push(without_fields(x, names)?) }; return .Table(Grid { kind: g.kind, m: g.m, n: g.n, data: out }) } }
+    if v is .Struct(r) {
+        let out = r.clone()
+        for name in names { if slot(out, name) is .None { fail problem("Unrecognized struct field") }; drop_var(mut out, name) }
+        return .Struct(out)
+    }
+    fail problem("Unrecognized struct field")
+}
+
+fn shape_function(name: str, args: Vec<Val>, given: u64, count: u64) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    let b: view Val = args[1]
+    let (m, n) = (rows_in(a), cols_in(a))
+    match name {
+        "zeros" => { let (p, q) = size_from(a, b)?; made_grid(p, q, Vec.filled<Val>(p * q, .Num(0.0))) },
+        "ones" => { let (p, q) = size_from(a, b)?; made_grid(p, q, Vec.filled<Val>(p * q, .Num(1.0))) },
+        "true" => { let (p, q) = size_from(a, b)?; made_grid(p, q, Vec.filled<Val>(p * q, .Bool(true))) },
+        "false" => { let (p, q) = size_from(a, b)?; made_grid(p, q, Vec.filled<Val>(p * q, .Bool(false))) },
+        "eye" => { let (p, q) = size_from(a, b)?; let out = no_values(); for r in 0..p { for c in 0..q { out.push(.Num(if r == c { 1.0 } else { 0.0 })) } }; made_grid(p, q, out) },
+        "linspace" => spread_between(a, b, whole_count(args[2], 100)?)?,
+        "logspace" => { let out = no_values(); for x in entries(spread_between(a, b, whole_count(args[2], 50)?)?) { out.push(from_z(zpow(z(10.0), number_of(x, "pow")?))) }; row_of(out) },
+        "length" => whole(if m * n == 0 { 0 } else { std.num.max(m, n) }), "numel" => whole(m * n), "ndims" => .Num(2.0), "isempty" => .Bool(m * n == 0),
+        "size" => if b is .Nothing { let list = [whole(m), whole(n)].to_vec(); if count > 1 { .Multi(list) } else { row_of(list) } } else { let d = real_of(b)?; whole(if d == 1.0 { m } else if d == 2.0 { n } else { 1 }) },
+        "reshape" => {
+            let total = (m * n).to_f64()
+            let (p, q) = (0.0f64, 0.0f64)
+            if args[2] is .Nothing { let s = reals(b)?; if s.len() != 2 { fail problem("Invalid or too large array size") }; p = s[0]; q = s[1] }
+            else if count_in(b) == 0 { q = real_of(args[2])?; p = total / q } else { p = real_of(b)?; q = if count_in(args[2]) == 0 { total / p } else { real_of(args[2])? } }
+            check_size(p, q)?
+            if p * q != total { fail problem("Reshape must preserve the number of elements") }
+            let data = by_rows(flat(a), p.to_u64(), q.to_u64(), .Num(0.0))
+            if is_cell(a) { table(Kind.Cell, p.to_u64(), q.to_u64(), data) } else { array_of(p.to_u64(), q.to_u64(), data) }
+        },
+        "repmat" => {
+            let (p, q) = size_from(b, args[2])?
+            check_counts(p * m, q * n)?
+            let (data, out) = (entries(a), no_values())
+            for r in 0..(p * m) { for c in 0..(q * n) { out.push(data[(r % m) * n + c % n].clone()) } }
+            array_of(p * m, q * n, out)
+        },
+        "cat" => { let d = real_of(a)?; if d != 1.0 && d != 2.0 { fail problem("Concatenation supports dimensions 1 and 2") }; joined_tables(args.slice(1, given), d == 1.0)? },
+        "horzcat" => joined_tables(args.slice(0, given), false)?, "vertcat" => joined_tables(args.slice(0, given), true)?,
+        "transpose" => flip_table(a, false)?, "ctranspose" => flip_table(a, true)?,
+        "diag" => {
+            let k = real_or(b, 0.0)?
+            let data = entries(a)
+            let out = no_values()
+            if m == 1 || n == 1 {
+                let size = data.len() + std.f64.abs(k).to_u64()
+                check_counts(size, size)?
+                for r in 0..size { for c in 0..size { out.push(if c.to_f64() - r.to_f64() == k { data[std.num.min(r, c)].clone() } else { .Num(0.0) }) } }
+                return array_of(size, size, out)
+            }
+            for r in 0..m { for c in 0..n { if c.to_f64() - r.to_f64() == k { out.push(data[r * n + c].clone()) } } }
+            column_of(out)
+        },
+        "trace" => { let (s, x) = (z(0.0), mat_of(a, "trace")?); for i in 0..std.num.min(m, n) { s = za(s, e_at(x, i, i)) }; from_z(s) },
+        "triu" => half_kept(a, real_or(b, 0.0)?, true), "tril" => half_kept(a, real_or(b, 0.0)?, false),
+        "fliplr" => { let (data, out) = (entries(a), no_values()); for r in 0..m { for c in 0..n { out.push(data[r * n + n - 1 - c].clone()) } }; array_of(m, n, out) },
+        "flipud" => { let (data, out) = (entries(a), no_values()); for r in 0..m { for c in 0..n { out.push(data[(m - 1 - r) * n + c].clone()) } }; array_of(m, n, out) },
+        "std" => by_slices(a, direction_of(a, args[2])?, { list => reduced(name, list, truth(b))? })?,
+        "var" => by_slices(a, direction_of(a, args[2])?, { list => reduced(name, list, truth(b))? })?,
+        "max" => extreme(args, true, count)?, "min" => extreme(args, false, count)?,
+        "sort" => {
+            let down = words_of(args[if is_words(b) { 1 } else { 2 }]) == "descend"
+            let way = direction_of(a, if is_words(b) { .Nothing } else { b.to_owned() })?
+            let values = by_slices(a, way, { list => let out = no_values(); for i in sorted_places(list, down)? { out.push(list[i].clone()) }; out })?
+            if count <= 1 { return values }
+            .Multi([values, by_slices(a, way, { list => let out = no_values(); for i in sorted_places(list, down)? { out.push(whole(i + 1)) }; out })?].to_vec())
+        },
+        "find" => {
+            let data = flat(a)
+            let places = Vec.new<u64>()
+            for i in 0..data.len() { if truth(data[i]) { places.push(i) } }
+            if given > 1 { let most = std.f64.max(real_of(b)?, 0.0).to_u64(); if most < places.len() { places = if words_of(args[2]) == "last" { places.slice(places.len() - most, places.len()) } else { places.slice(0, most) } } }
+            if count > 1 {
+                let (r, c, v) = (no_values(), no_values(), no_values())
+                for i in places { r.push(whole(i % m + 1)); c.push(whole(i / m + 1)); v.push(data[i].clone()) }
+                return .Multi([column_of(r), column_of(c), column_of(v)].to_vec())
+            }
+            let out = no_values()
+            for i in places { out.push(whole(i + 1)) }
+            if m == 1 { row_of(out) } else { column_of(out) }
+        },
+        "unique" => set_function(name, args, given, count)?, "ismember" => set_function(name, args, given, count)?, "setdiff" => set_function(name, args, given, count)?,
+        "union" => set_function(name, args, given, count)?, "intersect" => set_function(name, args, given, count)?,
+        "sortrows" => {
+            let columns = if b is .Nothing { all_columns(n) } else { reals(b)? }
+            for c in columns { if !is_whole(c) || c == 0.0 || std.f64.abs(c) > n.to_f64() { fail problem("Invalid sort column") } }
+            let items = grid_rows(a)
+            let order = Vec.new<u64>()
+            for i in 0..m { order.push(i) }
+            order.sort_by({ p, q => as_ordering(row_order(items[p], items[q], columns), p, q) })
+            let (out, places) = (no_values(), Vec.new<u64>())
+            for i in order { out.append_cloned(items[i]); places.push(i + 1) }
+            many(count, [alike(a, m, n, out)?, count_column(places)].to_vec())
+        },
+        "mode" => {
+            let (most, ties) = (no_values(), no_values())
+            let v = by_slices(a, direction_of(a, b)?, { list =>
+                let items = Vec.new<Vec<Val>>()
+                for x in list { items.push([x.clone()].to_vec()) }
+                let s = item_set(items, false)
+                let counts = Vec.filled<u64>(s.keys.len(), 0)
+                for item in items { counts[place_in(s, row_key(item)) ?? 0] += 1 }
+                let top: u64 = 0
+                for c in counts { top = std.num.max(top, c) }
+                let same = no_values()
+                for i in set_sorted(s.items, false) { if counts[i] == top { same.push(s.items[i][0].clone()) } }
+                most.push(whole(top))
+                let first: Val = if same.is_empty() { .Num(std.f64.NAN) } else { same[0].clone() }
+                ties.push(column_of(same))
+                [first].to_vec()
+            })
+            let (p, q) = (rows_in(v), cols_in(v))
+            many(count, [v, reshaped(most, p, q), table(Kind.Cell, p, q, by_rows(ties, p, q, .Num(0.0)))].to_vec())
+        },
+        "histc" => {
+            let edges = rising_edges(b)?
+            let bins = no_values()
+            for x in entries(a) { bins.push(whole(bin_place(edges, real_of(x)?, true))) }
+            let places = array_of(m, n, bins)
+            let result = by_slices(places, direction_of(a, args[2])?, { list =>
+                let counts = Vec.filled<Val>(edges.len(), .Num(0.0))
+                for x in list { let i = real_of(x)?.to_u64(); if i > 0 { counts[i - 1] = .Num(real_of(counts[i - 1])? + 1.0) } }
+                counts
+            })?
+            many(count, [result, places].to_vec())
+        },
+        "histcounts" => {
+            let values = reals(a)?
+            let edges = Vec.new<f64>()
+            if count_in(b) > 1 { edges = rising_edges(b)? } else {
+                let (low, high, finite) = (std.f64.INFINITY, 0.0 - std.f64.INFINITY, 0u64)
+                for x in values { if std.f64.is_finite(x) { low = std.f64.min(low, x); high = std.f64.max(high, x); finite += 1 } }
+                if finite == 0 { low = 0.0; high = 1.0 }
+                if low == high { low -= 0.5; high += 0.5 }
+                let bins = if b is .Nothing { std.f64.max(1.0, std.f64.ceil(std.f64.log2(std.f64.max(finite.to_f64(), 1.0)) + 1.0)) } else { real_scalar(b)? }
+                if !(bins >= 1.0) { fail problem("Number of bins must be positive") }
+                check_size(1.0, bins + 1.0)?
+                for i in 0..(bins.to_u64() + 1) { edges.push(if i == bins.to_u64() { high } else { low + (high - low) * i.to_f64() / bins }) }
+            }
+            let (places, totals) = (no_values(), Vec.filled<f64>(edges.len() - 1, 0.0))
+            for x in values { let i = bin_place(edges, x, false); places.push(whole(i)); if i > 0 { totals[i - 1] += 1.0 } }
+            many(count, [num_row(totals), num_row(edges), reshaped(places, m, n)].to_vec())
+        },
+        "meshgrid" => {
+            let (x, y) = (flat(a), flat(if b is .Nothing { a } else { b }))
+            check_counts(y.len(), x.len())?
+            let (p, q) = (no_values(), no_values())
+            for v in y { for u in x { p.push(u.clone()); q.push(v.clone()) } }
+            many(count, [array_of(y.len(), x.len(), p), array_of(y.len(), x.len(), q)].to_vec())
+        },
+        "cell" => {
+            let (p, q) = (0.0f64, 0.0f64)
+            if a is .Nothing {} else if count_in(a) == 2 && b is .Nothing { let s = reals(a)?; p = s[0]; q = s[1] } else { p = real_scalar(a)?; q = if b is .Nothing { p } else { real_scalar(b)? } }
+            check_size(p, q)?
+            .Table(Grid { kind: Kind.Cell, m: p.to_u64(), n: q.to_u64(), data: Vec.filled<Val>((p * q).to_u64(), empty_array()) })
+        },
+        "cell2mat" => {
+            if !is_cell(a) { fail problem("Expected a cell array") }
+            let (blocks, words) = (no_values(), m * n > 0)
+            for row in grid_rows(a) { for x in row { words = words && x is .Chars(_) }; blocks.push(joined_tables(row, false)?) }
+            let out = joined_tables(blocks, true)?
+            if words { cast(Kind.Letters, out)? } else { out }
+        },
+        "struct" => made_struct(args, given)?,
+        "rmfield" => without_fields(a, listed_words(if is_cell(b) { flat(b) } else { [b.to_owned()].to_vec() }))?,
+        "num2cell" => table(Kind.Cell, m, n, entries(a)),
+        "isfield" => .Bool(if a is .Struct(r) { slot(r, words_of(b)) is .Some(_) } else { false }),
+        "fieldnames" => { let .Struct(r) = a else { fail problem("Expected a struct") }; let out = no_values(); for s in r.names { out.push(.Chars(s.clone())) }; table(Kind.Cell, r.names.len(), 1, out) },
+        "class" => .Chars(class_of(a)),
+        "isa" => { let (c, t) = (class_of(a), words_of(b)); .Bool(c == t || (t == "numeric" && (c == "double" || c == "single" || c.contains("int")))) },
+        "isnumeric" => { let c = class_of(a); .Bool(c == "double" || c == "single" || c.contains("int")) },
+        "ischar" => .Bool(class_of(a) == "char"), "islogical" => .Bool(class_of(a) == "logical"), "iscell" => .Bool(is_cell(a)), "isstruct" => .Bool(a is .Struct(_)),
+        "isrow" => .Bool(m == 1), "iscolumn" => .Bool(n == 1), "isvector" => .Bool(m == 1 || n == 1), "isscalar" => .Bool(m == 1 && n == 1), "ismatrix" => .Bool(true),
+        "rot90" => {
+            let turns = real_or(b, 1.0)?
+            if !is_whole(turns) { fail problem("Rotation count must be an integer") }
+            let turn = turned_index(0, 0.0 - turns, 4)
+            if turn == 0 { return a.to_owned() }
+            let (data, out) = (entries(a), no_values())
+            if turn == 2 { for i in 0..data.len() { out.push(data[data.len() - 1 - i].clone()) }; return alike(a, m, n, out)? }
+            for r in 0..n { for c in 0..m { out.push(if turn == 1 { data[c * n + n - 1 - r].clone() } else { data[(m - 1 - c) * n + r].clone() }) } }
+            alike(a, n, m, out)?
+        },
+        "circshift" => circular(a, reals(b)?, args[2])?,
+        "fftshift" => half_shift(a, b, false)?, "ifftshift" => half_shift(a, b, true)?,
+        "nnz" => { let k: u64 = 0; for x in flat(a) { if truth(x) { k += 1 } }; whole(k) },
+        _ => by_slices(a, direction_of(a, b)?, { list => reduced(name, list, false)? })?
+    }
+}
+
+fn half_kept(v: Val, k: f64, upper: bool) -> Val {
+    let (m, n, data) = (rows_in(v), cols_in(v), entries(v))
+    let out = no_values()
+    for r in 0..m { for c in 0..n { let d = c.to_f64() - r.to_f64(); out.push(if (upper && d >= k) || (!upper && d <= k) { data[r * n + c].clone() } else { .Num(0.0) }) } }
+    array_of(m, n, out)
+}
+
+fn extreme(args: Vec<Val>, most: bool, count: u64) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    if !(args[1] is .Nothing) && count_in(args[1]) > 0 { return paired(a, args[1], if most { "max" } else { "min" })? }
+    let way = direction_of(a, args[2])?
+    let best = by_slices(a, way, { list => let (x, _) = best_place(list, most)?; [x].to_vec() })?
+    if count <= 1 { return best }
+    .Multi([best, by_slices(a, way, { list => let (_, i) = best_place(list, most)?; [i].to_vec() })?].to_vec())
+}

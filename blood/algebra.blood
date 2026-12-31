@@ -1,0 +1,501 @@
+namespace planner
+
+// Maths as people write it (2x, 3 sin 2x, x^2) read into a tree, with derivatives and simple integrals.
+
+// `op` is number, letter, constant (pi or e), call, neg, or one of + - * / ^.
+struct Tree { op: str, name: str, n: f64, parts: Vec<Tree> }
+
+fn t_num(n: f64) -> Tree { Tree { op: "number", name: "", n, parts: Vec.new<Tree>() } }
+fn t_name(op: str, name: str) -> Tree { Tree { op: op.clone(), name: name.clone(), n: 0.0, parts: Vec.new<Tree>() } }
+fn t_call(name: str, a: Tree) -> Tree { Tree { op: "call", name: name.clone(), n: 0.0, parts: [a.clone()].to_vec() } }
+fn t_neg(a: Tree) -> Tree { Tree { op: "neg", name: "", n: 0.0, parts: [a.clone()].to_vec() } }
+fn t_two(op: str, a: Tree, b: Tree) -> Tree { Tree { op: op.clone(), name: "", n: 0.0, parts: [a.clone(), b.clone()].to_vec() } }
+
+fn maths_functions() -> Vec<str> { ["arcsin", "arccos", "arctan", "asin", "acos", "atan", "sqrt", "sin", "cos", "tan", "sec", "csc", "cot", "exp", "log", "ln", "abs"].to_vec() }
+
+fn small_letter(b: u8) -> bool { b >= 97 && b <= 122 }
+
+fn char_size(b: u8) -> u64 { if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 } }
+
+fn maths_tokens(source: str) -> Vec<str> fails { ExportProblem } {
+    let text = std.text.lower(source)
+    let tokens = Vec.new<str>()
+    let at: u64 = 0
+    let loose: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        let from = at
+        if b <= 32 || (b == 0xc2 && byte_at(text, at + 1) == 0xa0) { at += char_size(b); loose = 0; continue }
+        if digit_byte(b) || (b == 46 && digit_byte(byte_at(text, at + 1))) {
+            at = number_stop(text, at)
+            loose = 0
+        } else if small_letter(b) {
+            for name in maths_functions() { if at == from && text.matches_at(at, name) { at += name.len() } }
+            if at == from && text.matches_at(at, "pi") { at += 2 }
+            loose = if at == from { loose + 1 } else { 0 }
+            if at == from { at += 1 }
+            if loose == 3 {
+                let start = from
+                while start > 0 && small_letter(text.byte(start - 1)) { start -= 1 }
+                while small_letter(byte_at(text, at)) { at += 1 }
+                fail problem("I don't know the word \"${text[start..at]}\". Try one of the examples below.")
+            }
+        } else { at += char_size(b); loose = 0 }
+        tokens.push(text[from..std.num.min(at, text.len())].clone())
+    }
+    tokens
+}
+
+// Where a plain number with an optional exponent ends.
+fn number_stop(text: str, from: u64) -> u64 {
+    let at = from
+    while digit_byte(byte_at(text, at)) { at += 1 }
+    if byte_at(text, at) == 46 { at += 1; while digit_byte(byte_at(text, at)) { at += 1 } }
+    if up(byte_at(text, at)) == 69 {
+        let digits = at + (if sign_byte(byte_at(text, at + 1)) { 2 } else { 1 })
+        if digit_byte(byte_at(text, digits)) { at = digits; while digit_byte(byte_at(text, at)) { at += 1 } }
+    }
+    at
+}
+
+struct TreeReader { tokens: Vec<str>, at: u64, depth: u64 }
+
+fn next_token(r: TreeReader) -> str { if r.at < r.tokens.len() { r.tokens[r.at].clone() } else { "" } }
+
+fn is_function(token: str) -> bool {
+    for name in maths_functions() { if name == token { return true } }
+    false
+}
+
+// Whether a token can follow a value with no * between them.
+fn starts_value(token: str, functions: bool) -> bool {
+    if token.is_empty() { return false }
+    let b = token.byte(0)
+    digit_byte(b) || b == 46 || b == 40 || (small_letter(b) && (functions || !is_function(token)))
+}
+
+fn read_atom(mut r: TreeReader) -> Tree fails { ExportProblem } {
+    let token = next_token(r)
+    if token.is_empty() { fail problem("This looks unfinished.") }
+    r.at += 1
+    // shortcut: 200 levels, raise it if a real question needs more.
+    r.depth += 1
+    if r.depth > 200 { fail problem("This is nested too deeply.") }
+    let result = read_atom_from(mut r, token)?
+    r.depth -= 1
+    result
+}
+
+fn read_atom_from(mut r: TreeReader, token: str) -> Tree fails { ExportProblem } {
+    let b = token.byte(0)
+    if digit_byte(b) || (b == 46 && token.len() > 1) { return t_num(std.num.parse_f64(if token.ends_with(".") { "${token}0" } else { token }) ?? std.f64.INFINITY) }
+    if token == "(" {
+        let inside = read_terms(mut r)?
+        // A closing bracket may still be missing while the question is typed.
+        if next_token(r).is_empty() { return inside }
+        if next_token(r) != ")" { fail problem("Check the brackets.") }
+        r.at += 1
+        return inside
+    }
+    if is_function(token) { return read_call(mut r, token)? }
+    if token == "pi" || token == "e" { return t_name("constant", token) }
+    if small_letter(b) { return t_name("letter", token) }
+    if "-+*/^)".contains(token) { fail problem("Check the maths near \"$token\".") }
+    fail problem("I can't read \"$token\".")
+}
+
+fn read_call(mut r: TreeReader, token: str) -> Tree fails { ExportProblem } {
+    let name = if token.starts_with("arc") { "a${token[3..token.len()]}" } else { token.clone() }
+    let power: Option<Tree> = .None
+    if next_token(r) == "^" {
+        r.at += 1
+        if next_token(r) == "-" { r.at += 1; power = .Some(t_neg(read_atom(mut r)?)) } else { power = .Some(read_atom(mut r)?) }
+    }
+    if power is .Some(p) {
+        if p.op == "neg" && p.parts[0].op == "number" && p.parts[0].n == 1.0 && (name == "sin" || name == "cos" || name == "tan") { name = "a$name"; power = .None }
+    }
+    let bracket = next_token(r) == "("
+    let inside = if bracket { read_atom(mut r)? } else { read_unary(mut r)? }
+    if !bracket { while starts_value(next_token(r), false) { inside = t_two("*", inside, read_raised(mut r)?) } }
+    let result = match name {
+        "sec" => t_two("/", t_num(1.0), t_call("cos", inside)),
+        "csc" => t_two("/", t_num(1.0), t_call("sin", inside)),
+        "cot" => t_two("/", t_call("cos", inside), t_call("sin", inside)),
+        _ => t_call(name, inside)
+    }
+    if power is .Some(p) { t_two("^", result, p) } else { result }
+}
+
+fn read_raised(mut r: TreeReader) -> Tree fails { ExportProblem } {
+    let base = read_atom(mut r)?
+    if next_token(r) == "°" { r.at += 1; base = t_two("/", t_two("*", base, t_name("constant", "pi")), t_num(180.0)) }
+    if next_token(r) != "^" { return base }
+    r.at += 1
+    t_two("^", base, read_unary(mut r)?)
+}
+
+fn read_unary(mut r: TreeReader) -> Tree fails { ExportProblem } {
+    let negatives: u64 = 0
+    while next_token(r) == "-" || next_token(r) == "+" { if next_token(r) == "-" { negatives += 1 }; r.at += 1 }
+    if negatives > 200 { fail problem("This is nested too deeply.") }
+    let tree = read_raised(mut r)?
+    for i in 0..negatives { tree = t_neg(tree) }
+    tree
+}
+
+fn read_factors(mut r: TreeReader) -> Tree fails { ExportProblem } {
+    let negatives: u64 = 0
+    while next_token(r) == "-" { negatives += 1; r.at += 1 }
+    if negatives > 200 { fail problem("This is nested too deeply.") }
+    let left = read_unary(mut r)?
+    loop {
+        let op = next_token(r)
+        if op == "*" || op == "/" { r.at += 1; left = t_two(op, left, read_unary(mut r)?) }
+        else if starts_value(op, true) { left = t_two("*", left, read_raised(mut r)?) }
+        else { break }
+    }
+    for i in 0..negatives { left = t_neg(left) }
+    left
+}
+
+fn read_terms(mut r: TreeReader) -> Tree fails { ExportProblem } {
+    let left = read_factors(mut r)?
+    while next_token(r) == "+" || next_token(r) == "-" {
+        let op = next_token(r)
+        r.at += 1
+        left = t_two(op, left, read_factors(mut r)?)
+    }
+    left
+}
+
+fn read_tree(source: str) -> Tree fails { ExportProblem } {
+    let r = TreeReader { tokens: maths_tokens(source)?, at: 0, depth: 0 }
+    if r.tokens.is_empty() { fail problem("Type a maths question, or pick an example below.") }
+    let tree = read_terms(mut r)?
+    let left = next_token(r)
+    if left == ")" { fail problem("Check the brackets.") }
+    if !left.is_empty() { fail problem("I can't read \"$left\".") }
+    tree
+}
+
+fn add_letters(tree: Tree, mut found: Vec<str>) {
+    if tree.op == "letter" && !found.contains(tree.name) { found.push(tree.name.clone()) }
+    for part in tree.parts { add_letters(part, mut found) }
+}
+
+fn letters_in(tree: Tree) -> Vec<str> {
+    let found = Vec.new<str>()
+    add_letters(tree, mut found)
+    found
+}
+
+// Any one unknown letter.
+fn parse_free(source: str) -> Tree fails { ExportProblem } {
+    let tree = read_tree(source)?
+    if letters_in(tree).len() > 1 { fail problem("Use one unknown letter, such as x.") }
+    tree
+}
+
+// Only the letters in `allowed`.
+fn parse_with(source: str, allowed: str) -> Tree fails { ExportProblem } {
+    let tree = read_tree(source)?
+    for letter in letters_in(tree) {
+        if !allowed.contains(letter) { fail problem(if allowed.is_empty() { "Use a number here, such as 2, 1/3 or pi." } else { "Use one unknown letter, such as x." }) }
+    }
+    tree
+}
+
+fn tree_level(tree: Tree) -> i64 {
+    match tree.op {
+        "+" | "-" | "neg" => 1,
+        "*" | "/" => 2,
+        "^" => 3,
+        _ => if tree.n < 0.0 { 1 } else { 4 }
+    }
+}
+
+fn bracketed(part: Tree, least: i64, letter: str) -> str { if tree_level(part) < least { "(${tree_text(part, letter)})" } else { tree_text(part, letter) } }
+
+// Text for `read_expression`, with `letter` written as x.
+fn tree_text(tree: Tree, letter: str) -> str {
+    match tree.op {
+        "number" => return number_words(tree.n),
+        "letter" => return if tree.name == letter { "x" } else { tree.name.clone() },
+        "constant" => return tree.name.clone(),
+        "call" => return "${tree.name}(${tree_text(tree.parts[0], letter)})",
+        "neg" => return "-${bracketed(tree.parts[0], 2, letter)}",
+        _ => {}
+    }
+    let own = tree_level(tree)
+    let b = tree.parts[1].clone()
+    let least = if tree.op == "+" || tree.op == "*" { own + (if b.op == "neg" { 1 } else { 0 }) } else { own + 1 }
+    "${bracketed(tree.parts[0], if tree.op == "^" { 4 } else { own }, letter)}${tree.op}${bracketed(b, least, letter)}"
+}
+
+fn tex_name(name: str) -> str { match name { "asin" => "\\sin^{-1}", "acos" => "\\cos^{-1}", "atan" => "\\tan^{-1}", "log" => "\\log_{10}", _ => "\\$name" } }
+
+fn tex_number(n: f64) -> str {
+    let words = number_words(n)
+    let parts = words.split("e")
+    if parts.len() == 2 { "${parts[0]} \\cdot 10^{${parts[1].replace("+", "")}}" } else { words }
+}
+
+fn tex_round(tree: Tree) -> str { "\\left(${tree_tex(tree)}\\right)" }
+fn tex_inside(part: Tree, least: i64) -> str { if tree_level(part) < least { tex_round(part) } else { tree_tex(part) } }
+fn plain_call(tree: Tree) -> bool { tree.op == "call" && tree.name != "sqrt" && tree.name != "abs" && tree.name != "exp" }
+
+fn tree_tex(tree: Tree) -> str {
+    if tree.op == "number" { return tex_number(tree.n) }
+    if tree.op == "letter" || tree.op == "constant" { return if tree.name == "pi" { "\\pi " } else { tree.name.clone() } }
+    let a = tree.parts[0].clone()
+    if tree.op == "call" {
+        return match tree.name {
+            "sqrt" => "\\sqrt{${tree_tex(a)}}",
+            "abs" => "\\left|${tree_tex(a)}\\right|",
+            "exp" => "e^{${tree_tex(a)}}",
+            _ => "${tex_name(tree.name)}${tex_round(a)}"
+        }
+    }
+    if tree.op == "neg" { return "-${tex_inside(a, 2)}" }
+    let b = tree.parts[1].clone()
+    if tree.op == "/" { return "\\frac{${tree_tex(a)}}{${tree_tex(b)}}" }
+    if tree.op == "^" {
+        if plain_call(a) { return "${tex_name(a.name)}^{${tree_tex(b)}}${tex_round(a.parts[0])}" }
+        let base = if tree_level(a) < 4 || a.name == "exp" { tex_round(a) } else { tree_tex(a) }
+        return "$base^{${tree_tex(b)}}"
+    }
+    if tree.op == "*" {
+        let right = tex_inside(b, 2)
+        let digit = digit_byte(byte_at(right, 0)) || (right.starts_with("\\frac{") && digit_byte(byte_at(right, 6)))
+        return "${tex_inside(a, 2)}${if digit { " \\cdot " } else if a.op == "number" { " " } else { " \\, " }}$right"
+    }
+    "${tree_tex(a)} ${tree.op} ${if tree_level(b) < 2 && (tree.op == "-" || b.op == "neg") { tex_round(b) } else { tree_tex(b) }}"
+}
+
+// ── Building simplified results ──
+
+fn same_tree(a: Tree, b: Tree) -> bool { tree_text(a, "") == tree_text(b, "") }
+
+fn whole_f64(x: f64) -> bool { std.f64.is_finite(x) && x == std.f64.floor(x) }
+
+// A whole number or a fraction of two.
+fn ratio_of(tree: Tree) -> Option<(f64, f64)> {
+    if tree.op == "number" && whole_f64(tree.n) { return .Some((tree.n, 1.0)) }
+    if tree.op == "neg" { if ratio_of(tree.parts[0]) is .Some(r) { return .Some((0.0 - r.0, r.1)) } }
+    if tree.op == "/" {
+        let (a, b) = (tree.parts[0].clone(), tree.parts[1].clone())
+        if a.op == "number" && b.op == "number" && whole_f64(a.n) && whole_f64(b.n) && b.n != 0.0 { return .Some((a.n, b.n)) }
+    }
+    .None
+}
+
+fn shared_factor(a: f64, b: f64) -> f64 {
+    if std.f64.abs(a) > 9e15 || std.f64.abs(b) > 9e15 { return 1.0 }
+    let (x, y) = (std.f64.abs(a).to_i64(), std.f64.abs(b).to_i64())
+    while y != 0 { let rest = x % y; x = y; y = rest }
+    if x == 0 { 1.0 } else { x.to_f64() }
+}
+
+fn fraction_tree(p: f64, q: f64) -> Tree {
+    let shared = shared_factor(p, q)
+    let top = std.f64.abs(p) / shared
+    let bottom = std.f64.abs(q) / shared
+    let value = if bottom == 1.0 { t_num(top) } else { t_two("/", t_num(top), t_num(bottom)) }
+    if (p < 0.0) != (q < 0.0) && p != 0.0 { t_neg(value) } else { value }
+}
+
+fn zero_tree(tree: Tree) -> bool { if ratio_of(tree) is .Some(r) { r.0 == 0.0 } else { false } }
+fn one_tree(tree: Tree) -> bool { if ratio_of(tree) is .Some(r) { r.0 == r.1 } else { false } }
+fn led_by_ratio(tree: Tree) -> bool { tree.op == "*" && ratio_of(tree.parts[0]) is .Some(_) }
+
+fn t_minus(a: Tree) -> Tree { if zero_tree(a) { t_num(0.0) } else if a.op == "neg" { a.parts[0].clone() } else { t_neg(a) } }
+
+fn t_plus(a: Tree, b: Tree) -> Tree {
+    if ratio_of(a) is .Some(p) { if ratio_of(b) is .Some(q) { return fraction_tree(p.0 * q.1 + q.0 * p.1, p.1 * q.1) } }
+    if zero_tree(a) { return b.clone() }
+    if zero_tree(b) { return a.clone() }
+    if b.op == "neg" { return if same_tree(a, b.parts[0]) { t_num(0.0) } else { t_two("-", a, b.parts[0]) } }
+    if a.op == "neg" { return t_plus(b, a) }
+    if same_tree(a, b) { t_times(t_num(2.0), a) } else { t_two("+", a, b) }
+}
+
+fn t_times(a: Tree, b: Tree) -> Tree {
+    let (p, q) = (ratio_of(a), ratio_of(b))
+    if p is .Some(x) { if q is .Some(y) { return fraction_tree(x.0 * y.0, x.1 * y.1) } }
+    if zero_tree(a) || zero_tree(b) { return t_num(0.0) }
+    if one_tree(a) { return b.clone() }
+    if one_tree(b) { return a.clone() }
+    if a.op == "neg" { return t_minus(t_times(a.parts[0], b)) }
+    if b.op == "neg" { return t_minus(t_times(a, b.parts[0])) }
+    if q is .Some(_) { return t_times(b, a) }
+    let fixed = p is .Some(_)
+    if led_by_ratio(b) { return if fixed { t_times(t_times(a, b.parts[0]), b.parts[1]) } else { t_times(b.parts[0], t_times(a, b.parts[1])) } }
+    if led_by_ratio(a) { return t_times(a.parts[0], t_times(a.parts[1], b)) }
+    if b.op == "/" { return t_over(t_times(a, b.parts[0]), b.parts[1]) }
+    if a.op == "/" && !fixed { return t_over(t_times(a.parts[0], b), a.parts[1]) }
+    let (x, m) = if a.op == "^" { (a.parts[0].clone(), a.parts[1].clone()) } else { (a.clone(), t_num(1.0)) }
+    let (y, n) = if b.op == "^" { (b.parts[0].clone(), b.parts[1].clone()) } else { (b.clone(), t_num(1.0)) }
+    if !fixed && same_tree(x, y) { t_power(x, t_plus(m, n)) } else { t_two("*", a, b) }
+}
+
+fn t_over(a: Tree, b: Tree) -> Tree {
+    let (p, q) = (ratio_of(a), ratio_of(b))
+    if p is .Some(x) { if q is .Some(y) { if y.0 != 0.0 { return fraction_tree(x.0 * y.1, x.1 * y.0) } } }
+    if zero_tree(b) { return t_two("/", a, b) }
+    if zero_tree(a) { return t_num(0.0) }
+    if one_tree(b) { return a.clone() }
+    if a.op == "neg" { return t_minus(t_over(a.parts[0], b)) }
+    if b.op == "neg" { return t_minus(t_over(a, b.parts[0])) }
+    if same_tree(a, b) { return t_num(1.0) }
+    if q is .Some(_) { if led_by_ratio(a) { return t_times(t_over(a.parts[0], b), a.parts[1]) } }
+    if p is .Some(x) { if x.1 != 1.0 { return t_over(t_num(x.0), t_times(t_num(x.1), b)) } }
+    let fixed = p is .Some(_)
+    if led_by_ratio(b) && (fixed || led_by_ratio(a)) {
+        let first = if fixed { a.clone() } else { a.parts[0].clone() }
+        let top = ratio_of(first) ?? (1.0, 1.0)
+        let under = ratio_of(b.parts[0]) ?? (1.0, 1.0)
+        let .Some(share) = ratio_of(t_over(first, b.parts[0])) else { return t_two("/", a, b) }
+        if top.1 == 1.0 && under.1 == 1.0 && top.0 == share.0 && under.0 == share.1 { return t_two("/", a, b) }
+        let above = t_num(std.f64.abs(share.0))
+        let whole = t_over(if fixed { above } else { t_times(above, a.parts[1]) }, t_times(t_num(share.1), b.parts[1]))
+        return if share.0 < 0.0 { t_minus(whole) } else { whole }
+    }
+    t_two("/", a, b)
+}
+
+fn t_power(a: Tree, n: Tree) -> Tree {
+    if zero_tree(n) { return t_num(1.0) }
+    if one_tree(n) { return a.clone() }
+    let .Some(q) = ratio_of(n) else { return t_two("^", a, n) }
+    if ratio_of(a) is .Some(p) {
+        if q.1 == 1.0 && std.f64.abs(q.0) <= 12.0 && p.0 != 0.0 {
+            let (top, bottom) = (std.f64.pow(p.0, std.f64.abs(q.0)), std.f64.pow(p.1, std.f64.abs(q.0)))
+            return if q.0 > 0.0 { fraction_tree(top, bottom) } else { fraction_tree(bottom, top) }
+        }
+    }
+    if a.op == "^" && q.1 == 1.0 { if ratio_of(a.parts[1]) is .Some(_) { return t_power(a.parts[0], t_times(a.parts[1], n)) } }
+    if q.0 < 0.0 { t_over(t_num(1.0), t_power(a, fraction_tree(0.0 - q.0, q.1))) } else { t_two("^", a, n) }
+}
+
+fn natural_log(a: Tree) -> Tree { if a.op == "constant" && a.name == "e" { t_num(1.0) } else { t_call("ln", a) } }
+
+fn has_letter(tree: Tree, letter: str) -> bool {
+    if tree.op == "letter" && tree.name == letter { return true }
+    for part in tree.parts { if has_letter(part, letter) { return true } }
+    false
+}
+
+fn derivative(tree: Tree, letter: str) -> Tree {
+    if !has_letter(tree, letter) { return t_num(0.0) }
+    if tree.op == "letter" { return t_num(1.0) }
+    let a = tree.parts[0].clone()
+    let two = t_num(2.0)
+    if tree.op == "neg" { return t_minus(derivative(a, letter)) }
+    if tree.op == "call" {
+        let inner = derivative(a, letter)
+        return match tree.name {
+            "sin" => t_times(inner, t_call("cos", a)),
+            "cos" => t_minus(t_times(inner, t_call("sin", a))),
+            "tan" => t_over(inner, t_power(t_call("cos", a), two)),
+            "asin" => t_over(inner, t_call("sqrt", t_two("-", t_num(1.0), t_power(a, two)))),
+            "acos" => t_minus(t_over(inner, t_call("sqrt", t_two("-", t_num(1.0), t_power(a, two))))),
+            "atan" => t_over(inner, t_two("+", t_power(a, two), t_num(1.0))),
+            "exp" => t_times(inner, tree),
+            "ln" => t_over(inner, a),
+            "log" => t_over(inner, t_times(a, t_call("ln", t_num(10.0)))),
+            "sqrt" => t_over(inner, t_times(two, tree)),
+            _ => t_over(t_times(a, inner), tree)
+        }
+    }
+    let b = tree.parts[1].clone()
+    if tree.op == "+" { return t_plus(derivative(a, letter), derivative(b, letter)) }
+    if tree.op == "-" { return t_plus(derivative(a, letter), t_minus(derivative(b, letter))) }
+    if tree.op == "*" { return t_plus(t_times(derivative(a, letter), b), t_times(a, derivative(b, letter))) }
+    if tree.op == "/" {
+        if !has_letter(b, letter) { return t_over(derivative(a, letter), b) }
+        if !has_letter(a, letter) && b.op == "^" { return t_times(a, derivative(t_two("^", b.parts[0], t_minus(b.parts[1])), letter)) }
+        return t_over(t_plus(t_times(derivative(a, letter), b), t_minus(t_times(a, derivative(b, letter)))), t_power(b, two))
+    }
+    if !has_letter(b, letter) { return t_times(t_times(b, t_power(a, t_plus(b, t_num(-1.0)))), derivative(a, letter)) }
+    if !has_letter(a, letter) { return t_times(t_times(tree, natural_log(a)), derivative(b, letter)) }
+    t_times(tree, t_plus(t_times(derivative(b, letter), natural_log(a)), t_over(t_times(b, derivative(a, letter)), a)))
+}
+
+// The slope of a straight line. None for a curve, or when nothing changes, as in x^0.
+fn line_slope(tree: Tree, letter: str) -> Option<Tree> {
+    let slope = derivative(tree, letter)
+    if has_letter(slope, letter) || zero_tree(slope) { .None } else { .Some(slope) }
+}
+
+// Simple integrals only: sums of constant multiples of one function of ax + b.
+fn antiderivative(tree: Tree, letter: str) -> Option<Tree> {
+    let two = t_num(2.0)
+    if !has_letter(tree, letter) { return .Some(t_times(tree, t_name("letter", letter))) }
+    if tree.op == "letter" { return .Some(t_over(t_power(tree, two), two)) }
+    let a = tree.parts[0].clone()
+    if tree.op == "neg" {
+        let .Some(inner) = antiderivative(a, letter) else { return .None }
+        return .Some(t_minus(inner))
+    }
+    if tree.op == "call" {
+        let .Some(slope) = line_slope(a, letter) else { return .None }
+        let whole = match tree.name {
+            "sin" => t_minus(t_call("cos", a)),
+            "cos" => t_call("sin", a),
+            "exp" => tree.clone(),
+            "sqrt" => t_over(t_times(two, t_power(a, fraction_tree(3.0, 2.0))), t_num(3.0)),
+            "ln" => t_plus(t_times(a, tree), t_minus(a)),
+            _ => return .None
+        }
+        return .Some(t_over(whole, slope))
+    }
+    let b = tree.parts[1].clone()
+    let (moves_a, moves_b) = (has_letter(a, letter), has_letter(b, letter))
+    if tree.op == "+" || tree.op == "-" {
+        let .Some(left) = antiderivative(a, letter) else { return .None }
+        let .Some(right) = antiderivative(b, letter) else { return .None }
+        return .Some(t_plus(left, if tree.op == "+" { right } else { t_minus(right) }))
+    }
+    if tree.op == "*" {
+        if moves_a && moves_b {
+            // x * x^2 becomes one power.
+            let joined = t_times(a, b)
+            return if joined.op == "^" { antiderivative(joined, letter) } else { .None }
+        }
+        let (fixed, other) = if moves_a { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+        let .Some(inner) = antiderivative(other, letter) else { return .None }
+        return .Some(t_times(fixed, inner))
+    }
+    if tree.op == "/" {
+        if !moves_b {
+            let .Some(inner) = antiderivative(a, letter) else { return .None }
+            return .Some(t_over(inner, b))
+        }
+        if moves_a { return .None }
+        if b.op == "^" && !has_letter(b.parts[1], letter) {
+            let .Some(inner) = antiderivative(t_two("^", b.parts[0], t_minus(b.parts[1])), letter) else { return .None }
+            return .Some(t_times(a, inner))
+        }
+        let .Some(slope) = line_slope(b, letter) else { return .None }
+        return .Some(t_over(t_times(a, t_call("ln", t_call("abs", b))), slope))
+    }
+    if !moves_b {
+        let .Some(slope) = line_slope(a, letter) else { return .None }
+        let next = t_plus(b, t_num(1.0))
+        return .Some(if zero_tree(next) { t_over(t_call("ln", t_call("abs", a)), slope) } else { t_over(t_power(a, next), t_times(next, slope)) })
+    }
+    if moves_a { return .None }
+    let .Some(slope) = line_slope(b, letter) else { return .None }
+    .Some(t_over(tree, t_times(natural_log(a), slope)))
+}
+
+test "algebra" {
+    assert tree_text(derivative(parse_free("(2x)^2/(0/2)") ?? t_num(0.0), "x"), "x").ends_with("/(0/2)")
+    assert antiderivative(parse_free("sqrt x^0") ?? t_num(0.0), "x") is .None
+    let cube = parse_free("x^3") ?? t_num(0.0)
+    assert tree_text(derivative(cube, "x"), "x") == "3*x^2"
+    let square = parse_free("t^2") ?? t_num(0.0)
+    assert tree_text(antiderivative(square, "t") ?? t_num(0.0), "t") == "x^3/3"
+    assert tree_tex(parse_free("1/2 sin^2 3x") ?? t_num(0.0)) == "\\frac{1}{2} \\, \\sin^{2}\\left(3 x\\right)"
+    assert tree_text(parse_free("xsin(x") ?? t_num(0.0), "x") == "x*sin(x)"
+}

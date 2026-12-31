@@ -1,0 +1,129 @@
+namespace planner
+
+// The rules of one turn of the Assistant's talk: what kind of text was typed, what the talk is about now,
+// and the sentence that describes a proposed change.
+
+const COMMAND_START: str = r"^(?:(?:please|kindly)\s+|(?:can|could|would|will) you\s+|(?:i want you to|i need you to)\s+)*(?:add|schedule|record|log|enter|save|update|change|move|reschedule|cancel|set|put|correct|register|delete|remove|erase|remind me to)\b"
+const SCORE_START: str = r"^(?:i (?:got|scored|earned|received)|my (?:score|mark) (?:is|was))\b"
+// The planner reader matches single words, so "How does a class B amplifier work?" looks like
+// a question about classes. A study-style question with nothing personal in it skips the reader.
+const STUDY_START: str = r"^(?:(?:please|kindly|(?:can|could|would) you|remind me)\s+)*(?:explain|how|why|what|which|define|derive|prove|solve|compare|describe|calculate|simplify|teach me|tell me about|give me an example|help me (?:understand|with))\b"
+const PERSONAL_WORDS: str = r"\b(?:tuitions?|my|mine|due|deadlines?|today|tonight|tomorrow|tmrw|tmr|yesterday|upcoming|(?:this|next|last) (?:week|month|class|lecture|ct|test|quiz|exam|lab)|(?:sun|mon|tues|wednes|thurs|fri|satur)day|(?:shoni|soni|robi|shom|som|mongol|budh|brihoshpoti|shukro|sukro)bar(?:er|e)?|a?aj(?:ke|ker)?|kal(?:ke|ker)?|porshur?|pailam|peyechi|routine|schedule|timetable|assignments?|homework|attendance|class dates?|classes (?:start|begin|end|finish)|(?:term|semester) (?:starts?|begins?|ends?)|c?gpa|marks?|cts|ct ?\d|(?:do|did|have|am) i|i have|(?:got|scored) \d+|(?:eee|cse|phy|chem|math|hum|ime|me|ce)[- ]?\d{3})\b"
+const TERM_ASKED: str = r"\b(?:first|last)\b.*\b(?:class|period|lecture|lab|theory)\b.*\b(?:term|semester|after the break)|\b(?:when|how long|how many days|what|which)\b.*\b(?:break|holidays?|vacation|recess|classes resume)\b"
+const PLANNER_WORDS: str = r"\b(?:cancel(?:led|ed)?|move[ds]?|shifted|reschedule|delete|remove|record|remind|drop|skip|called off|(?:first|last|next|second|third|\d+(?:st|nd|rd|th)) periods?|slots?|never mind|make it|what about|and tomorrow|next lab|no classes)\b"
+const NEW_REQUEST_START: str = r"^(?:what|when|where|which|why|how|who|show|list|tell|do i|am i|is|are|never|stop|don.t|do not|if|should|can i|could i|no |cancel|move|reschedule|delete|remove|record|log|add|set|remind|schedule|i got|got|explain|help)\b"
+const NEW_REQUEST_WORDS: str = r"\b(?:cancelled|cancel|move|delete|scored)\b"
+
+fn text_kind(typed: str) -> std.json.Value {
+    let s = trim_wide(typed)
+    let personal = like_any_case(typed, PERSONAL_WORDS)
+    let out = std.json.object()
+    put_flag(mut out, "study", like_any_case(s, STUDY_START) && !personal && !like_any_case(typed, TERM_ASKED))
+    put_flag(mut out, "planner", like_any_case(typed, PLANNER_WORDS))
+    put_flag(mut out, "personal", personal)
+    put_flag(mut out, "edit", like_any_case(s, COMMAND_START) || like_any_case(s, SCORE_START))
+    out.finish()
+}
+
+fn turn_signs(typed: str, course: str, focused: bool, moved: bool) -> std.json.Value {
+    let s = trim_wide(typed)
+    let request = s.clone()
+    let clean = spoken_words(s)
+    if moved { if first_match(clean, r"^make it (.+)$", "i") is .Some(m) { request = "move it to ${part_at(m, 1)}" } }
+    if focused { if first_match(clean, r"^(?:what about|and|how about) (.+)$", "i") is .Some(m) { request = "what do I have on ${part_at(m, 1)}" } }
+    let same = r"\b(?:that|same) course\b"
+    if !course.is_empty() && like_any_case(clean, same) { request = swap_first(request, same, "i", course) }
+    let risky = unsafe_words(request)
+    let out = std.json.object()
+    put_flag(mut out, "yes", like_any_case(s, r"^(?:yes|ok(?:ay)?|haan|ha)[.!]*$"))
+    put_flag(mut out, "na", like_any_case(s, r"^na[.!]*$"))
+    put_flag(mut out, "stop", like_any_case(s, r"^(?:never ?mind|no|nah|nope|cancel|stop|skip|leave it|forget it|thak)[.!]*$"))
+    add_text(mut out, "request", request)
+    put_flag(mut out, "unsafe", risky)
+    put_flag(mut out, "independent", risky || like_any_case(clean, NEW_REQUEST_START) || like_any_case(clean, NEW_REQUEST_WORDS) || request.ends_with("?"))
+    put_flag(mut out, "placed", like_any_case(request, r"^(?:to|at|in|room)\b"))
+    out.finish()
+}
+
+// What the talk is about after a result: { focus }, { clear } or nothing to change.
+fn next_focus(action: std.json.Value, focus: std.json.Value, answered: bool) -> std.json.Value {
+    let out = std.json.object()
+    let kind = read_text(action, "type")
+    if kind == "move_class" || kind == "add_class" {
+        let old = value_list(focus, "classes")
+        let row = std.json.object()
+        for key in ["course", "date", "start", "end", "room"] {
+            let value = value_at(action, key)
+            if !has(action, key) && !old.is_empty() && (key == "start" || key == "end" || key == "room") { value = value_at(old[0], key) }
+            if !value.is_null() { row.push(key, value) }
+        }
+        let next = std.json.object()
+        for key in ["date", "course"] { if has(action, key) { next.push(key, value_at(action, key)) } }
+        put_flag(mut next, "moved", kind == "move_class")
+        next.push("classes", row_values(if has_words(action, "date") { [row.finish()].to_vec() } else { Vec.new<std.json.Value>() }))
+        out.push("focus", next.finish())
+    } else if !action.is_null() {
+        let next = std.json.object()
+        let date = or_text(read_text(action, "originalDate"), read_text(action, "date"))
+        if !date.is_empty() { add_text(mut next, "date", date) }
+        if has(action, "course") { next.push("course", value_at(action, "course")) }
+        next.push("classes", row_values(Vec.new<std.json.Value>()))
+        if kind != "cancel_class" { put_flag(mut next, "cancelled", false) } else if has(focus, "cancelled") { next.push("cancelled", value_at(focus, "cancelled")) }
+        out.push("focus", next.finish())
+    } else if !focus.is_null() { out.push("focus", focus.clone()) }
+    else if answered { put_flag(mut out, "clear", true) }
+    out.finish()
+}
+
+fn old_total(action: std.json.Value, marks: Vec<std.json.Value>) -> std.json.Value {
+    let course = read_text(action, "course")
+    let slot = read_text(action, "slotKind")
+    let title = std.text.lower(trim_wide(read_text(action, "title")))
+    for m in marks {
+        let key = read_text(m, "slotKey")
+        let fits = if !slot.is_empty() { key == "$course::$slot::${as_shown(action, "slotNumber")}" } else { read_text(m, "course") == course && key.is_empty() && std.text.lower(trim_wide(read_text(m, "title"))) == title }
+        if fits { return m.clone() }
+    }
+    nothing()
+}
+
+fn change_words(a: std.json.Value, marks: Vec<std.json.Value>) -> str {
+    let kind = read_text(a, "type")
+    let (course, date, start, end) = (read_text(a, "course"), read_text(a, "date"), read_text(a, "start"), read_text(a, "end"))
+    let original = "$course ${read_text(a, "originalDate")} ${read_text(a, "originalStart")}"
+    let time = if start.is_empty() { "" } else { "$start${led(" to ", end)}" }
+    let place = led("in ", read_text(a, "room"))
+    let title = read_text(a, "title")
+    let exam = if !title.is_empty() { title.clone() } else { "${if read_text(a, "slotKind") == "lab" { "Lab Test " } else { "CT " }}${as_shown(a, "slotNumber")}" }
+    let parts = Vec.new<str>()
+    match kind {
+        "cancel_class" => { return "Cancel $original" },
+        "move_class" => { parts = ["Move", original.clone(), "to", date.clone(), or_text(time, read_text(a, "originalStart")), place.clone()].to_vec() },
+        "add_class" => {
+            let day = date.clone()
+            if turned_on(a, "recurring") { day = "every ${word_list("Sunday Monday Tuesday Wednesday Thursday Friday Saturday")[number_or(a, "weekday", 0.0, 6.0, 0.0).to_u64()]}" }
+            parts = ["Add", course.clone(), day, time.clone(), place.clone()].to_vec()
+        },
+        "record_mark" => {
+            let holder = if has(a, "total") { a.clone() } else { old_total(a, marks) }
+            let total = if has(holder, "total") { if turned_on(holder, "total") { as_shown(holder, "total") } else { "" } } else if has_words(a, "slotKind") { "20" } else { "" }
+            parts = ["Record", "${as_shown(a, "earned")}${led("/", total)}", "for", course.clone(), exam.clone()].to_vec()
+        },
+        "schedule_assessment" => { parts = ["Schedule", course.clone(), exam.clone(), date.clone(), time.clone(), place.clone()].to_vec() },
+        "add_assignment" => { parts = ["Add", course.clone(), "assignment", title.clone(), "due", date.clone()].to_vec() },
+        "add_reminder" => { parts = ["Remind me to", title.clone(), date.clone(), time.clone()].to_vec() },
+        "delete_record" => { return "Delete ${record_words(read_text(a, "field"), std.json.Value.parse(read_text(a, "record")) ?? nothing())}" },
+        "set_class_dates" => {
+            if turned_on(a, "clear") { return "Reset class dates" }
+            parts = ["Set class dates", led("starting ", start), led("ending ", end), led("break from ", read_text(a, "breakStart")), led("through ", read_text(a, "breakEnd")), if turned_on(a, "noBreak") { "without a break" } else { "" }].to_vec()
+        },
+        _ => {}
+    }
+    joined_parts(parts, " ")
+}
+
+fn change_label(actions: Vec<std.json.Value>, marks: Vec<std.json.Value>, today: str) -> str {
+    let out = Vec.new<str>()
+    for a in actions { out.push(change_words(a, marks)) }
+    readable_dates(std.text.join(out, " · "), today)
+}

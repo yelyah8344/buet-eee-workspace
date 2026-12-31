@@ -1,0 +1,1087 @@
+namespace planner
+
+// Turns a typed request into planner changes, a direct answer or one follow-up question.
+// A result is null when the text was not understood. The host sends the classes of the days that are asked for.
+
+struct ClassFilter { course: str, start: str, extra: bool, lab: bool, theory: bool, morning: bool, afternoon: bool }
+struct Piece { words: str, quoted: str }
+struct SavedRecord { kind: str, field: str, row: std.json.Value }
+
+const HELP_WORDS: str = "Write it however you like, typos included. Try things like:\n\u{2022} got 17/20 in eee205 ct1\n\u{2022} extra class for 207 tmrw 10-10:50\n\u{2022} cancel tomorrow's 209 class\n\u{2022} move my 205 class to monday 3pm\n\u{2022} eee 207 assignment problem set 4 due friday\n\u{2022} classes start on 2 january and end on 30 april\n\u{2022} delete CT 2 of eee 205\n\u{2022} remind me to buy a breadboard tomorrow\n\u{2022} what's due this week? / when is my next class? / what is my cgpa?"
+const CLASS_WORD: str = r"\b(?:class(?:es)?|lectures?|periods?|slots?|labs?|theory)\b"
+const PAUSE_WORD: str = r"\b(?:break|vacation|holidays?|recess)\b"
+const TERM_WORDS: str = "start starts started starting begin begins beginning commence resume resumes end ends ended ending finish finishes break vacation holiday holidays recess class classes term semester dates"
+const TERM_KNOWN: str = " start starts started starting begin begins beginning commence resume resumes end ends ended ending finish finishes break vacation holiday holidays recess class classes term semester dates a an the my our we i it its is are was be will do does did have has there they please can could would you want to need set change update move shift make put fix edit add save mark clear reset remove delete cancel tell show give me what when which day days date week first last of on at in for from until till between and with then but so also ok okay by run runs running go going lecture lectures routine calendar no without any ramadan eid puja winter summer mid new regular all this know should "
+const TERM_QUESTION: str = " start starts started starting begin begins beginning commence resume resumes end ends ended ending finish finishes break vacation holiday holidays recess class classes term semester dates when what which how long many days date time is was are will be do does did my our the this of in for first 1st last began finished after amar er prothom kobe kokhon shuru shesh sesh hobe chuti chutir por "
+
+fn one_field(key: str, words: str) -> std.json.Value { let out = std.json.object(); add_text(mut out, key, words); out.finish() }
+fn ask_for(words: str) -> std.json.Value { one_field("ask", words) }
+fn refuse(words: str) -> std.json.Value { let out = std.json.object(); add_text(mut out, "ask", words); put_flag(mut out, "final", true); out.finish() }
+fn reply_with(words: str) -> std.json.Value { one_field("answer", words) }
+fn nothing() -> std.json.Value { std.json.Value.Null }
+fn changes(actions: Vec<std.json.Value>) -> std.json.Value { let out = std.json.object(); out.push("actions", row_values(actions)); out.finish() }
+fn one_change(action: std.json.Value) -> std.json.Value { changes([action.clone()].to_vec()) }
+fn typed_action(kind: str) -> std.json.Value { one_field("type", kind) }
+fn turned_on(row: std.json.Value, key: str) -> bool {
+    match value_at(row, key) { .Null => false, .Bool { value } => value, .Str { value } => !value.is_empty(), .Number { .. } => number_or(row, key, -1e300, 1e300, 0.0) != 0.0, _ => true }
+}
+fn as_shown(row: std.json.Value, key: str) -> str {
+    let value = value_at(row, key)
+    if value.is_number() { number_words(value.as_f64() ?? 0.0) } else if value.as_str() is .Some(words) { words.clone() } else { "undefined" }
+}
+fn today_of(ctx: std.json.Value) -> str { read_text(ctx, "today") }
+fn base_words() -> Vec<str> { word_list(VOCAB) }
+fn plural(n: u64, one: str, more: str) -> str { if n == 1 { one.clone() } else { more.clone() } }
+
+// ── Reminders ──
+
+// "remind me to buy a breadboard tomorrow". None when the text is not one.
+fn read_reminder(words: str, ctx: std.json.Value) -> Option<std.json.Value> fails { ExportProblem } {
+    let found = first_match(words, REMIND, "is")
+    if found is .None { found = first_match(words, REMIND_BANGLA, "is") }
+    let .Some(m) = found else { return .None }
+    let today = today_of(ctx)
+    let (opening, rest) = (part(m, "before"), part(m, "rest"))
+    let before = read_line(opening, base_words())
+    let early = !find_dates(mut before, today).is_empty()
+    if odd_words(before, "") { return .None }
+    if like_any_case(rest, r"^(?:about\s+)?(?:what|how|why|when|which|where|who|if|whether)\b") {
+        return .Some(understand_request(swap_first(rest, r"^about\s+", "i", ""), ctx)?)
+    }
+    let chunks = spaced_words("${if early { "$opening " } else { "" }}$rest")
+    let tokens = Vec.new<Token>()
+    let at: u64 = 0
+    for i in 0..chunks.len() {
+        for t in tokens_of(chunks[i], base_words()) {
+            tokens.push(Token { orig: t.orig.clone(), word: t.word.clone(), start: at, used: false, chunk: i })
+            at += t.word.len() + 1
+        }
+    }
+    let line = line_of(tokens.clone())
+    let dates = find_dates(mut line, today)
+    for d in dates { if d.recurring { return .Some(refuse("I can only save a reminder for one day. Send it again with one date.")) } }
+
+    // "Remind me tomorrow that ..." uses the first date, otherwise the last one. "Call Tom tomorrow" is not two dates.
+    let starts = Vec.new<u64>()
+    for d in dates {
+        let i: u64 = 0
+        while i < tokens.len() && tokens[i].start < d.at { i += 1 }
+        starts.push(i)
+    }
+    let pool = Vec.new<u64>()
+    for i in 0..dates.len() { if starts[i] < tokens.len() { if std.text.lower(tokens[starts[i]].orig).starts_with(tokens[starts[i]].word) { pool.push(i) } } }
+    if pool.is_empty() { for i in 0..dates.len() { pool.push(i) } }
+    let chosen = if pool.is_empty() { dates.len() } else { pool[pool.len() - 1] }
+    for i in pool {
+        let leads = early
+        if !leads { leads = true; for j in 0..starts[i] { leads = leads && in_list(" on by at for in the this ", tokens[j].word) } }
+        if leads { chosen = i; break }
+    }
+    let dated = chosen < dates.len()
+    if dated {
+        let i = starts[chosen]
+        while i < tokens.len() && line.tokens[i].used && (i == starts[chosen] || !starts.contains(i)) { tokens[i].used = true; i += 1 }
+        let back = starts[chosen]
+        while back > 0 && in_list(" on by for before the this ", tokens[back - 1].word) { back -= 1; tokens[back].used = true }
+        for j in 1..tokens.len() {
+            if !in_list(" morning afternoon evening night ", tokens[j].word) { continue }
+            if tokens[j - 1].used { tokens[j].used = true }
+            else if j > 1 && tokens[j - 1].word == "the" && tokens[j - 2].word == "in" { tokens[j].used = true; tokens[j - 1].used = true; tokens[j - 2].used = true }
+        }
+    }
+    let start = ""
+    let clock = Line { tokens: tokens.clone(), text: joined_tokens(tokens, true), all: "" }
+    let evening = like_any_case("$rest $opening", r"\b(?:evening|night|tonight|tonite)\b")
+    for g in every_match(clock.text, r"\b(?:(?:at|by)\s+)?(?<h>\d{1,2})(?:[:.](?<m>\d{2}))?\s*(?<p>[ap]\.?m\b\.?)|\bat\s+(?<h2>\d{1,2})(?:[:.](?<m2>\d{2}))?(?![\d:])|\b(?<h3>\d{1,2}):(?<m3>\d{2})\b", "") {
+        if !start.is_empty() { break }
+        let hour = or_text(or_text(part(g, "h"), part(g, "h2")), part(g, "h3"))
+        let h = decimal_number(hour) ?? 0.0
+        start = clock_time(hour, or_text(or_text(part(g, "m"), part(g, "m2")), part(g, "m3")), or_text(part(g, "p"), if evening && h >= 1.0 && h < 12.0 { "pm" } else { "" }))
+        if !start.is_empty() { blank(mut clock, g) }
+    }
+    let kept = Set.new<u64>()
+    let known = Set.new<u64>()
+    for t in clock.tokens { known.insert(t.chunk); if !t.used { kept.insert(t.chunk) } }
+    let names = Vec.new<str>()
+    for i in 0..chunks.len() { if kept.contains(i) || !known.contains(i) { names.push(chunks[i].clone()) } }
+    let title = swap_first(std.text.join(names, " "), r"^(?:(?:remind me|to|that|about|for|of)\s+)+", "i", "")
+    title = swap(title, r"[\s,;:.!]+$|\s+please$", "i", "")
+    title = trim_wide(if first_match(title, r#"^"(.*)"$"#, "") is .Some(m) { part_at(m, 1) } else { title })
+    if title.is_empty() || like_any_case(title, r"^(?:to|that|about|for|of)$") { return .Some(ask_for("What should I remind you about${if dated { "?" } else { ", and on which day?" }}")) }
+    if !dated { return .Some(ask_for("Which day should I remind you? For example tomorrow, Sunday or 5 January.")) }
+    if dates[chosen].date < today { return .Some(refuse("That day has passed. Send it again with a coming day.")) }
+    let action = typed_action("add_reminder")
+    put_text(mut action, "title", title)
+    put_text(mut action, "date", dates[chosen].date)
+    if !start.is_empty() { put_text(mut action, "start", start) }
+    .Some(one_change(action))
+}
+
+// ── Deleting one saved test, mark, assignment or reminder. More than one match is listed, never guessed. ──
+
+fn title_words(words: str) -> Vec<str> {
+    let s = swap(swap(std.text.lower(words), r"(\p{L})(\d)", "", "\u{24}1 \u{24}2"), r"(\d)(\p{L})", "", "\u{24}1 \u{24}2")
+    let out = Vec.new<str>()
+    for m in every_match(s, r"[\p{L}\p{M}\p{N}]+", "") { out.push(part_at(m, 0)) }
+    out
+}
+fn plain_title(words: str) -> str { std.text.join(title_words(words), " ") }
+fn slot_name(slot: Slot) -> str { if !slot.title.is_empty() { slot.title.clone() } else { "${if slot.kind == "lab" { "Lab Test" } else { "CT" }} ${number_words(slot.number)}" } }
+
+fn is_slot(row: std.json.Value, slot: Slot) -> bool {
+    let key = read_text(row, "slotKey")
+    let n = number_words(slot.number)
+    if !slot.kind.is_empty() && !key.is_empty() {
+        let course = read_text(row, "course")
+        return key == "$course::${slot.kind}::$n" || (slot.plain && key == "$course::lab::$n")
+    }
+    let title = plain_title(read_text(row, "title"))
+    if !slot.title.is_empty() || slot.kind == "lab" { return title == plain_title(slot_name(slot)) }
+    title == "ct $n" || title == "class test $n" || title == "test $n"
+}
+
+// One line that names a saved record, for lists and receipts.
+fn record_words(field: str, row: std.json.Value) -> str {
+    let out = Vec.new<str>()
+    if field == "marks" { out.push("Mark ${as_shown(row, "earned")}/${as_shown(row, "total")}") }
+    for key in ["course", "title", "date", "time"] { if has_words(row, key) { out.push(read_text(row, key)) } }
+    std.text.join(out, " · ")
+}
+
+fn saved_records(ctx: std.json.Value) -> Vec<SavedRecord> {
+    let out = Vec.new<SavedRecord>()
+    // An assignment's own date and mark go with it, so they are not separate choices.
+    let linked = Set.new<str>()
+    for row in value_list(ctx, "assignments") {
+        linked.insert("${read_text(row, "course")}::asgn::${as_shown(row, "id")}")
+        out.push(SavedRecord { kind: "assignment", field: "assignments", row: row.clone() })
+    }
+    for field in ["events", "marks"] {
+        for row in value_list(ctx, field) {
+            if linked.contains(read_text(row, "slotKey")) { continue }
+            let kind = if field == "marks" { "mark" } else if read_text(row, "course") == "Reminder" { "reminder" } else if read_text(row, "type") == "assignment" { "assignment" } else { "test" }
+            out.push(SavedRecord { kind, field: field.clone(), row: row.clone() })
+        }
+    }
+    out
+}
+
+fn kind_words(kind: str) -> str {
+    match kind { "reminder" => "reminder reminders", "mark" => "mark marks score result", "assignment" => "assignment assignments homework", _ => "test tests ct cts quiz exam exams date" }
+}
+
+fn delete_record(line: Line, quoted: str, slot: Slot, course: std.json.Value, dates: Vec<DateAt>, ctx: std.json.Value) -> std.json.Value {
+    let left = unread(line)
+    if any_of(left, "all every everything both") { return refuse("I can only delete one thing at a time. Say which one, for example: delete CT 2 of EEE 205.") }
+    let kind = ""
+    for name in ["reminder", "mark", "assignment", "test"] { if kind.is_empty() && any_of(left, kind_words(name)) { kind = name.clone() } }
+    let want = Vec.new<str>()
+    if !quoted.is_empty() { want = title_words(quoted) } else {
+        for t in line.tokens {
+            if t.used || (in_list(FILLER, t.word) && !digit_byte(byte_at(t.word, 0))) || in_list(DELETE_WORDS, t.word) { continue }
+            for word in title_words(or_text(t.orig, t.word)) { want.push(word.clone()) }
+        }
+    }
+    let numbered = false
+    let numbers_only = !want.is_empty()
+    for word in want { if digits_only(word) { numbered = true } else { numbers_only = false } }
+    if slot.found && !want.is_empty() { return if numbered { refuse("I can only delete one thing at a time. Which one first?") } else { nothing() } }
+    if !slot.found && kind.is_empty() && want.is_empty() { return ask_for("What should I delete? For example: delete CT 2 of EEE 205.") }
+    // "assignment 2" must not match "Problem Set 2".
+    if numbers_only && !kind.is_empty() {
+        let named = Vec.new<str>()
+        for word in left { if word_list(kind_words(kind)).contains(word) { named.push(word.clone()) } }
+        for word in want { named.push(word.clone()) }
+        want = named
+    }
+    let code = course_code(course)
+    let hits = Vec.new<SavedRecord>()
+    let exact = Vec.new<SavedRecord>()
+    let wanted = std.text.join(want, " ")
+    for r in saved_records(ctx) {
+        if (!kind.is_empty() && kind != r.kind) || (!course.is_null() && r.kind != "reminder" && read_text(r.row, "course") != code) || (slot.found && !is_slot(r.row, slot)) { continue }
+        let fits = dates.is_empty()
+        for d in dates { fits = fits || d.date == read_text(r.row, "date") }
+        let title = title_words(read_text(r.row, "title"))
+        for word in want { fits = fits && title.contains(word) }
+        if !fits { continue }
+        hits.push(r.clone())
+        if !want.is_empty() && std.text.join(title, " ") == wanted { exact.push(r.clone()) }
+    }
+    if !exact.is_empty() { hits = exact }
+    if hits.is_empty() {
+        let name = if slot.found { slot_name(slot) } else if !want.is_empty() { "\u{201c}${or_text(quoted, wanted)}\u{201d}" } else { "a saved $kind" }
+        return refuse("I couldn\u{2019}t find ${if slot.found && kind == "mark" { "a mark for " } else { "" }}$name${if !course.is_null() && kind != "reminder" { " in $code" } else { "" }}${if dates.is_empty() { "" } else { " on ${dates[0].date}" }} this semester.")
+    }
+    if hits.len() == 1 {
+        let row = hits[0].row.clone()
+        if read_text(row, "slotKey").contains("::sess::") { return refuse("${read_text(row, "title")} is part of your lab work. Open ${read_text(row, "course")} in Assessments to remove it.") }
+        let action = typed_action("delete_record")
+        put_text(mut action, "field", hits[0].field)
+        put_text(mut action, "record", row.encode())
+        return one_change(action)
+    }
+    let (courses, days, kinds, titles) = (Set.new<str>(), Set.new<str>(), Set.new<str>(), Set.new<str>())
+    let graded = true
+    let lines = ["More than one matches:"].to_vec()
+    for i in 0..hits.len() {
+        courses.insert(read_text(hits[i].row, "course"))
+        days.insert(read_text(hits[i].row, "date"))
+        kinds.insert(hits[i].kind.clone())
+        titles.insert(plain_title(read_text(hits[i].row, "title")))
+        graded = graded && (hits[i].kind == "mark" || hits[i].kind == "test")
+        if i < 8 { lines.push("\u{2022} ${record_words(hits[i].field, hits[i].row)}") }
+    }
+    if hits.len() > 8 { lines.push("\u{2022} and ${hits.len() - 8} more") }
+    let hints = Vec.new<str>()
+    if courses.len() > 1 { hints.push("its course") }
+    if days.len() > 1 { hints.push("its date") }
+    if kinds.len() > 1 && graded { hints.push("\u{201c}the mark\u{201d} or \u{201c}the test\u{201d}") }
+    if titles.len() > 1 { hints.push("its full name") }
+    lines.push(if hints.is_empty() { "They look the same, so remove one in Assessments." } else { "Which one? Say ${std.text.join(hints, ", or ")}." })
+    let out = std.json.object()
+    add_text(mut out, "ask", std.text.join(lines, "\n"))
+    put_flag(mut out, "final", hints.is_empty())
+    out.finish()
+}
+
+// ── CGPA and the dates of the term ──
+
+fn grade_words(x: f64) -> str {
+    let cents = std.f64.floor(x * 100.0 + 1e-9 + 0.5).to_i64()
+    "${cents / 100}.${two_digits((cents % 100).to_i32())}"
+}
+
+// "What is my CGPA", from the grades on the Results page. "What is CGPA" is a different question.
+fn gpa_answer(all: str, results: std.json.Value) -> Option<std.json.Value> {
+    let .Some(m) = first_match(all, r"^(?:(?:please|can you|could you|do you know|tell me|show me|show|give me|check|calculate|see|what is|what was|how much is) )*((?:(?:my|amar|the|current|overall|total|latest) )*)c?gpa((?: (?:now|right now|so far|currently|koto|ki|ekhon|today|please))*)$", "") else { return .None }
+    if !like(part_at(m, 1), r"\b(?:my|amar|current|overall|latest)\b") && !like(part_at(m, 2), r"\bkoto\b") && !like(all, r"^(?:show |check )?c?gpa$") { return .None }
+    let terms = number_or(results, "terms", 0.0, 1e6, 0.0)
+    if terms == 0.0 { return .Some(reply_with("No grades are saved yet. Add them on the Results page and I can tell you your CGPA.")) }
+    if !has(results, "cgpa") { return .Some(reply_with("The grades you saved do not give a CGPA yet. You can check them on the Results page.")) }
+    let last = value_at(results, "last")
+    let latest = if has(last, "gpa") { "\nLatest term with grades: ${read_text(last, "label")}, GPA ${grade_words(number_or(last, "gpa", 0.0, 1e6, 0.0))}." } else { "" }
+    .Some(reply_with("Your CGPA is ${grade_words(number_or(results, "cgpa", 0.0, 1e6, 0.0))}, from ${number_words(terms)}${if terms == 1.0 { " term" } else { " terms" }} and ${as_shown(results, "credits")} credits.$latest"))
+}
+
+fn term_span(saved: std.json.Value) -> str {
+    let pause = if has_words(saved, "breakStart") && has_words(saved, "breakEnd") { ", with a break from ${read_text(saved, "breakStart")} to ${read_text(saved, "breakEnd")}" } else { "" }
+    "Classes run from ${read_text(saved, "start")} to ${read_text(saved, "end")}$pause."
+}
+
+// "Classes start on 2 January and end on 30 April, with a break from 27 Feb to 19 March".
+// None when the text is about anything else, so every word has to be known here.
+fn class_dates(words: str, ctx: std.json.Value) -> Option<std.json.Value> {
+    // 02/01/2027 is 2 January here.
+    if like_any_case(words, r"\b(?:class|lecture)\b.*\bfrom\b") && !like_any_case(words, r"\b(?:dates|term|start|end|break)\b") { return .None }
+    if like_any_case(words, r"\b(?:cancel(?:led)?|move|shift|change|reschedule|delete|remove|off)\b") && !like_any_case(words, r"\b(?:break|holidays?|vacation|dates?|start|end)\b") { return .None }
+    if like_any_case(words, r"\b(?:first|last) (?:class|lecture)\b") && !like_any_case(words, r"\b(?:first|last) (?:class|lecture) is (?:on )?\d") { return .None }
+    let found = every_match(words, r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b", "")
+    let texts = Vec.new<str>()
+    for m in found { texts.push(iso_day(part_at(m, 3), (decimal_number(part_at(m, 2)) ?? 0.0).to_u64(), part_at(m, 1))) }
+    let vocab = base_words()
+    for word in word_list(TERM_WORDS) { vocab.push(word.clone()) }
+    let line = read_line(put_in_place(words, found, texts), vocab)
+    let all = line.all.clone()
+    let about_term = like(all, r"\b(?:term|semester)\b")
+    let about_class = like(all, r"\b(?:class|classes|lectures?)\b")
+    let about_break = like(all, PAUSE_WORD)
+    if !about_break && !about_class && !about_term { return .None }
+    if !like(all, r"\b(?:start|begin|commence|resume|end|finish|first|last|dates?|from|between|break|vacation|holiday|recess)") { return .None }
+    let dates = find_dates(mut line, today_of(ctx))
+    for t in line.tokens { if !t.used && (has_letters(t.word) || has_digit(t.word)) && !in_list(TERM_KNOWN, t.word) { return .None } }
+    for d in dates { if d.recurring { return .None } }
+
+    let lead = ""
+    for t in line.tokens { if !in_list(" please can could would you i want need to ok okay so ", t.word) { lead = t.word.clone(); break } }
+    let edits = in_list(" set change update move shift make put fix edit add save mark clear reset remove delete cancel ", lead)
+    let saved = value_at(ctx, "classDates")
+    let many = all_words(line).contains("classes")
+    if !edits && (like(words, r"\?\s*$") || in_list(" when what which tell show give do does did is are will should ", lead)) {
+        if !dates.is_empty() || !(many || about_term || about_break || like(all, r"\bclass dates?\b")) { return .None }
+        return .Some(reply_with(if saved.is_null() { "No class dates are set for this term, so the routine repeats every week. You can tell me, for example: classes start on 2 January and end on 30 April." } else { term_span(saved) }))
+    }
+    let action = typed_action("set_class_dates")
+    let without = like(all, r"\b(?:no|without)\b")
+    let no_break = false
+    if without || in_list(" clear reset remove delete cancel ", lead) {
+        if without && !like(all, r"\b(?:no|without)\s+(?:(?:a|an|any|the|mid|ramadan|eid|puja|winter|summer|class|term|semester)\s+)*(?:break|vacation|holidays?|recess)\b") { return .None }
+        if about_break { no_break = true; put_field(mut action, "noBreak", std.json.Value.Bool { value: true }) }
+        else if dates.is_empty() && like(all, r"\bdates?\b") { put_field(mut action, "clear", std.json.Value.Bool { value: true }); return .Some(one_change(action)) }
+        else { return .None }
+    }
+    // Each date takes its meaning from the words since the date before it.
+    let on_break = false
+    let previous = ""
+    let at: u64 = 0
+    for d in dates {
+        let before = line.text[at..d.at].clone()
+        at = d.at
+        let subjects = every_match(before, r"\b(?:break|vacation|holidays?|recess|class|classes|lectures?|term|semester|routine)\b", "")
+        if !subjects.is_empty() { on_break = like(part_at(subjects[subjects.len() - 1], 0), PAUSE_WORD) }
+        else if has(action, "breakStart") && has(action, "breakEnd") { on_break = false }
+        let strong = every_match(before, r"\b(?:(start\w*|begin\w*|commence|first)|(end|ends|ended|ending|finish\w*|last|until|till)|(resumes?))\b", "")
+        let weak = every_match(before, r"\b(?:(from|between)|(to))\b", "")
+        let (cue, opens) = (false, false)
+        if !strong.is_empty() {
+            let last = strong[strong.len() - 1].clone()
+            if !part_at(last, 3).is_empty() { put_text(mut action, "breakEnd", shift_local(d.date, -1)); previous = ""; on_break = false; continue }
+            cue = true
+            opens = !part_at(last, 1).is_empty()
+        } else if !weak.is_empty() { cue = true; opens = !part_at(weak[weak.len() - 1], 1).is_empty() }
+        // "to" after "set the start" is not an end.
+        let role = if !cue { "" } else if opens { "start" } else if strong.is_empty() && previous != "start" { "" } else { "end" }
+        if role.is_empty() { role = if previous == "start" { "end" } else { "start" } }
+        if !cue && previous.is_empty() && dates.len() < 2 { return .None }
+        let field = if !on_break { role.clone() } else if role == "start" { "breakStart" } else { "breakEnd" }
+        if has(action, field) { return .None }
+        put_text(mut action, field, d.date)
+        previous = role
+    }
+    if dates.is_empty() && !no_break {
+        if !like(all, r"\b(?:classes|class dates?|break)\b") { return .None }
+        return .Some(refuse("Which dates? For example: classes start on 2 January and end on 30 April."))
+    }
+    if has(action, "end") && about_term && !about_class && !all_words(line).contains("routine") {
+        return .Some(refuse("Is that the last day of classes, or of the exams? For the last day of classes, say: classes end on ${read_text(action, "end")}."))
+    }
+    // A start with no year in it can be last year's: "started 29 November and ends 13 March".
+    for i in 0..2 {
+        let (first, last) = if i == 0 { ("start", "end") } else { ("breakStart", "breakEnd") }
+        let from = read_text(action, first)
+        if has(action, first) && has(action, last) && from > read_text(action, last) && !words.contains(from[0..4]) {
+            put_text(mut action, first, "${decimal_part(from, 0, 4) - 1}${from[4..10]}")
+        }
+    }
+    let (no_start, no_end) = (saved.is_null() && !has(action, "start"), saved.is_null() && !has(action, "end"))
+    if no_start || no_end { return .Some(ask_for(if no_start && no_end { "When do classes start and end?" } else if no_end { "When do classes end?" } else { "When do classes start?" })) }
+    if !no_break && !has_words(saved, "breakStart") {
+        if has(action, "breakStart") && !has(action, "breakEnd") { return .Some(ask_for("When does the break end?")) }
+        if has(action, "breakEnd") && !has(action, "breakStart") { return .Some(ask_for("When does the break start?")) }
+    }
+    .Some(one_change(action))
+}
+
+// ── Classes on a day ──
+
+fn is_lab(ctx: std.json.Value, code: str) -> bool {
+    for c in value_list(ctx, "courses") { if course_code(c) == code { return std.text.lower(read_text(c, "name")).contains("laboratory") } }
+    false
+}
+fn class_times(c: std.json.Value) -> str { "${read_text(c, "start")}–${read_text(c, "end")}${if has_words(c, "room") { " · ${read_text(c, "room")}" } else { "" }}" }
+fn class_words(c: std.json.Value) -> str { "${read_text(c, "course")} ${class_times(c)}" }
+fn class_label(c: std.json.Value) -> str { "${read_text(c, "course")} · ${class_times(c)}" }
+fn has_ended(c: std.json.Value, ctx: std.json.Value) -> bool {
+    let (date, today) = (read_text(c, "date"), today_of(ctx))
+    date < today || (date == today && read_text(c, "end") <= read_text(ctx, "now"))
+}
+fn starts_later(c: std.json.Value, ctx: std.json.Value) -> bool { read_text(c, "date") > today_of(ctx) || (has_words(ctx, "now") && read_text(c, "start") >= read_text(ctx, "now")) }
+
+// The classes the host sent for a day. A day it did not send is asked for, and the host tries again.
+fn day_part(ctx: std.json.Value, date: str, key: str) -> Vec<std.json.Value> fails { ExportProblem } {
+    if ctx.get_view("days") is .Some(days) { if days.get_view(date) is .Some(day) { return value_list(day.clone(), key) } }
+    fail problem("day $date")
+}
+fn day_list(ctx: std.json.Value, date: str) -> Vec<std.json.Value> fails { ExportProblem } { day_part(ctx, date, "classes")? }
+
+fn fits_class(f: ClassFilter, ctx: std.json.Value, c: std.json.Value) -> bool {
+    let (course, start) = (read_text(c, "course"), read_text(c, "start"))
+    if (!f.course.is_empty() && course != f.course) || (!f.start.is_empty() && start != f.start) || (f.extra && !turned_on(c, "extra")) { return false }
+    if (f.morning && !(start < "12:00")) || (f.afternoon && start < "12:00") { return false }
+    if !f.lab && !f.theory { return true }
+    let lab = is_lab(ctx, course)
+    (!f.lab || lab) && (!f.theory || !lab)
+}
+
+fn fitting(f: ClassFilter, ctx: std.json.Value, list: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    for c in list { if fits_class(f, ctx, c) { out.push(c.clone()) } }
+    out
+}
+
+fn next_fitting(ctx: std.json.Value, f: ClassFilter, start: str) -> std.json.Value fails { ExportProblem } {
+    let today = today_of(ctx)
+    for i in 0..120 {
+        let date = shift_local(start, i.to_i32())
+        for c in fitting(f, ctx, day_list(ctx, date)?) { if date > today || read_text(c, "start") >= read_text(ctx, "now") { return c.clone() } }
+    }
+    let next = value_at(ctx, "nextClass")
+    if !next.is_null() && read_text(next, "date") >= start && fits_class(f, ctx, next) { next } else { nothing() }
+}
+
+// The first or last day of the term or the break. Only a whole question counts, never a dated edit.
+fn term_question(words: str, ctx: std.json.Value) -> Option<std.json.Value> fails { ExportProblem } {
+    let raw = std.text.lower(words)
+    let term = like(raw, r"\b(?:term|semester)\b")
+    let pause = like(raw, r"\b(?:break|holidays?|vacation|recess|chutir?)\b")
+    let resume = like(raw, r"\bresumes?\b") || (pause && like(raw, r"\b(?:after|por)\b"))
+    let first = like(raw, r"\b(?:first|1st|prothom)\b")
+    let finish = like(raw, r"\b(?:ends?|ended|finish|finishes|finished)\b")
+    let named_last = like(raw, r"\b(?:last|shesh|sesh)\b")
+    let last = finish || named_last
+    let start = like(raw, r"\b(?:starts?|started|begins?|began|shuru)\b")
+    if !pause && !resume && !(term && (first || last || start)) && !(like(raw, r"\b(?:classes|lectures|kobe)\b") && (start || last)) { return .None }
+    if !pause && !like(raw, CLASS_WORD) && !(term && (start || finish)) { return .None }
+    if !like(raw, r"\b(?:when|what|which|how|kobe|kokhon)\b") && !first && !named_last && !raw.ends_with("?") { return .None }
+
+    let line = read_line(raw, Vec.new<str>())
+    let hit = course_in(mut line, value_list(ctx, "courses"))
+    let (lab, theory) = (like(raw, r"\blabs?\b"), like(raw, r"\btheory\b"))
+    if !hit.problem.is_empty() || (lab && theory) || (last && (first || resume || start)) { return .Some(nothing()) }
+    for t in line.tokens { if !t.used && !in_list(TERM_QUESTION, t.word) && !like(t.word, CLASS_WORD) { return .Some(nothing()) } }
+
+    let saved = value_at(ctx, "classDates")
+    let today = today_of(ctx)
+    if saved.is_null() { return .Some(reply_with("No class dates are saved. Set them on the Routine page or type: classes start on 2 January and end on 30 April.")) }
+    let (break_start, break_end) = (read_text(saved, "breakStart"), read_text(saved, "breakEnd"))
+    if pause || resume {
+        if break_start.is_empty() || break_end.is_empty() { return .Some(reply_with("No break is saved for this term.")) }
+        if !resume {
+            let days = day_number(break_end) - day_number(break_start) + 1
+            return .Some(reply_with("The break runs from ${readable_dates("$break_start to $break_end", today)} ($days${if days == 1 { " day)." } else { " days)." }}"))
+        }
+    }
+    let boundary = if resume { shift_local(break_end, 1) } else { read_text(saved, if last { "end" } else { "start" }) }
+    let code = if hit.row.is_null() { "" } else { course_code(hit.row) }
+    let filter = ClassFilter { course: code.clone(), start: "", extra: false, lab, theory, morning: false, afternoon: false }
+    let span = if !term && !resume && code.is_empty() && !lab && !theory { "\n${term_span(saved)}" } else { "" }
+    for i in 0..367 {
+        let date = shift_local(boundary, if last { -(i.to_i32()) } else { i.to_i32() })
+        if date < read_text(saved, "start") || date > read_text(saved, "end") { break }
+        let list = fitting(filter, ctx, day_list(ctx, date)?)
+        if list.is_empty() { continue }
+        let found = list[if last { list.len() - 1 } else { 0 }].clone()
+        return .Some(reply_with("Your ${if last { "last" } else { "first" }} class${if resume { " after the break" } else { "" }}${if date < today { " was " } else { " is " }}${readable_dates(date, today)} \u{b7} ${class_words(found)}.$span"))
+    }
+    .Some(reply_with("Classes ${if resume { "resume" } else if last { "end" } else { "start" }} on ${readable_dates(boundary, today)}. No ${if lab { "labs" } else if theory { "theory classes" } else { "classes" }}${if code.is_empty() { "" } else { " for $code" }} are in the routine yet${if resume { " after the break" } else { "" }}.$span"))
+}
+
+// ── Questions about classes, and cancelling or moving one ──
+
+fn place_word(word: str) -> i64 {
+    if word == "last" { return -1 }
+    if digit_byte(byte_at(word, 0)) && like(word, r"^\d+(?:st|nd|rd|th)$") { return std.f64.min(decimal_number(word[0..(word.len() - 2)]) ?? 0.0, 1e6).to_i64() }
+    if index_of(word_list("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth"), word) is .Some(i) { i.to_i64() + 1 } else { 0 }
+}
+
+fn class_action(c: std.json.Value, move_it: bool, date: str, time: Option<TimeAt>, minutes: i64, room: str) -> std.json.Value {
+    let action = typed_action(if move_it { "move_class" } else { "cancel_class" })
+    put_text(mut action, "course", read_text(c, "course"))
+    put_text(mut action, "originalDate", read_text(c, "date"))
+    put_text(mut action, "originalStart", read_text(c, "start"))
+    if !move_it { return action }
+    put_text(mut action, "date", or_text(date, read_text(c, "date")))
+    if time is .Some(t) {
+        let length = if minutes > 0 { minutes } else { minutes_of(read_text(c, "end")) - minutes_of(read_text(c, "start")) }
+        put_text(mut action, "start", t.start)
+        put_text(mut action, "end", if t.end.is_empty() { time_words(minutes_of(t.start) + length) } else { t.end.clone() })
+    }
+    if !room.is_empty() { put_text(mut action, "room", room) }
+    action
+}
+
+fn focus_on(date: str, classes: Vec<std.json.Value>, code: str, index: i64) -> std.json.Value {
+    let out = std.json.object()
+    add_text(mut out, "date", date)
+    out.push("classes", row_values(classes))
+    if !code.is_empty() { add_text(mut out, "course", code) } else if classes.len() == 1 { out.push("course", value_at(classes[0], "course")) }
+    if index != 0 { put(mut out, "index", index.to_f64()) }
+    out.finish()
+}
+
+fn with_focus(focus: std.json.Value, words: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("focus", focus.clone())
+    add_text(mut out, "answer", words)
+    out.finish()
+}
+
+fn class_request(line: Line, ctx: std.json.Value, course: std.json.Value, dates: Vec<DateAt>, given: Vec<TimeAt>, minutes: i64, room: str, edit: str) -> std.json.Value fails { ExportProblem } {
+    let all = line.all.clone()
+    let today = today_of(ctx)
+    let left = unread(line)
+    let code = if course.is_null() { "" } else { course_code(course) }
+    let order = Vec.new<i64>()
+    for word in left { let n = place_word(word); if n != 0 { order.push(n) } }
+    let index = if order.is_empty() { 0 } else { order[0] }
+    let next = left.contains("next")
+    let bulk = left.contains("all") || like(all, r"\bno (?:classes|lectures|periods|slots|labs)\b")
+    let (editing, move_it) = (!edit.is_empty(), edit == "move")
+    let dest = dates.len()
+    if move_it { for i in 0..dates.len() { if dest == dates.len() && dates[i].to { dest = i } } }
+    let moved = dest < dates.len()
+    let dest_date = if moved { dates[dest].date.clone() } else { "" }
+    let source = ""
+    for i in 0..dates.len() { if source.is_empty() && i != dest { source = dates[i].date.clone() } }
+    let free = left.contains("free") || left.contains("busy")
+    let times = given.clone()
+    if move_it && !moved && times.len() == 1 && times[0].from {
+        times = [TimeAt { start: given[0].start.clone(), end: "", at: 0, from: false, to: false }, TimeAt { start: given[0].end.clone(), end: "", at: 0, from: false, to: false }].to_vec()
+    }
+    let target: Option<TimeAt> = .None
+    if move_it && !times.is_empty() {
+        let last = times[times.len() - 1].clone()
+        let after = after_text(all, last.at)
+        let names_class = like(after, CLASS_WORD) || like(after, r"\b(?:move|shift|reschedule|postpone|delay)\b")
+        if times.len() > 1 || last.to || (if moved { last.at > dates[dest].at } else { !names_class }) { target = .Some(last) }
+    }
+    let start = if free || times.is_empty() || (target is .Some(_) && times.len() == 1) { "" } else { times[0].start.clone() }
+    let reference = course.is_null() && source.is_empty() && !next && !bulk && (left.contains("it") || left.contains("that") || left.contains("one") || (index != 0 && !like(all, CLASS_WORD)))
+    let focus = value_at(ctx, "focus")
+    let memory = if reference { focus.clone() } else { nothing() }
+    for word in left {
+        if place_word(word) == 0 && !in_list(FILLER, word) && !in_list(CHANGE_WORDS, word) && !in_list(" period periods slot slots theory morning afternoon finish end start all no kindly ", word) { return nothing() }
+    }
+    let (morning, afternoon, theory) = (left.contains("morning"), left.contains("afternoon"), left.contains("theory"))
+    let recurring = false
+    let to_day = false
+    for d in dates { recurring = recurring || d.recurring; to_day = to_day || d.to }
+    if order.len() > 1 || dates.len() > (if moved { 2 } else { 1 }) || times.len() > (if move_it { 2 } else { 1 }) || recurring || (morning && afternoon) || (left.contains("lab") && theory) || (bulk && (index != 0 || next || move_it)) { return nothing() }
+    if editing && (free || like(line.text, r"\b(?:or|except|before|after|until|only if|weekly|maybe)\b") || (!move_it && (!room.is_empty() || minutes > 0 || to_day || (!times.is_empty() && !times[0].end.is_empty())))) { return nothing() }
+    if reference && value_list(memory, "classes").is_empty() { return ask_for("Which class do you mean? Give its day or course.") }
+    let date = or_text(source, read_text(memory, "date"))
+    if editing && ((!date.is_empty() && date < today) || (moved && dest_date < today)) { return refuse("That day has passed.") }
+    if date.is_empty() && (bulk || index == -1 || (editing && course.is_null() && !next && memory.is_null())) { return ask_for("Which day?") }
+    let lab = left.contains("lab") || left.contains("labs")
+    let filter = ClassFilter { course: code.clone(), start: start.clone(), extra: left.contains("extra"), lab, theory, morning, afternoon }
+    let hit = nothing()
+    if date.is_empty() && (next || !course.is_null() || lab) {
+        hit = next_fitting(ctx, filter, today)?
+        if hit.is_null() { return reply_with("No upcoming ${if code.is_empty() { "" } else { "$code " }}${if lab { "labs." } else { "classes." }}${if editing { " Nothing was changed." } else { "" }}") }
+    }
+    if date.is_empty() { date = or_text(read_text(hit, "date"), today) }
+    let list = if !memory.is_null() { fitting(filter, ctx, value_list(memory, "classes")) } else if !hit.is_null() { [hit].to_vec() } else { fitting(filter, ctx, day_list(ctx, date)?) }
+    if next {
+        let later = Vec.new<std.json.Value>()
+        for c in list { if later.is_empty() && starts_later(c, ctx) { later.push(c.clone()) } }
+        list = later
+    }
+    let day = readable_dates(date, today)
+    if free {
+        if times.is_empty() { return ask_for("What time?") }
+        let at = times[0].start.clone()
+        let busy = Vec.new<std.json.Value>()
+        let names = Vec.new<str>()
+        for c in list { if read_text(c, "start") <= at && read_text(c, "end") > at { busy.push(c.clone()); names.push(class_words(c)) } }
+        return with_focus(focus_on(date, busy, code, index), if busy.is_empty() { "You’re free at $at on $day." } else { "You have ${std.text.join(names, ", ")}." })
+    }
+    let due = Vec.new<str>()
+    if !editing && like(all, r"\bwhat (?:do i|does .+) have\b") && !like(all, CLASS_WORD) {
+        for d in value_list(ctx, "deadlines") { if read_text(d, "date") == date { due.push(record_words("events", d)) } }
+    }
+    let half = ""
+    for word in left { if half.is_empty() && (word == "morning" || word == "afternoon" || word == "theory") { half = word.clone() } }
+    let repeat = value_at(focus, "cancelled")
+    if edit == "cancel" && is_record(repeat) && (read_text(repeat, "date") == date || (source.is_empty() && true_flag(repeat, "next") == next && (!course.is_null() || next))) &&
+        number_or(repeat, "index", -1e9, 1e9, 0.0) == index.to_f64() && read_text(repeat, "course") == code && read_text(repeat, "start") == start && true_flag(repeat, "lab") == lab && read_text(repeat, "part") == half {
+        return with_focus(focus, "That class is already cancelled. Nothing else was changed.")
+    }
+    if list.is_empty() {
+        if edit == "cancel" && !fitting(filter, ctx, day_part(ctx, date, "cancelled")?).is_empty() { return reply_with("That class is already cancelled. Nothing else was changed.") }
+        let following = next_fitting(ctx, filter, if date < today { today.clone() } else { shift_local(date, 1) })?
+        let name = if !code.is_empty() { "No upcoming $code class" } else if lab { "No labs" } else { "No classes" }
+        let lines = ["$name on $day.${if editing { " Nothing was changed." } else { "" }}"].to_vec()
+        for words in due { lines.push(words.clone()) }
+        if !following.is_null() { lines.push("Next class: ${readable_dates(read_text(following, "date"), today)} · ${class_words(following)}") }
+        return with_focus(focus_on(date, Vec.new<std.json.Value>(), code, index), std.text.join(lines, "\n"))
+    }
+    let count = "${list.len()}${if list.len() == 1 { " class" } else { " classes" }} on $day."
+    let place = if index == -1 { list.len() } else if index > 0 { index.to_u64() } else { 0 }
+    let missed = index != 0 && (place == 0 || place > list.len())
+    if index != 0 && !missed { list = [list[place - 1].clone()].to_vec() }
+    if !editing {
+        let summary = if left.contains("many") || missed { count } else if left.contains("finish") || left.contains("end") { "You finish at ${read_text(list[list.len() - 1], "end")} on $day." } else { "Classes on $day:" }
+        let lines = [summary].to_vec()
+        for c in list { lines.push(class_words(c)) }
+        for words in due { lines.push(words.clone()) }
+        return with_focus(focus_on(date, list, code, index), std.text.join(lines, "\n"))
+    }
+    if move_it && !moved && target is .None && room.is_empty() {
+        let out = std.json.object()
+        add_text(mut out, "ask", "Where should I move ${if list.len() == 1 { class_label(list[0]) } else { "it" }}? Give a new date, time or room.")
+        put_flag(mut out, "destination", true)
+        return out.finish()
+    }
+    if bulk && list.len() > 6 { return refuse("There are more than six classes. I can change up to six at once.") }
+    let available = Vec.new<std.json.Value>()
+    for c in list { if !has_ended(c, ctx) { available.push(c.clone()) } }
+    if available.is_empty() || (bulk && list.len() != available.len()) { return refuse("That class has already finished.") }
+    if bulk {
+        let actions = Vec.new<std.json.Value>()
+        for c in available { actions.push(class_action(c, false, "", .None, 0, "")) }
+        let out = std.json.object()
+        out.push("actions", row_values(actions))
+        out.push("focus", focus_on(date, available, code, index))
+        return out.finish()
+    }
+    let choices = Vec.new<std.json.Value>()
+    for c in available {
+        if choices.len() >= 8 { break }
+        let seen = focus_on(date, [c.clone()].to_vec(), code, index)
+        if move_it { put_field(mut seen, "cancelled", std.json.Value.Bool { value: false }) } else {
+            let undo = std.json.object()
+            add_text(mut undo, "date", date)
+            if index != 0 { put(mut undo, "index", index.to_f64()) }
+            put_flag(mut undo, "next", next)
+            if !code.is_empty() { add_text(mut undo, "course", code) }
+            if !start.is_empty() { add_text(mut undo, "start", start) }
+            put_flag(mut undo, "lab", lab)
+            if !half.is_empty() { add_text(mut undo, "part", half) }
+            put_field(mut seen, "cancelled", undo.finish())
+        }
+        let out = std.json.object()
+        add_text(mut out, "label", class_label(c))
+        out.push("actions", row_values([class_action(c, move_it, dest_date, target, minutes, room)].to_vec()))
+        let notes = Vec.new<str>()
+        if source.is_empty() && memory.is_null() { notes.push("I used the next ${read_text(c, "course")} class, on ${read_text(c, "date")} at ${read_text(c, "start")}.") }
+        put_json(mut out, "notes", notes)
+        out.push("focus", seen)
+        choices.push(out.finish())
+    }
+    if !missed && list.len() == 1 { return choices[0].clone() }
+    let out = std.json.object()
+    add_text(mut out, "ask", "${if missed { "$count " } else { "" }}Which class on $day?")
+    out.push("options", row_values(choices))
+    out.finish()
+}
+
+// ── One clause ──
+
+fn count_of(course: std.json.Value, kind: str) -> f64 { number_or(course, "${kind}Count", 0.0, 1e6, 0.0) }
+fn slot_kind(slot: Slot, course: std.json.Value) -> str { if slot.plain && count_of(course, "ct") == 0.0 && count_of(course, "lab") > 0.0 { "lab" } else { slot.kind.clone() } }
+
+fn course_options(question: str, courses: Vec<std.json.Value>, slot: Slot, words: str, ctx: std.json.Value, quoted: str) -> std.json.Value fails { ExportProblem } {
+    let options = Vec.new<std.json.Value>()
+    for course in courses {
+        let kind = slot_kind(slot, course)
+        if !kind.is_empty() && count_of(course, kind) < slot.number { continue }
+        let result = read_clause(words, ctx, quoted, course)?
+        if is_list(result, "options") { for option in value_list(result, "options") { options.push(option.clone()) }; continue }
+        if !is_list(result, "actions") { continue }
+        let out = std.json.object()
+        add_text(mut out, "label", "${course_code(course)} · ${read_text(course, "name")}")
+        put_json(mut out, "notes", Vec.new<str>())
+        let option = out.finish()
+        assign(mut option, result)
+        options.push(option)
+    }
+    if options.is_empty() { return refuse(if slot.found { "No course has that test." } else { question }) }
+    let out = std.json.object()
+    add_text(mut out, "ask", question)
+    let first = Vec.new<std.json.Value>()
+    for i in 0..options.len() { if i < 8 { first.push(options[i].clone()) } }
+    out.push("options", row_values(first))
+    out.finish()
+}
+
+// Unused original words, in order, as a title.
+fn leftover(line: Line, skip: str) -> str {
+    let out = Vec.new<str>()
+    for t in line.tokens {
+        if t.used || t.orig.is_empty() || in_list(skip, t.word) || in_list(" please can you could would i have an it and with at class course test ct ", t.word) || (t.orig.len() == 1 && in_list(" , . ; : ! ? ", t.orig)) { continue }
+        out.push(t.orig.clone())
+    }
+    std.text.join(out, " ")
+}
+
+fn read_clause(words: str, ctx: std.json.Value, quoted: str, supplied: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    if read_reminder(if quoted.is_empty() { words.clone() } else { "$words quotedTitle" }, ctx)? is .Some(found) {
+        let actions = value_list(found, "actions")
+        if quoted.is_empty() || actions.is_empty() || read_text(actions[0], "type") != "add_reminder" { return found }
+        let action = actions[0].clone()
+        put_text(mut action, "title", swap_first(read_text(action, "title"), "quotedTitle", "", quoted))
+        let out = found.clone()
+        put_field(mut out, "actions", row_values([action].to_vec()))
+        return out
+    }
+    if term_question(words, ctx)? is .Some(found) { return found }
+    if class_dates(words, ctx) is .Some(found) { return found }
+    let courses = value_list(ctx, "courses")
+    let vocab = base_words()
+    for c in courses { for word in course_words(c) { if word.len() > 3 { vocab.push(word.clone()) } } }
+    let line = read_line(words, vocab)
+    let all = line.all.clone()
+    let said = all_words(line)
+    if gpa_answer(all, value_at(ctx, "results")) is .Some(found) { return found }
+    if like(all, r"\b(?:do|does|did|can|could|will|would|should) not\b|\bnever\b") { return nothing() }
+    let deletes = false
+    for m in every_match(line.text, r"\b(?<verb>delete|remove|cancel|bad|muche)\s+(?:(?:kore?|koro|koren|kor)(?:\s+(?:dao|daw|dio|diyo|de|den|felo))?|dao|daw|dio|diyo|de|den|felo|phelo)\b", "") {
+        deletes = deletes || part(m, "verb") != "cancel"
+        blank(mut line, m)
+    }
+    let lead_at = line.tokens.len()
+    for i in 0..line.tokens.len() { if lead_at == line.tokens.len() && !in_list(" please can could would will you kindly hey ok okay i want to need ", line.tokens[i].word) { lead_at = i } }
+    let lead = if lead_at < line.tokens.len() { line.tokens[lead_at].word.clone() } else { "" }
+    deletes = deletes || in_list(" delete remove erase ", lead)
+
+    let dates = find_dates(mut line, today_of(ctx))
+    let slot = find_slot(mut line)
+    let score = find_score(mut line)
+    let room = find_room(mut line, courses)
+    let hit = course_in(mut line, courses)
+    let course = if supplied.is_null() { hit.row.clone() } else { supplied.clone() }
+    let code = if course.is_null() { "" } else { course_code(course) }
+    let trouble = if supplied.is_null() { hit.problem.clone() } else { "" }
+    if !slot.found && !course.is_null() && like(line.text, r"\b(?:ct|test|quiz)\b") {
+        line.text = joined_tokens(line.tokens, true)
+        slot = find_slot(mut line)
+    }
+    if slot.found && !score.found && dates.is_empty() && !deletes {
+        let totals = every_match(line.text, r"\bout of (?<n>\d+(?:\.\d+)?)\b", "")
+        for m in totals { blank(mut line, m) }
+        let values = Vec.new<u64>()
+        for i in 0..line.tokens.len() { if !line.tokens[i].used && (in_list(" $NUMBER_NAMES ", line.tokens[i].word) || like(line.tokens[i].word, r"^\d+(?:\.\d+)?$")) { values.push(i) } }
+        if values.len() > 1 || (!totals.is_empty() && values.is_empty()) { return nothing() }
+        if !values.is_empty() && !like(line.text, r"\b(?:at|by)\s+\d|[:/]|[ap]m\b") {
+            let value = line.tokens[values[0]].clone()
+            let earned = decimal_number(value.word) ?? number_name(value.word).to_f64()
+            score = Score { found: true, earned, total: if totals.is_empty() { 0.0 } else { decimal_number(part(totals[totals.len() - 1], "n")) ?? 0.0 }, whole: !totals.is_empty(), slash: false }
+            line.tokens[values[0]].used = true
+            line.text = "${line.text[0..value.start]}${std.text.repeat(" ", value.word.len())}${after_text(line.text, value.start + value.word.len())}"
+        }
+    }
+    let read = find_times(mut line)
+    let times = read.times.clone()
+    let minutes = read.minutes
+
+    let mark_words = any_of(said, "mark marks score scored got obtained received earned record log result")
+    // "class test 2" is already read as a test, so a class left here is a real one.
+    let class_noun = like(line.text, CLASS_WORD)
+    let says_no = said.contains("no")
+    let cancels = any_of(said, "cancel cancelled off") || (says_no && (class_noun || (!course.is_null() && !dates.is_empty())) && !slot.found)
+    let moves = (class_noun && dates.len() == 2 && dates[1].to && said.contains("from")) || any_of(said, "move reschedule postpone prepone shift delay") || (said.contains("change") && any_of(said, "class lecture"))
+    let work = any_of(said, "assignment homework report submission submit project deadline due")
+    let class_talk = class_noun || any_of(said, "class classes lecture extra makeup routine")
+    let edits = in_list(" add schedule record log enter save update change set put register create make note cancel delete remove erase move reschedule postpone shift got scored obtained earned received ", lead)
+    let permission = (deletes || cancels || moves) && like(all, r"^(?:please )?(?:can|may|could|should|shall) (?:i|we)\b")
+    let question = permission || lead == "am" || (lead == "next" && !cancels && !moves) || (!edits && (like(words, r"\?\s*$") || in_list(" what when where which show list tell do does is are any how whats hello hi hey help thanks ", lead)))
+
+    if edits { line.tokens[lead_at].used = true }
+    if says_no && (slot.found || work || deletes || moves || edits || said.contains("cancel")) { return nothing() }
+    if (cancels || moves) && like(all, r"\b(?:what|when|where|who|which|why|how|did|does|was|were|should|check|tell|show|know)\b") { return nothing() }
+    if !question && !trouble.is_empty() && !hit.matches.is_empty() && (deletes || edits || cancels || moves || slot.found || score.found || !times.is_empty() || work) {
+        return course_options(trouble, hit.matches, slot, words, ctx, quoted)?
+    }
+    if !question && (deletes || (cancels && !moves)) {
+        let noun = slot.found || like(line.text, r"\b(?:reminders?|assignments?|homework|marks?|scores?|tests?|exams?|quiz|cts?)\b")
+        if if deletes { noun || !class_noun } else { noun && !class_noun } {
+            return if trouble.is_empty() { delete_record(line, quoted, slot, course, dates, ctx) } else { ask_for(trouble) }
+        }
+        if deletes && dates.is_empty() { return refuse("To cancel one class, say its day, for example: cancel EEE 205 class tomorrow. To remove a weekly class, use the Routine page.") }
+        cancels = true
+    }
+    let looks_like_edit = edits || score.found || !times.is_empty() || moves || cancels || (work && !dates.is_empty() && !question) ||
+        (slot.found && (mark_words || like(line.text, r"\b\d+(?:\.\d+)?\b") || !dates.is_empty()) && !question)
+    if question || !looks_like_edit || (!edits && !cancels && !moves && class_noun && !slot.found && !work && !any_of(said, "extra makeup every weekly") && any_of(said, "the my")) {
+        return answer_question(line, said, dates, course, ctx, slot, trouble, times)?
+    }
+    if !trouble.is_empty() { return ask_for(trouble) }
+
+    // "I did 3 of 10 problems" and "attended 3/5 classes" are not marks.
+    if score.found && !slot.found && (like(all, r"\b(?:attend\w*|classes)\b") || (!mark_words && !score.slash)) { return nothing() }
+    if slot.found && !work && (like(line.text, r"\b(?:out|over|or)\b") || odd_words(line, " mark marks score scored got obtained received earned result record log as held move reschedule shift ") ||
+        (score.found && (!times.is_empty() || !room.is_empty())) || times.len() > 1 || dates.len() > 1) { return nothing() }
+
+    // Marks
+    if score.found || (mark_words && slot.found && dates.is_empty()) {
+        let digits = false
+        for t in line.tokens { digits = digits || (!t.used && has_digit(t.word)) }
+        if slot.found && (moves || cancels || !times.is_empty() || !dates.is_empty() || digits) { return nothing() }
+        if !score.found { return ask_for("What mark did you get?") }
+        if course.is_null() { return course_options("Which course was that mark for?", courses, slot, words, ctx, quoted)? }
+        let title = slot.title.clone()
+        if !slot.found {
+            title = or_text(quoted, leftover(line, " mark marks score scored got record log result for in on my a an the i of "))
+            if title.is_empty() { return ask_for("Which test was that? For example CT 1, lab test 2 or quiz 3.") }
+        }
+        let action = typed_action("record_mark")
+        put_text(mut action, "course", code)
+        put_field(mut action, "earned", number_value(score.earned))
+        if !slot.kind.is_empty() { put_slot(mut action, slot, course) }
+        else { put_text(mut action, "title", if first_match(words, r"\bquiz \d+\b", "i") is .Some(m) { part_at(m, 0) } else { title }) }
+        if score.whole { put_field(mut action, "total", number_value(score.total)) }
+        return one_change(action)
+    }
+
+    // Cancel or move an existing class
+    let moves_work = moves && !class_noun && (slot.found || work)
+    if (cancels || moves) && !moves_work {
+        if slot.found || work || score.found || (moves && cancels) { return nothing() }
+        let from_day = false
+        for d in dates { from_day = from_day || !d.to }
+        if moves && !class_noun && !course.is_null() && !from_day && !said.contains("next") { return ask_for("Which class should I move?") }
+        if !class_noun && course.is_null() && !like(all, r"\b(?:it|that|one|first|second|third|last)\b") { return nothing() }
+        return class_request(line, ctx, course, dates, times, minutes, room, if moves { "move" } else { "cancel" })?
+    }
+
+    // Assignments and scheduled tests
+    if slot.found && !work && like(all, r"\b(?:study|studying|revise|revising|prepare|preparing|practi[cs]e|miss|missed|skip|skipped|failed|help|forgot|before)\b") { return nothing() }
+    if work || moves_work || (slot.found && (!dates.is_empty() || edits)) {
+        if course.is_null() { return course_options("Which course is it for?", courses, slot, words, ctx, quoted)? }
+        let date = if dates.is_empty() { "" } else { dates[dates.len() - 1].date.clone() }
+        if slot.found && !work {
+            if date.is_empty() { return ask_for("What date is $code ${slot_name(slot)}?") }
+            let action = typed_action("schedule_assessment")
+            put_text(mut action, "course", code)
+            put_text(mut action, "date", date)
+            if slot.kind.is_empty() { put_text(mut action, "title", slot.title) } else { put_slot(mut action, slot, course) }
+            if !times.is_empty() { put_text(mut action, "start", times[0].start) }
+            if !room.is_empty() { put_text(mut action, "room", room) }
+            return one_change(action)
+        }
+        if date.is_empty() { return ask_for("When is the $code assignment due?") }
+        let title = or_text(quoted, leftover(line, " assignment homework due deadline submit submission by on for is the a an my our we there will be new called titled named of to "))
+        if title.is_empty() { title = if said.contains("report") { "Report" } else if said.contains("project") { "Project" } else if said.contains("homework") { "Homework" } else { "Assignment" } }
+        let action = typed_action("add_assignment")
+        put_text(mut action, "course", code)
+        put_text(mut action, "title", title)
+        put_text(mut action, "date", date)
+        return one_change(action)
+    }
+
+    // New classes
+    if class_talk || !times.is_empty() {
+        for t in line.tokens { if !t.used && has_digit(t.word) { return nothing() } }
+        if odd_words(line, " recurring period slot starts starting ") || times.len() > 1 || dates.len() > 1 { return nothing() }
+        if course.is_null() { return ask_for("Which course is the class for?") }
+        if times.is_empty() { return ask_for("What time is the $code class? For example 10am to 10:50.") }
+        if dates.is_empty() { return ask_for("Which day is the $code class? Say a date, a weekday, or “every Monday”.") }
+        if dates[0].date < today_of(ctx) { return refuse("That day has passed.") }
+        let start = times[0].start.clone()
+        let assumed = times[0].end.is_empty() && minutes == 0
+        let length = if minutes > 0 { minutes } else if std.text.lower(read_text(course, "name")).contains("laboratory") { 150 } else { 50 }
+        let end = or_text(times[0].end, time_words(minutes_of(start) + length))
+        let action = typed_action("add_class")
+        put_text(mut action, "course", code)
+        if !dates[0].recurring { put_text(mut action, "date", dates[0].date) }
+        put_field(mut action, "recurring", std.json.Value.Bool { value: dates[0].recurring })
+        put_field(mut action, "weekday", number_value(if dates[0].recurring { dates[0].weekday.to_f64() } else { -1.0 }))
+        put_text(mut action, "start", start)
+        put_text(mut action, "end", end)
+        if !room.is_empty() { put_text(mut action, "room", room) }
+        let notes = Vec.new<str>()
+        if assumed { notes.push("I assumed it ends at $end.") }
+        let out = std.json.object()
+        out.push("actions", row_values([action].to_vec()))
+        put_json(mut out, "notes", notes)
+        return out.finish()
+    }
+    if edits { nothing() } else { answer_question(line, said, dates, course, ctx, slot, trouble, Vec.new<TimeAt>())? }
+}
+
+fn put_slot(mut action: std.json.Value, slot: Slot, course: std.json.Value) {
+    put_text(mut action, "slotKind", slot_kind(slot, course))
+    put_field(mut action, "slotNumber", number_value(slot.number))
+}
+
+// Questions the planner can answer from its own data. Null when a word was not understood,
+// so "what is my mark in CT 1" is not answered with a list of deadlines.
+fn answer_question(line: Line, said: Vec<str>, dates: Vec<DateAt>, course: std.json.Value, ctx: std.json.Value, slot: Slot, trouble: str, times: Vec<TimeAt>) -> std.json.Value fails { ExportProblem } {
+    let all = line.all.clone()
+    if like(all, r"\bhow\b(?! (?:many|much))") || like(all, r"\bwhat (?:is |are )?an? ") || like(all, r"^what (?:is|are) (?:cts?|class tests?|lab tests?|quiz|class|exam)$") { return nothing() }
+    if !trouble.is_empty() { return ask_for(trouble) }
+    let today = today_of(ctx)
+    let asks_due = any_of(said, "due deadline deadlines assignment assignments homework test tests exam exams quiz pending upcoming ct cts submit submission reminder reminders")
+    if !slot.found && !asks_due && (like(all, CLASS_WORD) || !dates.is_empty() || any_of(said, "routine schedule next free finish")) {
+        return class_request(line, ctx, course, dates, times, 0, "", "")?
+    }
+    if odd_words(line, "") { return nothing() }
+    let code = if course.is_null() { "" } else { course_code(course) }
+    if slot.found {
+        let lines = Vec.new<str>()
+        for d in value_list(ctx, "deadlines") {
+            if (!code.is_empty() && read_text(d, "course") != code) || !is_slot(d, slot) { continue }
+            let day = day_label(read_text(d, "date"), today)
+            lines.push("${read_text(d, "course")} ${read_text(d, "title")} is ${if day.starts_with("to") { "" } else { "on " }}$day${if has_words(d, "time") { " at ${read_text(d, "time")}" } else { "" }}.")
+        }
+        return reply_with(if lines.is_empty() { "No coming date is saved for ${slot_name(slot)}${if code.is_empty() { "" } else { " of $code" }}." } else { std.text.join(lines, "\n") })
+    }
+    if asks_due {
+        let until = if !dates.is_empty() { dates[0].date.clone() } else { shift_local(today, if said.contains("today") { 0 } else if code.is_empty() { 7 } else { 60 }) }
+        let only_reminders = any_of(said, "reminder reminders")
+        let lines = ["Due through ${day_label(until, today)}:"].to_vec()
+        for d in value_list(ctx, "deadlines") {
+            let (date, name) = (read_text(d, "date"), read_text(d, "course"))
+            if (!code.is_empty() && name != code) || date > until || (only_reminders && name != "Reminder") { continue }
+            lines.push("• ${if date < today { "Overdue · " } else { "" }}${day_label(date, today)}${if has_words(d, "time") { " ${read_text(d, "time")}" } else { "" }} · $name · ${read_text(d, "title")}")
+        }
+        return reply_with(if lines.len() == 1 { "Nothing due${if code.is_empty() { "" } else { " for $code" }} through ${day_label(until, today)}." } else { std.text.join(lines, "\n") })
+    }
+    if any_of(said, "hello hi hey help thanks") { reply_with(HELP_WORDS) } else { nothing() }
+}
+
+fn day_label(date: str, today: str) -> str { if date == today { "today" } else if date == shift_local(today, 1) { "tomorrow" } else { readable_dates(date, today) } }
+
+// ── The whole text ──
+
+// Splits "do this and do that; then this" into clauses that start with a verb.
+fn request_pieces(words: str, courses: Vec<std.json.Value>) -> Vec<Piece> {
+    let out = Vec.new<Piece>()
+    let quotes = Vec.new<str>()
+    let marks = every_match(words, r#""([^"]*)"|“([^”]*)”"#, "")
+    let signs = Vec.new<str>()
+    for m in marks { signs.push("\u{1}${quotes.len()}\u{1}"); quotes.push(trim_wide(or_text(part_at(m, 1), part_at(m, 2)))) }
+    let masked = put_in_place(words, marks, signs)
+    let cuts = Vec.new<str>()
+    let last: u64 = 0
+    let verbs = "delete|remove|erase|remind me|add|schedule|record|log|put|set|cancel|move|reschedule|postpone|shift|i got|got|scored|also"
+    for m in every_match(masked, r";|\.\s+(?=[a-z])|\bthen\b|,?\s+and\s+(?=(?:please\s+)?(?:VERBS)\b)|,\s+(?=(?:VERBS)\b)".replace("VERBS", verbs), "i") {
+        cuts.push(masked[last..start_of(m)].clone())
+        last = end_of(m)
+    }
+    cuts.push(after_text(masked, last))
+    for cut in cuts {
+        if trim_wide(cut).is_empty() { continue }
+        let quoted = ""
+        let held = every_match(cut, "\u{1}(\\d+)\u{1}", "")
+        let spaces = Vec.new<str>()
+        for m in held { quoted = quotes[(decimal_number(part_at(m, 1)) ?? 0.0).to_u64()].clone(); spaces.push(" ") }
+        let plain = put_in_place(cut, held, spaces)
+        // Keep title words out of spelling, course, date and number matching.
+        let titled = first_match(plain, REMIND, "is") is .None && !like_any_case(plain, r"\b(?:delete|remove|cancel)\b")
+        if quoted.is_empty() && titled {
+            plain = if first_match(plain, r"\b(assignment|homework) (?:has to be|must be|is to be) submitted by\b", "i") is .Some(m) { swap_first(plain, r"\b(assignment|homework) (?:has to be|must be|is to be) submitted by\b", "i", "${part_at(m, 1)} due") } else { plain }
+            if first_match(plain, r"\b(?:assignment|homework)\s+for\s+(.+?)\s+(?=(?:is )?(?:due|by)\b)", "i") is .Some(named) {
+                let pieces = spaced_words(part_at(named, 1))
+                let limit: u64 = 0
+                for c in courses { let size = course_words(c).len() + 3; if size > limit { limit = size } }
+                let n: u64 = 1
+                while n < pieces.len() && n <= limit {
+                    let front = std.text.join(pieces[0..n].to_vec(), " ")
+                    let rest = std.text.join(pieces[n..pieces.len()].to_vec(), " ")
+                    let word = pieces[n].clone()
+                    n += 1
+                    let line = read_line(spoken_words(front), base_words())
+                    let hit = course_in(mut line, courses)
+                    let clear = !hit.row.is_null()
+                    for t in line.tokens { clear = clear && (t.used || t.word == "lab") }
+                    if !clear || like_any_case(word, r"^(?:lab|laboratory|\d{3})$") || course_words(hit.row).contains(std.text.lower(word)) { continue }
+                    quoted = swap_first(rest, r"^(?:called|titled|named)\s+", "i", "")
+                    plain = "${plain[0..start_of(named)]}assignment for $front ${after_text(plain, end_of(named))}"
+                    break
+                }
+            }
+        }
+        if quoted.is_empty() && titled {
+            if first_match(plain, r"\b(?:assignment|homework)\s+(?:(?:for\s+)?(?:[a-z]{2,5}[- ]*)?\d{3}\s+)?(?:(?:called|named|titled)\s+)?(?!for\b|due\b|on\b|by\b|is due\b)(.+?)(?=\s+(?:is due|due|by|for)\b)", "i") is .Some(m) {
+                let title = part_at(m, 1)
+                let from = end_of(m) - title.len()
+                out.push(Piece { words: trim_wide("${plain[0..from]}${after_text(plain, end_of(m))}"), quoted: trim_wide(title) })
+                continue
+            }
+        }
+        out.push(Piece { words: trim_wide(plain), quoted })
+    }
+    out
+}
+
+// Questions about a change, refusals and doubts must never change the planner.
+fn unsafe_words(typed: str) -> bool {
+    let raw = std.text.join(spaced_words(swap(typed, r#""[^"]*"|“[^”]*”"#, "", "").replace("’", "'")), " ")
+    let clean = spoken_words(raw)
+    if like_any_case(raw, r"\b(?:don'?t|do not|won'?t|will not) have to\b") { return true }
+    if like_any_case(clean, r"\b(?:is|are|has|have|had|will|would|could|can|should|do|does) (?:the|my|our|that|this|there|it|they|he|she|sir|madam|teacher|you|tomorrow['’]s|today['’]s|eee|math|\d+)\b") &&
+        like_any_case(clean, r"\b(?:cancel\w*|move[ds]?|shift\w*|reschedul\w*|postpon\w*|off|drop|skip|remove)\b") { return true }
+    if like_any_case(clean, r"\b(?:not|never|[a-z]+n't|dont|wont|cant|shouldnt|if|unless|whether|maybe|perhaps|unsure|missed|skipped|boring)\b") { return true }
+    if like_any_case(clean, r"^(?:did|has|have|had|was|were|who|why|should|shall|may|might|would|could|can|will|isn't|aren't)\b") { return true }
+    if like_any_case(clean, r"\b(?:can|could|would|may|should|shall|will|did|do) (?:i|we)\b") && like_any_case(clean, r"\b(?:cancel|delete|move|add|record|change|remind|set|remove|schedule)\b") { return true }
+    like_any_case(raw, r"\b(?:did|was|were|who|whether|already|confirm|check|know|wonder|sure)\b") && like_any_case(raw, r"\b(?:cancel\w*|move[ds]?|shift\w*|reschedul\w*|postpon\w*|off|drop|skip|remove)\b")
+}
+
+fn understand_request(typed: str, ctx: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let words = trim_wide(typed)
+    if unsafe_words(words) { return nothing() }
+    let dotted = every_match(words, r#""[^"]*"|“[^”]*”|(?:\b(?:[aep]\.\s*){1,2}[em]\.|\bc\.\s*t\.)"#, "i")
+    let texts = Vec.new<str>()
+    for m in dotted { let s = part_at(m, 0); texts.push(if s.starts_with("\"") || s.starts_with("“") { s } else { s.replace(".", "") }) }
+    words = put_in_place(words, dotted, texts)
+    // First as a whole: sentences about the term belong together.
+    if !words.contains("\"") && !words.contains("“") { if class_dates(spoken_words(words), ctx) is .Some(found) { if is_list(found, "actions") { return found } } }
+    let pieces = request_pieces(words, value_list(ctx, "courses"))
+    if pieces.is_empty() { return nothing() }
+    // "Remind me to wake up and cancel my gym": one reminder unless every part reads as its own change.
+    if pieces.len() > 1 {
+        if read_reminder(words, ctx)? is .Some(whole) {
+            for p in pieces { if !is_list(read_clause(p.words, ctx, p.quoted, nothing())?, "actions") { return whole } }
+        }
+    }
+    let actions = Vec.new<std.json.Value>()
+    let notes = Vec.new<std.json.Value>()
+    for p in pieces {
+        let result = read_clause(spoken_words(p.words), ctx, p.quoted, nothing())?
+        if pieces.len() == 1 { return result }
+        if result.is_null() { return if actions.is_empty() { result } else { ask_for("I didn’t understand “${p.words}”.") } }
+        if has_words(result, "ask") || has_words(result, "answer") {
+            return if actions.is_empty() && has_words(result, "answer") { result } else { ask_for("I can do one question or a list of changes at a time.") }
+        }
+        for action in value_list(result, "actions") { actions.push(action.clone()) }
+        for note in value_list(result, "notes") { notes.push(note.clone()) }
+    }
+    if actions.is_empty() { return nothing() }
+    let out = changes(actions)
+    put_field(mut out, "notes", row_values(notes))
+    out
+}
+
+// The place of the offered choice that a reply names, or None.
+fn picked_option(typed: str, options: Vec<std.json.Value>, ctx: std.json.Value) -> Option<u64> {
+    let firsts = Vec.new<std.json.Value>()
+    for option in options { let actions = value_list(option, "actions"); firsts.push(if actions.is_empty() { nothing() } else { actions[0].clone() }) }
+    let line = read_line(spoken_words(typed), base_words())
+    let hit = course_in(mut line, value_list(ctx, "courses"))
+    // Naming the offered day again ("the first period of Saturday") still answers the question.
+    for d in find_dates(mut line, today_of(ctx)) { for a in firsts { if read_text(a, "originalDate") != d.date { return .None } } }
+    let times = find_times(mut line).times
+    let left = Vec.new<str>()
+    for word in unread(line) { if !in_list(" the one at on of class period lecture please ", word) { left.push(word.clone()) } }
+    if !hit.problem.is_empty() || times.len() > 1 { return .None }
+    for word in left { if place_word(word) == 0 && word != "lab" && word != "theory" { return .None } }
+    let index = if left.is_empty() { 0 } else { place_word(left[0]) }
+    if index != 0 && left.len() == 1 && hit.row.is_null() && times.is_empty() {
+        let at = if index == -1 { options.len() } else { index.to_u64() }
+        return if at > 0 && at <= options.len() { .Some(at - 1) } else { .None }
+    }
+    if index != 0 || (hit.row.is_null() && times.is_empty() && left.is_empty()) { return .None }
+    let found = Vec.new<u64>()
+    for i in 0..firsts.len() {
+        let course = read_text(firsts[i], "course")
+        if (!hit.row.is_null() && course != course_code(hit.row)) || (!times.is_empty() && read_text(firsts[i], "originalStart") != times[0].start) || (!left.is_empty() && is_lab(ctx, course) != (left[0] == "lab")) { continue }
+        found.push(i)
+    }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+fn request_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let words = read_text(root, "text")
+    let ctx = value_at(root, "ctx")
+    match read_text(root, "op") {
+        "understand" => understand_request(words, ctx)?.encode(),
+        "choose" => if picked_option(words, value_list(root, "options"), ctx) is .Some(i) { "$i" } else { "null" },
+        "help" => text(HELP_WORDS).encode(),
+        "tuitions" => {
+            let names = tuition_names(words)
+            if names.is_empty() { "null" } else { std.json.encode(names) }
+        },
+        "kind" => text_kind(words).encode(),
+        "turn" => turn_signs(words, read_text(root, "course"), true_flag(root, "focused"), true_flag(root, "moved")).encode(),
+        "focus" => next_focus(value_at(root, "action"), value_at(root, "focus"), true_flag(root, "answered")).encode(),
+        "label" => text(change_label(value_list(root, "actions"), value_list(root, "marks"), read_text(root, "today"))).encode(),
+        "command" => if model_command(value_at(root, "labels")) is .Some(command) { text(command).encode() } else { "null" },
+        "spoken" => text(spoken_words(words)).encode(),
+        "unsafe" => if unsafe_words(words) { "true" } else { "false" },
+        "dates" => text(readable_dates(words, read_text(root, "today"))).encode(),
+        "correct" => text(corrected(words, base_words())).encode(),
+        _ => text(record_words(read_text(root, "field"), value_at(root, "record"))).encode()
+    }
+}
+
+// A missing day comes back as { need: date }.
+@export("request_tool")
+pub fn request_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = request_result(input) catch {
+        ExportProblem { message } => one_field("need", message.replace("day ", "")).encode(),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

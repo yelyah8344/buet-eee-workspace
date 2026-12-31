@@ -1,0 +1,502 @@
+namespace planner
+
+// One laboratory experiment: its readings, the straight line through them, what the numbers mean,
+// and the report as LaTeX source (pdfLaTeX, or XeLaTeX when it has Bangla).
+
+const WRITING_SIZES: str = "title 140 aim 3500 method 5000 discussion 5000 conclusion 3500"
+const COVER_SIZES: str = "courseNo 40 courseTitle 160 experimentNo 30 experimentName 160 level 10 term 10 section 20 performed 10 submitted 10 name 60 studentId 30 group 20 partners 200"
+const LAB_ROWS: u64 = 1000
+const LAB_CELL: u64 = 40
+const LAB_NAME: u64 = 50
+const LAB_LATEX: u64 = 200000
+
+struct Reading { x: f64, y: f64 }
+struct LineFit { n: u64, mean: f64, deviation: f64, error: f64, slope: f64, intercept: f64, has_line: bool, r2: f64, has_r2: bool, from: Reading, to: Reading }
+struct Quantity { name: str, unit: str }
+struct Findings { headline: str, lines: Vec<str>, rows: Vec<Vec<str>>, line: Vec<Vec<f64>> }
+
+fn sized_names(sizes: str) -> Vec<(str, u64)> {
+    let words = word_list(sizes)
+    let out = Vec.new<(str, u64)>()
+    let i: u64 = 0
+    while i + 1 < words.len() { out.push((words[i].clone(), (decimal_number(words[i + 1]) ?? 0.0).to_u64())); i += 2 }
+    out
+}
+
+fn sizes_json(sizes: str) -> std.json.Value {
+    let out = std.json.object()
+    for (name, size) in sized_names(sizes) { put(mut out, name, size.to_f64()) }
+    out.finish()
+}
+
+fn lab_limits() -> std.json.Value {
+    let out = std.json.object()
+    out.push("writing", sizes_json(WRITING_SIZES))
+    out.push("cover", sizes_json(COVER_SIZES))
+    put(mut out, "rows", LAB_ROWS.to_f64())
+    put(mut out, "cell", LAB_CELL.to_f64())
+    put(mut out, "latex", LAB_LATEX.to_f64())
+    out.finish()
+}
+
+fn reading_number(value: str, label: str) -> f64 fails { ExportProblem } {
+    let x = decimal_number(trim_wide(value.replace("−", "-").replace("–", "-"))) ?? std.f64.INFINITY
+    if !(std.f64.abs(x) <= 1e100) { fail problem("$label: “${cut_text(value, 20)}” is not a number. Use a point for decimals, as in 0.5.") }
+    x
+}
+
+fn cell_list(row: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    if row is .List { items } { for i in 0..items.len() { out.push(if items[i].as_str() is .Some(s) { s.clone() } else { "" }) } }
+    out
+}
+fn cell_of(row: Vec<str>, i: u64) -> str { if i < row.len() { row[i].clone() } else { "" } }
+
+// Cells copied from a spreadsheet arrive with tabs, CSV files with commas.
+fn split_table(typed: str) -> std.json.Value fails { ExportProblem } {
+    let whole = if typed.starts_with("\u{feff}") { typed[3..typed.len()].clone() } else { typed.clone() }
+    let lines = Vec.new<str>()
+    let tabs = false
+    for line in whole.split("\n") { if !trim_wide(line).is_empty() { tabs = tabs || line.contains("\t"); lines.push(line.clone()) } }
+    if lines.is_empty() { fail problem("There are no readings in that.") }
+    let cells = Vec.new<Vec<str>>()
+    for line in lines {
+        let row = Vec.new<str>()
+        for part in line.split(if tabs { "\t" } else { "," }) {
+            let cell = trim_wide(part)
+            if cell.len() > 1 && cell.starts_with("\"") && cell.ends_with("\"") { let inner = cell[1..(cell.len() - 1)].clone(); cell = trim_wide(inner) }
+            row.push(cell)
+        }
+        if row.len() > 2 { fail problem("Use two columns only: what you changed, then what you measured.") }
+        cells.push(row)
+    }
+    let (named, some) = (true, false)
+    for cell in cells[0] {
+        if cell.is_empty() { continue }
+        some = true
+        named = named && decimal_number(cell) is .None && like(cell, r"\p{L}")
+    }
+    named = named && some
+    let rows = Vec.new<Vec<str>>()
+    let names = Vec.new<str>()
+    for i in 0..cells.len() {
+        if named && i == 0 { for cell in cells[0] { names.push(cut_text(cell, LAB_NAME)) }; continue }
+        let row = Vec.new<str>()
+        for cell in cells[i] { row.push(cut_text(cell, LAB_CELL)) }
+        rows.push(row)
+    }
+    if rows.len() > LAB_ROWS { fail problem("Use at most $LAB_ROWS rows.") }
+    let out = std.json.object()
+    if named { put_json(mut out, "names", names) } else { out.push("names", nothing()) }
+    put_json(mut out, "rows", rows)
+    out.finish()
+}
+
+// A table with an empty first column is one quantity measured several times.
+fn read_table(rows: Vec<std.json.Value>) -> std.json.Value fails { ExportProblem } {
+    let cells = Vec.new<(str, str, u64)>()
+    let repeated = true
+    for i in 0..rows.len() {
+        let row = cell_list(rows[i])
+        let (x, y) = (trim_wide(cell_of(row, 0)), trim_wide(cell_of(row, 1)))
+        if x.is_empty() && y.is_empty() { continue }
+        repeated = repeated && x.is_empty()
+        cells.push((x, y, i + 1))
+    }
+    repeated = repeated && !cells.is_empty()
+    let points = Vec.new<Vec<f64>>()
+    let typed = Vec.new<Vec<str>>()
+    let skipped = Vec.new<u64>()
+    for (x, y, line) in cells {
+        if y.is_empty() || (!repeated && x.is_empty()) { skipped.push(line); continue }
+        let place = points.len() + 1
+        let first = if repeated { place.to_f64() } else { reading_number(x, "Row $line")? }
+        points.push([first, reading_number(y, "Row $line")?].to_vec())
+        // Reports show readings as typed: 3.0 must not become 3.
+        typed.push([if repeated { "$place" } else { x.clone() }, y.clone()].to_vec())
+    }
+    let out = std.json.object()
+    put_points(mut out, "points", points)
+    put_json(mut out, "typed", typed)
+    put_flag(mut out, "repeated", repeated)
+    put_json(mut out, "skipped", skipped)
+    out.finish()
+}
+
+fn is_real(x: f64) -> bool { x - x == 0.0 }
+
+fn fit_readings(points: Vec<Reading>) -> LineFit {
+    let count = points.len().to_f64()
+    let first = points[0].clone()
+    let (sx, sy) = (0.0f64, 0.0f64)
+    for p in points { sx += (p.x - first.x) / count; sy += (p.y - first.y) / count }
+    let (mean_x, mean_y) = (first.x + sx, first.y + sy)
+    let (xx, yy, xy) = (0.0f64, 0.0f64, 0.0f64)
+    let (low, high) = (first.x, first.x)
+    for p in points {
+        let (dx, dy) = (p.x - mean_x, p.y - mean_y)
+        xx += dx * dx; yy += dy * dy; xy += dx * dy
+        low = std.f64.min(low, p.x); high = std.f64.max(high, p.x)
+    }
+    let deviation = std.f64.sqrt(yy / (count - 1.0))
+    let slope = if xx > 0.0 { xy / xx } else { 0.0 }
+    let intercept = mean_y - slope * mean_x
+    let (from, to) = (Reading { x: low, y: mean_y + slope * (low - mean_x) }, Reading { x: high, y: mean_y + slope * (high - mean_x) })
+    let has_line = xx > 0.0 && is_real(slope) && is_real(intercept) && is_real(from.y) && is_real(to.y)
+    let has_r2 = has_line && yy > 0.0
+    let link = if has_r2 { xy / std.f64.sqrt(xx) / std.f64.sqrt(yy) } else { 0.0 }
+    LineFit { n: points.len(), mean: mean_y, deviation, error: deviation / std.f64.sqrt(count), slope, intercept, has_line, r2: std.f64.min(1.0, link * link), has_r2, from, to }
+}
+
+fn fit_json(f: LineFit) -> std.json.Value {
+    let out = std.json.object()
+    put(mut out, "n", f.n.to_f64())
+    put(mut out, "meanY", f.mean)
+    put(mut out, "deviation", f.deviation)
+    put(mut out, "standardError", f.error)
+    put_if(mut out, "slope", f.has_line, f.slope)
+    put_if(mut out, "intercept", f.has_line, f.intercept)
+    put_if(mut out, "r2", f.has_r2, f.r2)
+    if f.has_line { put_points(mut out, "fit", [[f.from.x, f.from.y].to_vec(), [f.to.x, f.to.y].to_vec()].to_vec()) } else { out.push("fit", nothing()) }
+    out.finish()
+}
+
+fn name_and_unit(label: str, fallback: str) -> Quantity {
+    if first_match(label, r"^(.*?)\s*[(\[]([^)\]]+)[)\]]\s*$", "") is .Some(m) { return Quantity { name: or_text(part_at(m, 1), fallback), unit: trim_wide(part_at(m, 2)) } }
+    Quantity { name: or_text(trim_wide(label), fallback), unit: "" }
+}
+
+fn four(x: f64) -> str { number_words(significant(x, 4)) }
+fn with_unit(x: f64, unit: str) -> str { "${four(x)}${led(" ", unit)}" }
+
+fn against_goal(mut out: Findings, value: f64, unit: str, goal: Option<f64>) {
+    let .Some(expected) = goal else { return }
+    let gap = std.f64.abs(value - expected)
+    let size = if expected == 0.0 { with_unit(gap, unit) } else { "${four(gap / std.f64.abs(expected) * 100.0)}%" }
+    out.lines.push("That is $size away from the ${with_unit(expected, unit)} you expected.")
+    out.rows.push(["Expected", with_unit(expected, unit)].to_vec())
+    out.rows.push(["Difference from expected", size].to_vec())
+}
+
+// Slope units that have a name of their own: y unit / x unit.
+fn named_unit(ratio: str) -> str {
+    match ratio { "V/A" => "Ω", "mV/mA" => "Ω", "V/mA" => "kΩ", "mV/A" => "mΩ", "A/V" => "S", "mA/V" => "mS", _ => "" }
+}
+
+// Says what the numbers mean: one headline, a few plain sentences, and rows for the report.
+fn explain_readings(points: Vec<Reading>, repeated: bool, names: Vec<str>, goal: Option<f64>) -> Findings {
+    let s = fit_readings(points)
+    let (x, y) = (name_and_unit(cell_of(names, 0), "x"), name_and_unit(cell_of(names, 1), "y"))
+    let out = Findings { headline: "", lines: Vec.new<str>(), rows: Vec.new<Vec<str>>(), line: Vec.new<Vec<f64>>() }
+    if repeated || !s.has_line {
+        if repeated { out.line = [[points[0].x, s.mean].to_vec(), [points[points.len() - 1].x, s.mean].to_vec()].to_vec() }
+        let (mean, spread) = (with_unit(s.mean, y.unit), with_unit(s.deviation, y.unit))
+        out.rows.push(["Readings", "${s.n}"].to_vec())
+        out.rows.push(["Average", mean.clone()].to_vec())
+        out.rows.push(["Standard deviation", spread.clone()].to_vec())
+        out.rows.push(["Standard error", with_unit(s.error, y.unit)].to_vec())
+        out.lines.push("Write it as ${four(s.mean)} ± ${number_words(significant(s.error, 2))}${led(" ", y.unit)}. The ± part is the standard error.")
+        out.lines.push("Single readings differ from the average by about $spread (the standard deviation).")
+        against_goal(mut out, s.mean, y.unit, goal)
+        out.headline = "Average: $mean"
+        return out
+    }
+    let ratio = if x.unit.is_empty() || y.unit.is_empty() { "" } else { "${y.unit}/${x.unit}" }
+    let named = named_unit(ratio)
+    let unit = or_text(named, if x.unit == y.unit { "" } else { or_text(ratio, y.unit) })
+    let straight = s.has_r2 && s.r2 >= 0.95
+    let slope = with_unit(s.slope, unit)
+    let equation = "${y.name} = ${four(s.slope)} × ${x.name}${if s.intercept < 0.0 { " − " } else { " + " }}${four(std.f64.abs(s.intercept))}"
+    if s.slope == 0.0 { out.lines.push("${y.name} stays the same when ${x.name} changes.") } else {
+        out.lines.push("${y.name}${if s.slope > 0.0 { " goes up by " } else { " goes down by " }}${with_unit(std.f64.abs(s.slope), y.unit)} when ${x.name} goes up by ${with_unit(1.0, x.unit)}.")
+        if straight && s.slope > 0.0 && named.ends_with("Ω") { out.lines.push("Voltage divided by current is resistance, so the resistance is $slope.") }
+        if straight && s.slope > 0.0 && named.ends_with("S") { out.lines.push("Current divided by voltage is conductance. The resistance is 1 ÷ slope = ${with_unit(1.0 / s.slope, if named == "S" { "Ω" } else { "kΩ" })}.") }
+    }
+    if s.n == 2 { out.lines.push("Two points always fit a line perfectly. Add more readings to check it.") }
+    else if s.has_r2 {
+        let words = if s.r2 >= 0.99 { "Your points are almost exactly on a straight line" } else if straight { "Your points are close to a straight line" } else { "Your points do not fit a straight line well. Check for a wrong reading, or the relation may be a curve" }
+        out.lines.push("$words (R² = ${four(s.r2)}).")
+    }
+    out.rows.push(["Slope", slope.clone()].to_vec())
+    out.rows.push(["Intercept", with_unit(s.intercept, y.unit)].to_vec())
+    out.rows.push(["Best-fit line", equation].to_vec())
+    if s.has_r2 { out.rows.push(["R²", four(s.r2)].to_vec()) }
+    against_goal(mut out, s.slope, unit, goal)
+    out.headline = "Slope: $slope"
+    out.line = [[s.from.x, s.from.y].to_vec(), [s.to.x, s.to.y].to_vec()].to_vec()
+    out
+}
+
+fn reading_list(root: std.json.Value) -> Vec<Reading> fails { ExportProblem } {
+    let out = Vec.new<Reading>()
+    for row in value_list(root, "points") {
+        if row is .List { items } { if items.len() == 2 { out.push(Reading { x: items[0].as_f64() ?? 0.0, y: items[1].as_f64() ?? 0.0 }) } }
+    }
+    if out.is_empty() { fail problem("There are no readings in that.") }
+    out
+}
+
+fn findings_json(f: Findings) -> std.json.Value {
+    let out = std.json.object()
+    add_text(mut out, "headline", f.headline)
+    put_json(mut out, "lines", f.lines)
+    put_json(mut out, "rows", f.rows)
+    if f.line.is_empty() { out.push("fit", nothing()) } else { put_points(mut out, "fit", f.line) }
+    out.finish()
+}
+
+fn split_experiment(raw: str) -> std.json.Value {
+    let s = trim_wide(raw)
+    let number = r"[A-Za-z]?\d+(?:[A-Za-z]|\([A-Za-z0-9]+\))?"
+    let source = r"^(?:Experiment|Offline)\s+(NUM(?:\s*&\s*NUM)?)\s*(?:[:.\-–]\s*(.*)|$)".replace("NUM", number)
+    let out = std.json.object()
+    if first_match(s, source, "i") is .Some(m) { add_text(mut out, "no", trim_wide(part_at(m, 1))); add_text(mut out, "name", trim_wide(part_at(m, 2))) }
+    else { add_text(mut out, "no", ""); add_text(mut out, "name", s) }
+    out.finish()
+}
+
+fn cover_date(value: str) -> str {
+    let s = trim_wide(value)
+    if !like(s, r"^\d{4}-\d{2}-\d{2}$") || !valid_day(s) || decimal_part(s, 0, 4) < 100 { return "" }
+    let months = word_list("January February March April May June July August September October November December")
+    "${decimal_part(s, 8, 2)} ${months[(decimal_part(s, 5, 2) - 1).to_u64()]} ${decimal_part(s, 0, 4)}"
+}
+
+fn sized_fields(row: std.json.Value, sizes: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    for (name, size) in sized_names(sizes) { add_text(mut out, name, cut_text(read_text(row, name), size)) }
+    out
+}
+fn pair_of(row: Vec<str>, size: u64) -> Vec<str> { [cut_text(cell_of(row, 0), size), cut_text(cell_of(row, 1), size)].to_vec() }
+
+// A saved experiment with damaged or oversized parts dropped.
+fn clean_lab(raw: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    put_json(mut out, "names", pair_of(cell_list(value_at(raw, "names")), LAB_NAME))
+    add_text(mut out, "expected", cut_text(read_text(raw, "expected"), LAB_CELL))
+    let rows = Vec.new<Vec<str>>()
+    for row in value_list(raw, "rows") { if rows.len() < LAB_ROWS { rows.push(pair_of(cell_list(row), LAB_CELL)) } }
+    put_json(mut out, "rows", rows)
+    out.push("report", sized_fields(value_at(raw, "report"), WRITING_SIZES).finish())
+    let cover = sized_fields(value_at(raw, "cover"), COVER_SIZES)
+    put_flag(mut cover, "first", true_flag(value_at(raw, "cover"), "first"))
+    out.push("cover", cover.finish())
+    // Only once edited by hand. Until then it is made from the report.
+    add_text(mut out, "latex", cut_text(read_text(raw, "latex"), LAB_LATEX))
+    out.finish()
+}
+
+// ── LaTeX ──
+
+// Unicode common in lab reports, in text-safe forms.
+const LATEX_SIGNS: str = r";Α=\ensuremath{A};Β=\ensuremath{B};Γ=\ensuremath{\Gamma};Δ=\ensuremath{\Delta};Ε=\ensuremath{E};Ζ=\ensuremath{Z};Η=\ensuremath{H};Θ=\ensuremath{\Theta};Ι=\ensuremath{I};Κ=\ensuremath{K};Λ=\ensuremath{\Lambda};Μ=\ensuremath{M};Ν=\ensuremath{N};Ξ=\ensuremath{\Xi};Ο=\ensuremath{O};Π=\ensuremath{\Pi};Ρ=\ensuremath{P};Σ=\ensuremath{\Sigma};Τ=\ensuremath{T};Υ=\ensuremath{\Upsilon};Φ=\ensuremath{\Phi};Χ=\ensuremath{X};Ψ=\ensuremath{\Psi};Ω=\ensuremath{\Omega};α=\ensuremath{\alpha};β=\ensuremath{\beta};γ=\ensuremath{\gamma};δ=\ensuremath{\delta};ε=\ensuremath{\epsilon};ζ=\ensuremath{\zeta};η=\ensuremath{\eta};θ=\ensuremath{\theta};ι=\ensuremath{\iota};κ=\ensuremath{\kappa};λ=\ensuremath{\lambda};μ=\ensuremath{\mu};ν=\ensuremath{\nu};ξ=\ensuremath{\xi};π=\ensuremath{\pi};ρ=\ensuremath{\rho};ς=\ensuremath{\sigma};σ=\ensuremath{\sigma};τ=\ensuremath{\tau};υ=\ensuremath{\upsilon};φ=\ensuremath{\phi};χ=\ensuremath{\chi};ψ=\ensuremath{\psi};ω=\ensuremath{\omega};ϑ=\ensuremath{\vartheta};µ=\ensuremath{\mu};°=\textdegree{};±=\ensuremath{\pm};×=\ensuremath{\times};÷=\ensuremath{\div};·=\textperiodcentered{};−=\ensuremath{-};–=\textendash{};—=\textemdash{};“=\textquotedblleft{};”=\textquotedblright{};„=\quotedblbase{};‘=\textquoteleft{};’=\textquoteright{};…=\textellipsis{};≤=\ensuremath{\leq};≥=\ensuremath{\geq};≠=\ensuremath{\neq};≈=\ensuremath{\approx};∞=\ensuremath{\infty};√=\ensuremath{\surd};∑=\ensuremath{\sum};∫=\ensuremath{\int};∂=\ensuremath{\partial};→=\ensuremath{\rightarrow};←=\ensuremath{\leftarrow};½=\textonehalf{};¼=\textonequarter{};¾=\textthreequarters{};⁰=\textsuperscript{0};₀=\textsubscript{0};¹=\textsuperscript{1};₁=\textsubscript{1};²=\textsuperscript{2};₂=\textsubscript{2};³=\textsuperscript{3};₃=\textsubscript{3};⁴=\textsuperscript{4};₄=\textsubscript{4};⁵=\textsuperscript{5};₅=\textsubscript{5};⁶=\textsuperscript{6};₆=\textsubscript{6};⁷=\textsuperscript{7};₇=\textsubscript{7};⁸=\textsuperscript{8};₈=\textsubscript{8};⁹=\textsuperscript{9};₉=\textsubscript{9};⁻=\textsuperscript{-};⁺=\textsuperscript{+};"
+
+// XeLaTeX switches to the Bangla font at every Bangla letter and back after it.
+fn bangla_setup() -> str {
+    std.text.join([
+    r#"\usepackage{fontspec}"#,
+    r#"\IfFontExistsTF{NotoSerifBengali-Regular.ttf}"#,
+    r#"  {\newfontfamily\banglafont{NotoSerifBengali-Regular.ttf}[Script=Bengali,BoldFont=NotoSerifBengali-Bold.ttf,AutoFakeSlant=0.2]}"#,
+    r#"  {\newfontfamily\banglafont{Noto Serif Bengali}[Script=Bengali,AutoFakeSlant=0.2]}"#,
+    r#"\newXeTeXintercharclass\banglaclass"#,
+    r#"\count255="980 \loop \XeTeXcharclass\count255=\banglaclass \ifnum\count255<"9FF \advance\count255 1 \repeat"#,
+    r#"\XeTeXcharclass"964=\banglaclass \XeTeXcharclass"965=\banglaclass \XeTeXcharclass"200C=\banglaclass \XeTeXcharclass"200D=\banglaclass"#,
+    r#"\XeTeXinterchartoks 0 \banglaclass={\begingroup\banglafont} \XeTeXinterchartoks 4095 \banglaclass={\begingroup\banglafont}"#,
+    r#"\XeTeXinterchartoks \banglaclass 0={\endgroup} \XeTeXinterchartoks \banglaclass 4095={\endgroup}"#,
+    r#"\XeTeXinterchartokenstate=1"#
+    ].to_vec(), "\n")
+}
+
+struct TexNotes { bad: Vec<str>, bangla: bool }
+
+fn bangla_letter(c: u32) -> bool { (c >= 0x980 && c <= 0x9ff) || c == 0x964 || c == 0x965 || c == 0x200c || c == 0x200d }
+
+// What pdfLaTeX prints as typed: ASCII, Latin-1 and the European letters of T1.
+fn prints_as_typed(c: u32) -> bool {
+    (c >= 0x20 && c <= 0x7e) || (c >= 0xa1 && c <= 0x112) || (c >= 0x114 && c <= 0x123) || (c >= 0x128 && c <= 0x131) || (c >= 0x134 && c <= 0x137) ||
+        (c >= 0x139 && c <= 0x13e) || (c >= 0x141 && c <= 0x148) || (c >= 0x14a && c <= 0x165) || (c >= 0x168 && c <= 0x17e)
+}
+
+// Characters that must be escaped in T1 text, and the forms that print them.
+fn latex_special(b: u8) -> str {
+    match b {
+        92 => r"\textbackslash{}", 123 => r"\{", 125 => r"\}", 36 => r"\$", 38 => r"\&", 35 => r"\#", 37 => r"\%", 95 => r"\_",
+        94 => r"\textasciicircum{}", 126 => r"\textasciitilde{}", 60 => r"\textless{}", 62 => r"\textgreater{}", 124 => r"\textbar{}",
+        34 => r"\textquotedbl{}", 39 => r"\textquotesingle{}", 96 => r"\textasciigrave{}", _ => ""
+    }
+}
+
+// Where a piece of maths that starts here ends, or 0. A $ without a partner prints as a dollar.
+fn maths_end(s: str, at: u64) -> u64 {
+    if s.byte(at) == 36 { return if text_place(s, "\u{24}", at + 1) is .Some(end) { if end > at + 1 { end + 1 } else { 0 } } else { 0 } }
+    if s.byte(at) != 92 || at + 1 >= s.len() { return 0 }
+    let closing = match s.byte(at + 1) { 40 => r"\)", 91 => r"\]", _ => "" }
+    if closing.is_empty() { return 0 }
+    if text_place(s, closing, at + 2) is .Some(end) { end + 2 } else { 0 }
+}
+
+fn latex_line(s: str, mut notes: TexNotes) -> str {
+    let out = std.text.Builder.new()
+    let run: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = maths_end(s, at)
+        if end > 0 { out.push_str(s[at..end]); at = end; run = 0; continue }
+        let next = at + char_width(s.byte(at))
+        let sign = s[at..next].clone()
+        let code = std.text.scalar_at(s, at)
+        let (print, joined) = (latex_special(s.byte(at)), false)
+        if print.is_empty() && code > 127 {
+            let key = ";$sign="
+            if text_place(LATEX_SIGNS, key, 0) is .Some(found) { let from = found + key.len(); print = LATEX_SIGNS[from..(text_place(LATEX_SIGNS, ";", from) ?? from)].clone() }
+        }
+        if print.is_empty() {
+            if code == 9 || code == 0xa0 { print = " " }
+            else if prints_as_typed(code) { print = sign }
+            else if bangla_letter(code) { print = sign; notes.bangla = true; joined = true }
+            else { if !notes.bad.contains(sign) { notes.bad.push(sign) }; print = "?" }
+        }
+        out.push_str(print)
+        // A break inside a Bangla word would spoil its letters.
+        run = if print == " " || joined { 0 } else { run + 1 }
+        // A very long word may break.
+        if run == 10 { out.push_str(r"\allowbreak{}"); run = 0 }
+        at = next
+    }
+    let line = out.finish()
+    // The line break before it would read a [ or * as an option.
+    if line.starts_with("[") || line.starts_with("*") { "${r"{}"}$line" } else { line }
+}
+
+// Blank lines start a new paragraph and single new lines become line breaks.
+fn latex_text(value: str, mut notes: TexNotes) -> str {
+    let s = trim_wide(value.replace("\r\n", "\n").replace("\r", "\n"))
+    let parts = Vec.new<str>()
+    let last: u64 = 0
+    let cuts = if s.contains("\n") { every_match(s, r"\n\s*\n", "") } else { every_match("", "x", "") }
+    for i in 0..(cuts.len() + 1) {
+        let end = if i < cuts.len() { start_of(cuts[i]) } else { s.len() }
+        let part = s[last..end].clone()
+        let lines = Vec.new<str>()
+        for one in part.split("\n") { lines.push(latex_line(trim_wide(one), mut notes)) }
+        parts.push(std.text.join(lines, " \\\\\n"))
+        if i < cuts.len() { last = end_of(cuts[i]) }
+    }
+    std.text.join(parts, "\n\n")
+}
+
+fn latex_row(cells: Vec<str>, bold: bool, mut notes: TexNotes) -> str {
+    let out = Vec.new<str>()
+    for cell in cells { let s = latex_text(cell, mut notes); out.push(if bold { r"\textbf{@}".replace("@", s) } else { s }) }
+    "${std.text.join(out, " & ")} \\\\"
+}
+
+// Two columns that wrap, over as many pages as needed. A head repeats on each page.
+fn latex_table(head: Vec<str>, rows: Vec<std.json.Value>, mut notes: TexNotes) -> str {
+    let out = [r"\begin{longtable}{>{\raggedright\arraybackslash}p{0.44\linewidth}>{\raggedright\arraybackslash}p{0.44\linewidth}}", r"\toprule"].to_vec()
+    if !head.is_empty() { out.push(latex_row(head, true, mut notes)); out.push(r"\midrule") }
+    for s in [r"\endhead", r"\bottomrule", r"\endfoot"] { out.push(s.clone()) }
+    for row in rows { out.push(latex_row(cell_list(row), false, mut notes)) }
+    out.push(r"\end{longtable}")
+    std.text.join(out, "\n")
+}
+
+// Label, colon, value: the colons line up and a long value wraps under itself.
+fn latex_group(label: str, value: str, cover: std.json.Value, rows: Vec<(str, str)>, mut notes: TexNotes) -> str {
+    let out = [r"\begin{tabular}[t]{@{}>{\bfseries}p{LABEL}@{\textbf{:}\hspace{3mm}}>{\raggedright\arraybackslash}p{VALUE}@{}}".replace("LABEL", label).replace("VALUE", value)].to_vec()
+    for (name, key) in rows { out.push("$name & ${latex_text(read_text(cover, key), mut notes)} \\\\[1.5mm]") }
+    out.push(r"\end{tabular}")
+    std.text.join(out, "\n")
+}
+
+fn add_all(mut out: Vec<str>, lines: Vec<str>) { for line in lines { out.push(line.clone()) } }
+
+fn latex_cover(c: std.json.Value, logo: bool, mut notes: TexNotes) -> str {
+    let out = ["% The cover sheet", r"\begin{titlepage}", r"\sffamily\setlength{\parindent}{0pt}",
+        r"{\centering", r"{\Large\bfseries Bangladesh University of Engineering and Technology\par}", r"\vspace{8mm}"].to_vec()
+    if logo { add_all(mut out, [r"\includegraphics[width=95mm]{logo.png}\par", r"\vspace{6mm}"].to_vec()) }
+    add_all(mut out, [r"{\large\bfseries Department of Electrical \& Electronic Engineering\par}", "}", r"\vspace{12mm}"].to_vec())
+    out.push(latex_group("32mm", "120mm", c, [("Course No", "courseNo"), ("Course Title", "courseTitle")].to_vec(), mut notes))
+    out.push(r"\par\vfill")
+    out.push(latex_group("52mm", "100mm", c, [("Experiment No", "experimentNo"), ("Name of the Experiment", "experimentName")].to_vec(), mut notes))
+    out.push(r"\par\vfill")
+    for (name, key) in [("Level", "level"), ("Term", "term"), ("Section", "section")].to_vec() {
+        out.push("${r"\makebox[0.33\linewidth][l]{\textbf{NAME:} ".replace("NAME", name)}${latex_text(read_text(c, key), mut notes)}}%")
+    }
+    out.push(r"\par\vfill")
+    out.push(r"{\small")
+    out.push("${latex_group("37mm", "35mm", c, [("Date of Performance", "performed"), ("Date of Submission", "submitted")].to_vec(), mut notes)}${r"\hfill"}")
+    out.push(latex_group("23mm", "50mm", c, [("Name", "name"), ("Student ID", "studentId"), ("Group No", "group"), ("Partners' ID", "partners")].to_vec(), mut notes))
+    out.push(r"}\par\vfill")
+    out.push(r"\end{titlepage}")
+    std.text.join(out, "\n")
+}
+
+fn latex_heading(name: str) -> str { r"\section*{NAME}".replace("NAME", name) }
+
+fn latex_report(root: std.json.Value) -> std.json.Value {
+    let notes = TexNotes { bad: Vec.new<str>(), bangla: false }
+    let (report, cover, readings) = (value_at(root, "report"), value_at(root, "cover"), value_at(root, "readings"))
+    let out = Vec.new<str>()
+    if !cover.is_null() { out.push(latex_cover(cover, true_flag(root, "logo"), mut notes)) }
+    let title = latex_text(or_text(trim_wide(read_text(report, "title")), "Lab report"), mut notes)
+    out.push("${r"{\LARGE\bfseries "}$title${r"\par}"}")
+    for name in ["aim", "method", "", "discussion", "conclusion"] {
+        if !name.is_empty() {
+            let body = trim_wide(read_text(report, name))
+            if !body.is_empty() { out.push(latex_heading(capital(name))); out.push(latex_text(body, mut notes)) }
+            continue
+        }
+        if readings.is_null() { continue }
+        let (rows, results) = (value_list(readings, "typed"), value_list(readings, "results"))
+        if !rows.is_empty() { out.push(latex_heading("Readings")); out.push(latex_table(cell_list(value_at(readings, "labels")), rows, mut notes)) }
+        if true_flag(root, "graph") {
+            add_all(mut out, [r"\begin{figure}[H]", r"\centering", r"\includegraphics[width=0.8\linewidth]{graph.png}"].to_vec())
+            out.push("${r"\par "}${latex_text(read_text(readings, "caption"), mut notes)}")
+            out.push(r"\end{figure}")
+        }
+        if !results.is_empty() { out.push(latex_heading("Results")); out.push(latex_table(Vec.new<str>(), results, mut notes)) }
+    }
+    out.push(r"\end{document}")
+
+    let start = [if notes.bangla { "% !TEX program = xelatex\n% Lab report, for XeLaTeX. Outside this app, the Bangla needs the free font Noto Serif Bengali." } else { "% Lab report, for pdfLaTeX (TeX Live 2023 or newer, or MiKTeX)." },
+        r"\documentclass[a4paper,11pt]{article}", r"\usepackage[T1]{fontenc}", r"\usepackage[utf8]{inputenc}", r"\usepackage{lmodern}", r"\usepackage{textcomp}",
+        r"\usepackage[margin=25mm]{geometry}", r"\usepackage{graphicx}", r"\usepackage{amsmath}", r"\usepackage{amssymb}", r"\usepackage{array}",
+        r"\usepackage{booktabs}", r"\usepackage{longtable}", r"\usepackage{float}"].to_vec()
+    // Helvetica is for the letters of the cover.
+    if notes.bangla { start.push(bangla_setup()) } else if !cover.is_null() { start.push(r"\usepackage{helvet}") }
+    add_all(mut start, [r"\setlength{\emergencystretch}{3em}", r"\setlength{\parindent}{0pt}", r"\setlength{\parskip}{4pt}", r"\begin{document}"].to_vec())
+    add_all(mut start, out)
+    let answer = std.json.object()
+    add_text(mut answer, "source", std.text.join(start, "\n"))
+    put_json(mut answer, "unsupported", notes.bad)
+    answer.finish()
+}
+
+fn lab_result(input: [u8]) -> std.json.Value fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let words = read_text(root, "text")
+    match read_text(root, "op") {
+        "limits" => lab_limits(),
+        "split" => split_table(words)?,
+        "read" => read_table(value_list(root, "rows"))?,
+        "number" => number_value(reading_number(words, read_text(root, "label"))?),
+        "analyze" => fit_json(fit_readings(reading_list(root)?)),
+        "explain" => findings_json(explain_readings(reading_list(root)?, true_flag(root, "repeated"), cell_list(value_at(root, "names")), value_at(root, "expected").as_f64())),
+        "experiment" => split_experiment(words),
+        "date" => text(cover_date(words)),
+        "clean" => clean_lab(value_at(root, "raw")),
+        "bangla" => text(bangla_setup()),
+        "latex" => latex_report(root),
+        _ => { let notes = TexNotes { bad: Vec.new<str>(), bangla: false }; text(latex_text(words, mut notes)) }
+    }
+}
+
+@export("lab_tool")
+pub fn lab_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = lab_result(input) catch {
+        ExportProblem { message } => one_field("error", message),
+        _ => one_field("error", "These readings could not be read.")
+    }
+    write_json(result.encode(), mut output)
+}

@@ -1,0 +1,304 @@
+namespace planner
+
+// Guided first-year problems. They use the same reader as free questions.
+
+// For each topic: course, title, hint, and the fields with an example each.
+fn course_topics() -> str {
+    """
+    {
+    "taylor": ["L1-T1 · MATH 157","Taylor and Maclaurin series","Choose a = 0 for Maclaurin. Use a smooth function near a.",[["f(x)","exp(x)"],["Centre a","0"],["Degree (1 to 8)","4"],["Evaluate at x","1/2"]]],
+    "tangent": ["L1-T1 · MATH 157","Tangent, normal and curvature","Use a twice differentiable Cartesian curve y = f(x).",[["f(x)","x^2"],["Point x","1"]]],
+    "beta": ["L1-T1 · MATH 157","Beta and Gamma integrals","Use positive integers or half-integers up to 50.",[["p","1/2"],["q","3/2"]]],
+    "gradient": ["L1-T1 · MATH 159","Gradient and directional derivative","Enter a scalar field and a nonzero direction vector.",[["f(x,y,z)","x^2*y + z^2"],["x","1"],["y","2"],["z","3"],["Direction i","3"],["Direction j","4"],["Direction k","0"]]],
+    "field": ["L1-T1 · MATH 159","Divergence and curl","Enter the components of F = Pi + Qj + Rk and the evaluation point.",[["P","-y"],["Q","x"],["R","z^2"],["x","1"],["y","2"],["z","3"]]],
+    "cr": ["L1-T1 · MATH 159","Cauchy-Riemann equations","Enter f(z) = u + iv with z = x + iy. This checks one point.",[["u(x,y)","x^2-y^2"],["v(x,y)","2*x*y"],["x","1"],["y","2"]]],
+    "linear": ["L1-T2 · MATH 257","First-order linear ODE","Solve y′ + ay = b with constant coefficients.",[["a","2"],["b","6"],["y(0)","1"],["Evaluate at t","1"]]],
+    "second": ["L1-T2 · MATH 257","Second-order linear ODE","Solve y″ + ay′ + by = 0 with constant coefficients.",[["a","2"],["b","5"],["y(0)","1"],["y′(0)","0"],["Evaluate at t","1"]]],
+    "euler": ["L1-T2 · MATH 257","Cauchy-Euler equation","Solve x²y″ + axy′ + by = 0 for positive x.",[["a","1"],["b","-4"],["y(1)","1"],["y′(1)","2"],["Evaluate at x","2"]]],
+    "transport": ["L1-T2 · MATH 257","First-order PDE by characteristics","Solve uₜ + c uₓ = 0 on the real line, with u(x,0) = f(x).",[["f(x)","sin(x)"],["Speed c","2"],["Position x","pi"],["Time t","pi/4"]]],
+    "wave": ["L1-T2 · MATH 257","Wave equation on a fixed string","Solve uₜₜ = c²uₓₓ with zero endpoints and one sine mode for initial displacement and velocity.",[["Length L","1"],["Speed c","2"],["Mode n","1"],["Displacement amplitude A","1"],["Velocity amplitude B","0"],["Position x","1/2"],["Time t","1/4"]]]
+    }
+    """
+}
+
+struct Course { steps: Vec<str>, inputs: Vec<str> }
+
+struct Solved { answer: str, value: std.json.Value }
+
+// Seven significant digits, as the page shows numbers.
+fn shown(x: f64) -> str { number_words(significant(x, 7)) }
+
+fn checked(x: f64) -> f64 fails { ExportProblem } {
+    if !std.f64.is_finite(x) { fail problem("Undefined or outside the numeric range. Check the function and point.") }
+    x
+}
+
+// The value of a tree. The letters in `names` have the values in `at`.
+fn tree_value(tree: Tree, names: str, at: Vec<f64>) -> f64 fails { ExportProblem } {
+    match tree.op {
+        "number" => return checked(tree.n)?,
+        "constant" => return if tree.name == "e" { std.f64.E } else { std.f64.PI },
+        "letter" => return checked(at[std.text.find(names, tree.name) ?? 0])?,
+        _ => {}
+    }
+    let a = tree_value(tree.parts[0], names, at)?
+    if tree.op == "call" { return checked(function_value(tree.name, a))? }
+    if tree.op == "neg" { return 0.0 - a }
+    let b = tree_value(tree.parts[1], names, at)?
+    checked(match tree.op { "+" => a + b, "-" => a - b, "*" => a * b, "/" => a / b, _ => power_of(a, b) })?
+}
+
+fn f(x: f64) -> str fails { ExportProblem } { shown(checked(x)?) }
+fn par(x: f64) -> str fails { ExportProblem } { "(${f(x)?})" }
+
+fn vec(values: Vec<f64>) -> str fails { ExportProblem } {
+    let words = Vec.new<str>()
+    for x in values { words.push(f(x)?) }
+    "(${std.text.join(words, ", ")})"
+}
+
+fn say_step(mut course: Course, words: str) { course.steps.push(words.clone()) }
+
+fn numbers_from(course: Course, start: u64) -> Vec<f64> fails { ExportProblem } {
+    let out = Vec.new<f64>()
+    for i in start..course.inputs.len() { out.push(tree_value(parse_with(course.inputs[i], "")?, "", Vec.new<f64>())?) }
+    out
+}
+
+fn tree_size(tree: Tree) -> u64 {
+    let size: u64 = 1
+    for part in tree.parts { size += tree_size(part) }
+    size
+}
+
+fn partial(tree: Tree, letter: str) -> Tree fails { ExportProblem } {
+    let result = derivative(tree, letter)
+    // Repeated differentiation can grow exponentially even for short inputs.
+    if tree_size(result) > 600 { fail problem("Derivative too large. Simplify the function or lower the degree.") }
+    result
+}
+
+fn solved(answer: str, value: f64) -> Solved { Solved { answer: answer.clone(), value: number_value(value) } }
+
+fn taylor(mut c: Course) -> Solved fails { ExportProblem } {
+    let numbers = numbers_from(c, 1)?
+    let (a, degree, x) = (numbers[0], numbers[1], numbers[2])
+    if !whole_f64(degree) || degree < 1.0 || degree > 8.0 { fail problem("Degree must be an integer from 1 to 8.") }
+    let tree = parse_with(c.inputs[0], "x")?
+    let factorial: f64 = 1.0
+    let value: f64 = 0.0
+    let terms = Vec.new<str>()
+    say_step(mut c, "Use Pₙ(x) = Σ f⁽ᵏ⁾(a)(x − a)ᵏ/k! with a = ${f(a)?}.")
+    let n = degree.to_i64()
+    for k in 0i64..(n + 1) {
+        if k > 0 { tree = partial(tree, "x")?; factorial *= k.to_f64() }
+        let y = tree_value(tree, "x", [a].to_vec())?
+        let part = y / factorial
+        say_step(mut c, "k = $k   ${tree_text(tree, "")}\nAt the centre, ${f(y)?} / ${number_words(factorial)} = ${f(part)?}.")
+        if part != 0.0 {
+            let base = if k == 0 { "" } else if a != 0.0 { "(x − ${par(a)?})" } else { "x" }
+            terms.push("${par(part)?}$base${if k > 1 { "^$k" } else { "" }}")
+        }
+        value += part * std.f64.pow(x - a, k.to_f64())
+    }
+    let polynomial = if terms.is_empty() { "0" } else { std.text.join(terms, " + ") }
+    say_step(mut c, "P$n(x) = $polynomial\nSubstitute x = ${f(x)?}.")
+    solved("P$n(x) = $polynomial\nP$n${par(x)?} ≈ ${f(value)?}", value)
+}
+
+fn point_slope(x: f64, y: f64, slope: f64) -> str fails { ExportProblem } { "y − ${par(y)?} = ${f(slope)?}(x − ${par(x)?})" }
+
+fn tangent_line(mut c: Course) -> Solved fails { ExportProblem } {
+    let x = numbers_from(c, 1)?[0]
+    let at = [x].to_vec()
+    let curve = parse_with(c.inputs[0], "x")?
+    let first = partial(curve, "x")?
+    let second = partial(first, "x")?
+    let y = tree_value(curve, "x", at)?
+    let m = tree_value(first, "x", at)?
+    let k = tree_value(second, "x", at)?
+    let tangent = point_slope(x, y, m)?
+    let normal = if m != 0.0 { point_slope(x, y, -1.0 / m)? } else { "x = ${f(x)?}" }
+    let curvature = std.f64.abs(k) / std.f64.pow(std.f64.hypot(1.0, m), 3.0)
+    say_step(mut c, "Point ${vec([x, y].to_vec())?}. f′(x) = ${tree_text(first, "")}, so the slope is ${f(m)?}.")
+    say_step(mut c, "Use point-slope form for the tangent. $tangent")
+    say_step(mut c, "${if m != 0.0 { "The normal slope is −1/f′(x). " } else { "A horizontal tangent has a vertical normal. " }}$normal")
+    say_step(mut c, "f″(x) = ${tree_text(second, "")}. κ = |${f(k)?}| / (1 + ${par(m)?}²)^(3/2).")
+    let radius = if curvature != 0.0 { "   Radius ≈ ${f(1.0 / curvature)?}" } else { "   Infinite radius" }
+    solved("Tangent  $tangent\nNormal  $normal\nκ ≈ ${f(curvature)?}$radius", curvature)
+}
+
+fn gamma_value(mut c: Course, x: f64) -> f64 fails { ExportProblem } {
+    let whole = whole_f64(x)
+    let at: f64 = if whole { 1.0 } else { 0.5 }
+    let g = if whole { 1.0 } else { std.f64.sqrt(std.f64.PI) }
+    while at < x { g *= at; at += 1.0 }
+    say_step(mut c, "Use Γ(s+1) = sΓ(s) from ${if whole { "Γ(1) = 1" } else { "Γ(1/2) = √π" }} to Γ${par(x)?} ≈ ${f(g)?}.")
+    g
+}
+
+fn beta(mut c: Course, hint: str) -> Solved fails { ExportProblem } {
+    let numbers = numbers_from(c, 0)?
+    for v in numbers { if v < 0.5 || v > 50.0 || !whole_f64(2.0 * v) { fail problem(hint) } }
+    say_step(mut c, "For ∫₀¹ t^(p−1)(1−t)^(q−1) dt use B(p,q) = Γ(p)Γ(q)/Γ(p+q).")
+    let a = gamma_value(mut c, numbers[0])?
+    let b = gamma_value(mut c, numbers[1])?
+    let both = gamma_value(mut c, numbers[0] + numbers[1])?
+    let value = a * b / both
+    say_step(mut c, "Substitute ${f(a)?} × ${f(b)?} / ${f(both)?}.")
+    solved("B${vec(numbers)?} ≈ ${f(value)?}\nΓ(p) ≈ ${f(a)?}   Γ(q) ≈ ${f(b)?}", value)
+}
+
+fn near_same(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1e-10 * std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b))) }
+
+// Gradient, divergence and curl, and the Cauchy-Riemann equations all start from a table of partial derivatives.
+fn partials(topic: str, mut c: Course) -> Solved fails { ExportProblem } {
+    let (names, letters) = match topic { "cr" => ("uv", "xy"), "field" => ("PQR", "xyz"), _ => ("f", "xyz") }
+    let numbers = numbers_from(c, names.len())?
+    let at = numbers[0..letters.len()].to_vec()
+    let rows = Vec.new<Vec<f64>>()
+    for i in 0..names.len() {
+        let g = parse_with(c.inputs[i], letters)?
+        let _ = tree_value(g, letters, at)?
+        let row = Vec.new<f64>()
+        for j in 0..letters.len() {
+            let letter = letters[j..(j + 1)].clone()
+            let d = partial(g, letter)?
+            let value = tree_value(d, letters, at)?
+            say_step(mut c, "Hold the other coordinates fixed. ∂${names[i..(i + 1)]}/∂$letter = ${tree_text(d, "")}\nAt the point ≈ ${f(value)?}")
+            row.push(value)
+        }
+        rows.push(row)
+    }
+    let p = rows[0].clone()
+    if topic == "gradient" {
+        let direction = numbers[3..6].to_vec()
+        let length = checked(std.f64.hypot(std.f64.hypot(direction[0], direction[1]), direction[2]))?
+        if length == 0.0 { fail problem("Choose a nonzero direction.") }
+        let unit = Vec.new<f64>()
+        for v in direction { unit.push(v / length) }
+        let value = p[0] * unit[0] + p[1] * unit[1] + p[2] * unit[2]
+        say_step(mut c, "Normalize the direction by dividing by ${f(length)?}. Unit vector ≈ ${vec(unit)?}")
+        say_step(mut c, "Take the dot product ${vec(p)?} · ${vec(unit)?}.")
+        return solved("∇f ≈ ${vec(p)?}\nDirectional derivative ≈ ${f(value)?}", value)
+    }
+    let q = rows[1].clone()
+    if topic == "field" {
+        let r = rows[2].clone()
+        let div = p[0] + q[1] + r[2]
+        let curl = [r[1] - q[2], p[2] - r[0], q[0] - p[1]].to_vec()
+        say_step(mut c, "∇·F = Pₓ + Qᵧ + R_z = ${par(p[0])?} + ${par(q[1])?} + ${par(r[2])?}")
+        say_step(mut c, "∇×F = (Rᵧ − Q_z, P_z − Rₓ, Qₓ − Pᵧ).")
+        let all = [clean_zero(div), clean_zero(curl[0]), clean_zero(curl[1]), clean_zero(curl[2])].to_vec()
+        return Solved { answer: "Divergence ≈ ${f(div)?}\nCurl ≈ ${vec(curl)?}", value: std.json.Value.parse(std.json.encode(all)) ?? std.json.Value.Null }
+    }
+    let pass = near_same(p[0], q[1]) && near_same(p[1], 0.0 - q[0])
+    say_step(mut c, "Compare uₓ = ${f(p[0])?} with vᵧ = ${f(q[1])?}.")
+    say_step(mut c, "Compare uᵧ = ${f(p[1])?} with −vₓ = ${f(0.0 - q[0])?}. A point check cannot establish analyticity.")
+    let answer = if pass { "Equations agree at this point within tolerance. With continuous partials nearby, f′(z) ≈ ${f(p[0])?} + ${par(q[0])?}i." } else { "Cauchy-Riemann equations fail at this point." }
+    Solved { answer, value: std.json.Value.Bool { value: pass } }
+}
+
+fn linear_ode(mut c: Course) -> Solved fails { ExportProblem } {
+    let numbers = numbers_from(c, 0)?
+    let (a, b, y, t) = (numbers[0], numbers[1], numbers[2], numbers[3])
+    say_step(mut c, "Multiply by the integrating factor μ(t) = exp(${f(a)?}t).")
+    say_step(mut c, "The product rule gives (μy)′ = ${f(b)?}μ. Integrate from 0 to t.")
+    let decay = f(0.0 - a)?
+    let formula = if a != 0.0 { "${f(y)?} exp(${decay}t) + ${par(b / a)?}(1 − exp(${decay}t))" } else { "${f(y)?} + ${par(b)?}t" }
+    say_step(mut c, "Use y(0) = ${f(y)?} and divide by μ to get y(t) = $formula")
+    let value = if a != 0.0 { y * std.f64.exp(0.0 - a * t) - b * std.f64.expm1(0.0 - a * t) / a } else { y + b * t }
+    solved("y(t) = $formula\ny${par(t)?} ≈ ${f(value)?}", value)
+}
+
+fn transport(mut c: Course) -> Solved fails { ExportProblem } {
+    let numbers = numbers_from(c, 1)?
+    let (speed, x, t) = (numbers[0], numbers[1], numbers[2])
+    let foot = x - speed * t
+    let start = parse_with(c.inputs[0], "x")?
+    say_step(mut c, "Along dx/dt = ${f(speed)?}, du/dt = uₜ + cuₓ = 0.")
+    say_step(mut c, "Trace back to t = 0. The starting point is x − ct = ${f(foot)?}.")
+    say_step(mut c, "The value is constant on that characteristic. Evaluate f at ${f(foot)?}.")
+    let value = tree_value(start, "x", [foot].to_vec())?
+    solved("u(x,t) = f(x − ct)\nu${vec([x, t].to_vec())?} ≈ ${f(value)?}", value)
+}
+
+fn string_wave(mut c: Course) -> Solved fails { ExportProblem } {
+    let v = numbers_from(c, 0)?
+    let (l, speed, n, a, b, x, t) = (v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+    if !(l > 0.0 && speed > 0.0 && whole_f64(n) && n > 0.0 && n <= 9007199254740991.0 && x >= 0.0 && x <= l) { fail problem("Use L, c > 0, positive integer n and 0 ≤ x ≤ L.") }
+    let k = n * std.f64.PI / l
+    let w = speed * k
+    say_step(mut c, "The fixed ends give X(x) = sin(kx) with k = nπ/L ≈ ${f(k)?}.")
+    say_step(mut c, "Solve T″ + ω²T = 0 with ω = ck ≈ ${f(w)?}.")
+    say_step(mut c, "T(0) = ${f(a)?} and T′(0) = ${f(b)?} give T(t) = A cos(ωt) + (B/ω) sin(ωt).")
+    let time = a * std.f64.cos(w * t) + (b / w) * std.f64.sin(w * t)
+    let space = if x == l { 0.0 } else { std.f64.sin(k * x) }
+    say_step(mut c, "Multiply X(x) ≈ ${f(space)?} by T(t) ≈ ${f(time)?}.")
+    solved("u(x,t) = X(x)T(t)\nu${vec([x, t].to_vec())?} ≈ ${f(space * time)?}", space * time)
+}
+
+fn second_order_ode(euler: bool, mut c: Course) -> Solved fails { ExportProblem } {
+    let numbers = numbers_from(c, 0)?
+    let (a, b, y, v, x) = (numbers[0], numbers[1], numbers[2], numbers[3], numbers[4])
+    if euler && x <= 0.0 { fail problem("Use positive x for this Cauchy-Euler solution.") }
+    let t = if euler { std.f64.ln(x) } else { x }
+    let p = if euler { a - 1.0 } else { a }
+    if euler { say_step(mut c, "Let t = ln x. Then xy′ = Y′ and x²y″ = Y″ − Y′. At t = 0, Y = ${f(y)?} and Y′ = ${f(v)?}.") }
+    let d = p * p - 4.0 * b
+    let h = 0.0 - p / 2.0
+    say_step(mut c, "Try exp(rt). Solve r² + ${par(p)?}r + ${par(b)?} = 0. Discriminant = ${f(d)?}.")
+    let formula = ""
+    let value: f64 = 0.0
+    if d > 0.0 {
+        let half = std.f64.sqrt(d) / 2.0
+        let (r, s) = (h + half, h - half)
+        let first = (v - s * y) / (r - s)
+        let second = (r * y - v) / (r - s)
+        say_step(mut c, "Distinct roots ${vec([r, s].to_vec())?}. Use C exp(rt) + D exp(st).")
+        say_step(mut c, "Solve C + D = ${f(y)?} and rC + sD = ${f(v)?} to get (C,D) ≈ ${vec([first, second].to_vec())?}.")
+        formula = "${par(first)?}exp(${f(r)?}t) + ${par(second)?}exp(${f(s)?}t)"
+        // A term that is absent stays absent, even where its exponential overflows.
+        if first != 0.0 { value += first * std.f64.exp(r * t) }
+        if second != 0.0 { value += second * std.f64.exp(s * t) }
+    } else {
+        let w = std.f64.sqrt(0.0 - d) / 2.0
+        let turning = w != 0.0
+        let z = (v - h * y) / (if turning { w } else { 1.0 })
+        say_step(mut c, if turning { "Roots ${f(h)?} ± ${f(w)?}i give damped or growing sine and cosine terms." } else { "Repeated root ${f(h)?}. Use exp(rt) and t exp(rt)." })
+        say_step(mut c, "Use C = ${f(y)?} and D = (y′₀ − ${par(h)?}C)${if turning { "/${f(w)?}" } else { "" }} ≈ ${f(z)?}.")
+        formula = "exp(${f(h)?}t)[${par(y)?}${if turning { "cos(${f(w)?}t) + ${par(z)?}sin(${f(w)?}t)" } else { " + ${par(z)?}t" }}]"
+        value = std.f64.exp(h * t) * (y * std.f64.cos(w * t) + z * (if turning { std.f64.sin(w * t) } else { t }))
+    }
+    say_step(mut c, "Evaluate at t = ${if euler { "ln ${par(x)?} ≈ " } else { "" }}${f(t)?}.")
+    solved("${if euler { "With t = ln x, y(x) = " } else { "y(t) = " }}$formula\ny${par(x)?} ≈ ${f(value)?}", value)
+}
+
+fn course_solution(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let topic = read_text(params, "topic")
+    let spec = value_list(std.json.Value.parse(course_topics()) ?? std.json.Value.Null, topic)
+    let c = Course { steps: Vec.new<str>(), inputs: Vec.new<str>() }
+    for item in value_list(params, "inputs") { c.inputs.push(item.as_str() ?? "") }
+    let fields = if spec.len() == 4 { list_items(spec[3]).len() } else { 0 }
+    if fields == 0 || c.inputs.len() != fields { fail problem("Choose a topic and fill every field.") }
+    let done = match topic {
+        "taylor" => taylor(mut c)?,
+        "tangent" => tangent_line(mut c)?,
+        "beta" => beta(mut c, spec[2].as_str() ?? "")?,
+        "linear" => linear_ode(mut c)?,
+        "transport" => transport(mut c)?,
+        "wave" => string_wave(mut c)?,
+        "second" => second_order_ode(false, mut c)?,
+        "euler" => second_order_ode(true, mut c)?,
+        _ => partials(topic, mut c)?
+    }
+    out.push("answer", text(done.answer))
+    out.push("value", done.value)
+    let steps = Vec.new<std.json.Value>()
+    for words in c.steps {
+        let row = std.json.object()
+        row.push("text", text(words))
+        steps.push(row.finish())
+    }
+    out.push("steps", row_values(steps))
+}

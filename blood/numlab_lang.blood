@@ -1,0 +1,317 @@
+namespace planner
+
+// Reading a Numeric Lab script: its words, then its statements.
+
+@derive(Eq, Copy)
+enum Part { Number, Chars, Words, All, Name, Matrix, Cell, Row, Unary, Binary, Lambda, Handle, Apply, Field, Range,
+    Assign, Expr, If, For, While, Switch, Try, Function, Break, Continue, Return, Block }
+
+// kids holds the parts in order: a call is its target then its arguments, an if is test, body, ..., otherwise.
+struct Node { kind: Part, word: str, kids: Vec<Node>, names: Vec<str>, outs: Vec<str>, line: u64, quiet: bool, braces: bool }
+
+@derive(Eq, Copy)
+enum Lex { Num, Id, Op, Sep, Chars, Words, End }
+struct LabToken { kind: Lex, word: str, line: u64, spaced: bool }
+struct Reader { tokens: Vec<LabToken>, at: u64, depth: u64 }
+
+// Reading and running go one level down for each of these, and the stack has an end.
+const DEEPEST: u64 = 200
+const LONGEST: u64 = 600
+
+fn node(kind: Part, word: str, move kids: Vec<Node>) -> Node { Node { kind, word: word.clone(), kids, names: Vec.new<str>(), outs: Vec.new<str>(), line: 0, quiet: false, braces: false } }
+fn leaf(kind: Part, word: str) -> Node { node(kind, word, Vec.new<Node>()) }
+
+fn line_fault(line: u64, message: str) -> ExportProblem { problem("Line $line: $message") }
+
+fn literal_stop(s: str, from: u64) -> u64 {
+    let at = from
+    while digit_byte(byte_at(s, at)) { at += 1 }
+    let next = byte_at(s, at + 1)
+    if byte_at(s, at) == 46 {
+        if at == from { if !digit_byte(next) { return from } }
+        // 1.*x and 1./x are operators after a whole number, and 1... goes on to the next line.
+        let operator = next == 42 || next == 47 || next == 94 || next == 92 || next == 39 || (next == 46 && byte_at(s, at + 2) == 46)
+        if at == from || !operator { at += 1; while digit_byte(byte_at(s, at)) { at += 1 } }
+    } else if at == from { return from }
+    if byte_at(s, at) == 101 || byte_at(s, at) == 69 {
+        let digits = at + 1
+        if byte_at(s, digits) == 43 || byte_at(s, digits) == 45 { digits += 1 }
+        if digit_byte(byte_at(s, digits)) { at = digits; while digit_byte(byte_at(s, at)) { at += 1 } }
+    }
+    if byte_at(s, at) == 105 || byte_at(s, at) == 106 { at + 1 } else { at }
+}
+
+fn operator_stop(s: str, at: u64) -> u64 {
+    let (a, b) = (byte_at(s, at), byte_at(s, at + 1))
+    if a == 46 && (b == 42 || b == 47 || b == 94 || b == 92 || b == 39) { return at + 2 }
+    if b == 61 && (a == 126 || a == 60 || a == 62 || a == 61) { return at + 2 }
+    if a == b && (a == 38 || a == 124) { return at + 2 }
+    if a != 0 && "+*/\\^~&|<>=:.,;()[]\u{7b}\u{7d}@'-".contains(std.text.from_scalar(a.to_u32())) && a < 128 { at + 1 } else { at }
+}
+
+fn lab_words(source: str, offset: u64) -> Vec<LabToken> fails { ExportProblem } {
+    let out = Vec.new<LabToken>()
+    let (at, line, spaced) = (0u64, offset + 1, false)
+    while at < source.len() {
+        let b = source.byte(at)
+        if b == 32 || b == 9 || b == 13 { at += 1; spaced = true; continue }
+        if b == 37 && byte_at(source, at + 1) == 123 {
+            let .Some(end) = text_place(source, "%\u{7d}", at + 2) else { fail line_fault(line, "Unclosed block comment") }
+            for i in at..end { if source.byte(i) == 10 { line += 1 } }
+            at = end + 2; spaced = true
+            continue
+        }
+        let goes_on = b == 46 && byte_at(source, at + 1) == 46 && byte_at(source, at + 2) == 46
+        if b == 37 || goes_on {
+            let end = text_place(source, "\n", at) ?? source.len()
+            at = end
+            if goes_on && end < source.len() { at += 1; line += 1; spaced = true }
+            continue
+        }
+        if b == 10 { out.push(LabToken { kind: Lex.Sep, word: "\n", line, spaced }); spaced = false; line += 1; at += 1; continue }
+        let postfix = false
+        if !out.is_empty() && !spaced {
+            let last = out[out.len() - 1].clone()
+            let w = last.word
+            postfix = last.kind == Lex.Num || last.kind == Lex.Id || last.kind == Lex.Words || w == ")" || w == "]" || w == "\u{7d}" || w == "'" || w == ".'"
+        }
+        if b == 34 || (b == 39 && !postfix) {
+            let word = std.text.Builder.new()
+            let closed = false
+            at += 1
+            let from = at
+            while at < source.len() && source.byte(at) != 10 {
+                if source.byte(at) != b { at += 1; continue }
+                word.push_str(source[from..at])
+                at += 1
+                if byte_at(source, at) != b { closed = true; break }
+                word.push_str(if b == 34 { "\"" } else { "'" })
+                at += 1
+                from = at
+            }
+            if !closed { fail line_fault(line, "Unclosed string") }
+            out.push(LabToken { kind: if b == 39 { Lex.Chars } else { Lex.Words }, word: word.finish(), line, spaced })
+            spaced = false
+            continue
+        }
+        let (kind, end) = (Lex.Num, literal_stop(source, at))
+        if end == at && letter_byte(b) { kind = Lex.Id; while word_scalar(source, end) { end += 1 } }
+        if end == at { kind = Lex.Op; end = operator_stop(source, at) }
+        if end == at { fail line_fault(line, "Unexpected character ${source[at..(at + char_width(b))]}") }
+        out.push(LabToken { kind, word: source[at..end].clone(), line, spaced })
+        spaced = false
+        at = end
+    }
+    out.push(LabToken { kind: Lex.End, word: "<end>", line, spaced })
+    out
+}
+
+fn token_now(p: Reader) -> LabToken { p.tokens[std.num.min(p.at, p.tokens.len() - 1)].clone() }
+fn token_next(p: Reader) -> LabToken { p.tokens[std.num.min(p.at + 1, p.tokens.len() - 1)].clone() }
+fn now_is(p: Reader, word: str) -> bool { let t: view LabToken = p.tokens[std.num.min(p.at, p.tokens.len() - 1)]; t.kind != Lex.Num && t.kind != Lex.Chars && t.kind != Lex.Words && t.word == word }
+fn accept(mut p: Reader, word: str) -> bool { if now_is(p, word) { p.at += 1; true } else { false } }
+fn die(p: Reader, message: str) -> ExportProblem { line_fault(token_now(p).line, message) }
+fn need(mut p: Reader, word: str) fails { ExportProblem } { if !accept(mut p, word) { fail die(p, "Expected $word") } }
+fn need_name(mut p: Reader) -> str fails { ExportProblem } {
+    let t = token_now(p)
+    if t.kind != Lex.Id { fail die(p, "Expected a name") }
+    p.at += 1
+    t.word
+}
+fn at_separator(p: Reader) -> bool { now_is(p, ";") || now_is(p, ",") || now_is(p, "\n") }
+fn skip_separators(mut p: Reader) { while at_separator(p) { p.at += 1 } }
+
+fn name_list(mut p: Reader) -> Vec<str> fails { ExportProblem } {
+    let out = Vec.new<str>()
+    if !now_is(p, ")") { out.push(need_name(mut p)?); while accept(mut p, ",") { out.push(need_name(mut p)?) } }
+    need(mut p, ")")?
+    out
+}
+
+fn read_rows(mut p: Reader, close: str) -> Vec<Node> fails { ExportProblem } {
+    let rows = Vec.new<Node>()
+    let row = Vec.new<Node>()
+    while !now_is(p, close) {
+        if now_is(p, "<end>") { fail die(p, "Expected $close") }
+        if accept(mut p, ";") || accept(mut p, "\n") {
+            if !row.is_empty() { rows.push(node(Part.Row, "", row)); row = Vec.new<Node>() }
+            continue
+        }
+        row.push(read_formula(mut p, 0, true)?)
+        if !accept(mut p, ",") && !at_separator(p) && !now_is(p, close) && !now_is(p, "<end>") && !token_now(p).spaced { fail die(p, "Expected an array separator") }
+    }
+    p.at += 1
+    if !row.is_empty() { rows.push(node(Part.Row, "", row)) }
+    rows
+}
+
+fn operator_level(op: str) -> u64 {
+    match op {
+        "||" => 1, "&&" => 2, "|" => 3, "&" => 4, "==" => 5, "~=" => 5, "<" => 5, ">" => 5, "<=" => 5, ">=" => 5, ":" => 6, "+" => 7, "-" => 7,
+        "*" => 8, "/" => 8, "\\" => 8, ".*" => 8, "./" => 8, ".\\" => 8, "^" => 10, ".^" => 10, _ => 0
+    }
+}
+
+fn read_formula(mut p: Reader, low: u64, listed: bool) -> Node fails { ExportProblem } {
+    let t = token_now(p)
+    p.at += 1
+    p.depth += 1
+    if p.depth > DEEPEST { fail line_fault(t.line, "This is nested too deeply") }
+    let links: u64 = 0
+    let w = t.word.clone()
+    let left = if t.kind == Lex.Num { leaf(Part.Number, w) }
+        else if t.kind == Lex.Chars { leaf(Part.Chars, w) }
+        else if t.kind == Lex.Words { leaf(Part.Words, w) }
+        else if t.kind == Lex.Id { leaf(Part.Name, w) }
+        else if w == "(" { let inner = read_formula(mut p, 0, false)?; need(mut p, ")")?; inner }
+        else if w == "[" { node(Part.Matrix, "", read_rows(mut p, "]")?) }
+        else if w == "\u{7b}" { node(Part.Cell, "", read_rows(mut p, "\u{7d}")?) }
+        else if w == ":" { leaf(Part.All, "") }
+        else if w == "+" || w == "-" || w == "~" { node(Part.Unary, w, [read_formula(mut p, 9, listed)?].to_vec()) }
+        else if w == "@" {
+            if accept(mut p, "(") {
+                let names = name_list(mut p)?
+                let made = node(Part.Lambda, "", [read_formula(mut p, 0, false)?].to_vec())
+                made.names = names
+                made
+            } else { leaf(Part.Handle, need_name(mut p)?) }
+        } else { fail line_fault(t.line, "Expected an expression") }
+    while true {
+        links += 1
+        if links > LONGEST { fail die(p, "This expression is too long") }
+        let spaced = token_now(p).spaced
+        if !(listed && spaced) && (now_is(p, "(") || now_is(p, "\u{7b}")) {
+            let braces = now_is(p, "\u{7b}")
+            let close = if braces { "\u{7d}" } else { ")" }
+            p.at += 1
+            let kids = [left].to_vec()
+            if !now_is(p, close) { kids.push(read_formula(mut p, 0, false)?); while accept(mut p, ",") { kids.push(read_formula(mut p, 0, false)?) } }
+            need(mut p, close)?
+            left = node(Part.Apply, "", kids)
+            left.braces = braces
+        } else if accept(mut p, ".") { let name = need_name(mut p)?; left = node(Part.Field, name, [left].to_vec()) }
+        else if now_is(p, "'") || now_is(p, ".'") { let op = token_now(p).word; p.at += 1; left = node(Part.Unary, op, [left].to_vec()) }
+        else {
+            let here = token_now(p)
+            let level = if here.kind == Lex.Op { operator_level(here.word) } else { 0 }
+            if level == 0 || level < low { break }
+            if listed && spaced && level == 7 && !token_next(p).spaced { break }
+            p.at += 1
+            let right = read_formula(mut p, level + 1, listed)?
+            if here.word != ":" { left = node(Part.Binary, here.word, [left, right].to_vec()) }
+            else if accept(mut p, ":") { let stop = read_formula(mut p, level + 1, listed)?; left = node(Part.Range, "", [left, stop, right].to_vec()) }
+            else { left = node(Part.Range, "", [left, right].to_vec()) }
+        }
+    }
+    p.depth -= 1
+    left
+}
+
+fn at_any(p: Reader, stops: str) -> bool { for w in stops.split(" ") { if now_is(p, w) { return true } }; false }
+
+fn read_block(mut p: Reader, stops: str) -> Node fails { ExportProblem } {
+    let out = Vec.new<Node>()
+    skip_separators(mut p)
+    while !at_any(p, stops) {
+        out.push(read_statement(mut p)?)
+        if !at_separator(p) && !at_any(p, stops) { fail die(p, "Expected a statement separator") }
+        skip_separators(mut p)
+    }
+    node(Part.Block, "", out)
+}
+
+const TYPED_COMMANDS: str = " format hold grid close clear axis figure clc who whos "
+
+fn read_statement(mut p: Reader) -> Node fails { ExportProblem } {
+    let first = token_now(p)
+    let head = if first.kind == Lex.Id { first.word.clone() } else { "" }
+    p.depth += 1
+    if p.depth > DEEPEST { fail line_fault(first.line, "This is nested too deeply") }
+    let made = read_command(mut p, head)?
+    p.depth -= 1
+    made.line = first.line
+    made.quiet = now_is(p, ";")
+    made
+}
+
+fn word_token(t: LabToken) -> bool { t.kind == Lex.Id || t.kind == Lex.Num || t.kind == Lex.Chars || t.kind == Lex.Words }
+
+fn read_command(mut p: Reader, head: str) -> Node fails { ExportProblem } {
+    if head == "if" {
+        p.at += 1
+        let kids = [read_formula(mut p, 0, false)?, read_block(mut p, "elseif else end <end>")?].to_vec()
+        while accept(mut p, "elseif") { kids.push(read_formula(mut p, 0, false)?); kids.push(read_block(mut p, "elseif else end <end>")?) }
+        kids.push(if accept(mut p, "else") { read_block(mut p, "end <end>")? } else { leaf(Part.Block, "") })
+        need(mut p, "end")?
+        return node(Part.If, "", kids)
+    }
+    if head == "for" || head == "while" {
+        p.at += 1
+        let name = ""
+        if head == "for" { name = need_name(mut p)?; need(mut p, "=")? }
+        let kids = [read_formula(mut p, 0, false)?, read_block(mut p, "end <end>")?].to_vec()
+        need(mut p, "end")?
+        return node(if head == "for" { Part.For } else { Part.While }, name, kids)
+    }
+    if head == "switch" {
+        p.at += 1
+        let kids = [read_formula(mut p, 0, false)?].to_vec()
+        skip_separators(mut p)
+        while accept(mut p, "case") { kids.push(read_formula(mut p, 0, false)?); kids.push(read_block(mut p, "case otherwise end <end>")?) }
+        kids.push(if accept(mut p, "otherwise") { read_block(mut p, "end <end>")? } else { leaf(Part.Block, "") })
+        need(mut p, "end")?
+        return node(Part.Switch, "", kids)
+    }
+    if head == "try" {
+        p.at += 1
+        let kids = [read_block(mut p, "catch end <end>")?].to_vec()
+        let name = ""
+        if accept(mut p, "catch") {
+            if token_now(p).kind == Lex.Id && !now_is(p, "end") { name = need_name(mut p)? }
+            kids.push(read_block(mut p, "end <end>")?)
+        }
+        need(mut p, "end")?
+        return node(Part.Try, name, kids)
+    }
+    if head == "function" {
+        p.at += 1
+        let outs = Vec.new<str>()
+        let name = ""
+        if accept(mut p, "[") {
+            while !now_is(p, "]") { outs.push(need_name(mut p)?); accept(mut p, ",") }
+            need(mut p, "]")?
+            need(mut p, "=")?
+            name = need_name(mut p)?
+        } else {
+            name = need_name(mut p)?
+            if accept(mut p, "=") { outs.push(name); name = need_name(mut p)? }
+        }
+        let names = if accept(mut p, "(") { name_list(mut p)? } else { Vec.new<str>() }
+        let made = node(Part.Function, name, [read_block(mut p, "end function <end>")?].to_vec())
+        accept(mut p, "end")
+        made.names = names
+        made.outs = outs
+        return made
+    }
+    if head == "break" || head == "continue" || head == "return" {
+        p.at += 1
+        return leaf(if head == "break" { Part.Break } else if head == "continue" { Part.Continue } else { Part.Return }, "")
+    }
+    if !head.is_empty() && in_list(TYPED_COMMANDS, head) {
+        let next = token_next(p)
+        if (next.spaced && word_token(next)) || next.word == ";" || next.word == "," || next.word == "\n" || next.word == "<end>" {
+            p.at += 1
+            let kids = [leaf(Part.Name, head)].to_vec()
+            while word_token(token_now(p)) { kids.push(leaf(Part.Chars, token_now(p).word)); p.at += 1 }
+            return node(Part.Expr, "", [node(Part.Apply, "", kids)].to_vec())
+        }
+    }
+    let expression = read_formula(mut p, 0, false)?
+    if accept(mut p, "=") { return node(Part.Assign, "", [expression, read_formula(mut p, 0, false)?].to_vec()) }
+    node(Part.Expr, "", [expression].to_vec())
+}
+
+fn read_script(source: str, offset: u64) -> Vec<Node> fails { ExportProblem } {
+    let p = Reader { tokens: lab_words(source, offset)?, at: 0, depth: 0 }
+    read_block(mut p, "<end>")?.kids
+}

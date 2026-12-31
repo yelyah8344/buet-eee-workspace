@@ -1,0 +1,92 @@
+namespace planner
+
+@derive(std.Json)
+struct Reminder {
+    id: str
+    text: str
+}
+
+fn nearby(now: f64, start: f64, minutes: f64) -> bool {
+    now >= start - minutes * 60000.0 && now <= start + 300000.0
+}
+
+fn reminder_text(row: std.json.Cursor, flags: std.json.Cursor, now: f64) -> str fails { std.json.Bad } {
+    let kind = field_text(row, "kind")
+    if kind == "tuition" {
+        if !flags.bool_or("tuitions", false)? { return "" }
+        let paid = row.i64_or("count", -1)?
+        let cycle = row.i64_or("cycle", -1)?
+        if cycle < 0 || paid < cycle { return "" }
+        let name = field_text(row, "name")
+        return "$name · tuition payment due"
+    }
+    let start = row.f64_or("start", -1.0)?
+    if start < 0.0 { return "" }
+    let course = field_text(row, "course")
+    let time = field_text(row, "time")
+    let location = field_text(row, "place")
+    let place = if location.is_empty() { "" } else { " in $location" }
+    if kind == "class" || kind == "change" {
+        if !flags.bool_or("classes", false)? || !nearby(now, start, 15.0) { return "" }
+        if kind == "class" {
+            let prefix = if row.bool_or("moved", false)? { "Class changed" } else { "Class starting" }
+            return "$prefix · $course at $time$place"
+        }
+        if row.bool_or("cancelled", false)? {
+            if !row.bool_or("held", false)? { return "" }
+            let original = field_text(row, "original")
+            return "$course at $original has been cancelled."
+        }
+        if row.bool_or("same", false)? { return "" }
+        let label = field_text(row, "label")
+        return "$course moved to $label at $time$place"
+    }
+    let event = field_text(row, "type")
+    let assignment = event == "assignment"
+    if assignment {
+        if !flags.bool_or("assignments", false)? { return "" }
+    } else if !flags.bool_or("tests", false)? || !(event == "ct" || event == "lab" || event == "exam") {
+        return ""
+    }
+    if assignment || time.is_empty() {
+        if now < start || now > row.f64_or("until", -1.0)? { return "" }
+    } else if !nearby(now, start, 60.0) { return "" }
+    let title = field_text(row, "title")
+    let when = if time.is_empty() { " today" } else { " at $time" }
+    "$course · $title$when$place"
+}
+
+fn eligible_reminders(input: [u8]) -> Vec<Reminder> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let now = root.field("now")?.as_f64()?
+    let flags = root.field("flags")?
+    let candidates = root.field("rows")?
+    let result = Vec.new<Reminder>()
+    loop {
+        let .Some(row) = candidates.next_elem()? else { break }
+        let text = reminder_text(row, flags, now) ?? ""
+        if text.is_empty() { continue }
+        result.push(Reminder { id: field_text(row, "id"), text })
+    }
+    result
+}
+
+@export("reminders")
+pub fn reminder_list(input: [u8], mut output: [u8]) -> u32 {
+    let due = eligible_reminders(input) ?? []
+    write_json(std.json.encode(due), mut output)
+}
+
+@export("expired_reminder")
+pub fn expired_reminder(payment: bool, sent: f64, now: f64) -> bool {
+    !payment && sent < now - 45.0 * 86400000.0
+}
+
+test "inclusive class notification window and persistent tuition receipts" {
+    assert nearby(100000.0, 1000000.0, 15.0)
+    assert !nearby(99999.0, 1000000.0, 15.0)
+    assert nearby(1300000.0, 1000000.0, 15.0)
+    assert !nearby(1300001.0, 1000000.0, 15.0)
+    assert !expired_reminder(true, 0.0, 5000000000.0)
+    assert expired_reminder(false, 0.0, 5000000000.0)
+}

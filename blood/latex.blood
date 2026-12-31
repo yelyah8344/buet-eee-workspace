@@ -1,0 +1,130 @@
+namespace planner
+
+// Reading LaTeX for the report editor: colours, what the compiler complained about and which compiler to run.
+
+// Where the maths that starts before `from` ends, or the end of the text.
+fn math_end(src: str, from: u64, close: str) -> u64 {
+    let at = from
+    while at < src.len() {
+        let b = src.byte(at)
+        if b == 92 {
+            if close.len() == 2 && at + 1 < src.len() && src.byte(at + 1) == close.byte(1) { return at + 2 }
+            at += 1
+            if at >= src.len() { return at }
+        } else if b == 37 {
+            while at < src.len() && src.byte(at) != 10 { at += 1 }
+            if at >= src.len() { return at }
+        } else if close == r"$" && b == 10 && at + 1 < src.len() && src.byte(at + 1) == 10 {
+            return at
+        } else if src.byte(at) == close.byte(0) && (close.len() == 1 || (at + 1 < src.len() && src.byte(at + 1) == close.byte(1))) {
+            return at + close.len()
+        }
+        at += char_width(src.byte(at))
+    }
+    src.len()
+}
+
+fn command_byte(src: str, at: u64) -> bool { at < src.len() && (letter_byte(src.byte(at)) || src.byte(at) == 64) }
+
+// Runs of one kind as [kind, length]. Together they cover the exact source.
+fn latex_colours(src: str) -> str {
+    let runs = Vec.new<Run>()
+    let at: u64 = 0
+    while at < src.len() {
+        let b = src.byte(at)
+        let end = at + char_width(b)
+        let kind = ""
+        if b == 37 {
+            while end < src.len() && src.byte(end) != 10 { end += 1 }
+            kind = "comment"
+        } else if b == 92 {
+            let next: u8 = if end < src.len() { src.byte(end) } else { 0 }
+            if next == 40 || next == 91 {
+                end = math_end(src, at + 2, if next == 40 { "\\)" } else { "\\]" })
+                kind = "math"
+            } else if command_byte(src, end) {
+                while command_byte(src, end) { end += 1 }
+                let word = src[at..end].clone()
+                add_run(mut runs, "cmd", word)
+                at = end
+                if (word == "\\begin" || word == "\\end") && at < src.len() && src.byte(at) == 123 {
+                    let close = at + 1
+                    while close < src.len() && src.byte(close) != 125 && src.byte(close) != 10 { close += 1 }
+                    if close < src.len() && src.byte(close) == 125 {
+                        add_run(mut runs, "brace", "\u{7b}")
+                        add_run(mut runs, "env", src[at + 1..close].clone())
+                        add_run(mut runs, "brace", "\u{7d}")
+                        at = close + 1
+                    }
+                }
+                continue
+            } else {
+                if end < src.len() { end += char_width(next) }
+                kind = "cmd"
+            }
+        } else if b == 36 {
+            let close = if end < src.len() && src.byte(end) == 36 { r"$$" } else { r"$" }
+            end = math_end(src, at + close.len(), close)
+            kind = "math"
+        } else if b == 123 || b == 125 { kind = "brace" }
+        add_run(mut runs, kind, src[at..end].clone())
+        at = end
+    }
+    let out = Vec.new<str>()
+    for run in runs { out.push("[\"${run.kind}\",${run.units}]") }
+    "[${std.text.join(out, ",")}]"
+}
+
+@derive(std.Json)
+struct LatexFault { line: Option<u64>, message: str }
+
+// TeX prints "./report.tex:12: message", or "! message" when it has no line.
+fn latex_faults(log: str) -> Vec<LatexFault> {
+    // TeX folds long lines at 79 characters.
+    let whole = Vec.new<str>()
+    let held = ""
+    for row in log.split("\n") {
+        let line = "$held$row"
+        if held.is_empty() && units_in(row) == 79 { held = row.clone() } else { held = ""; whole.push(line) }
+    }
+    if !held.is_empty() { whole.push(held) }
+    let out = Vec.new<LatexFault>()
+    for line in whole {
+        let .Some(found) = first_match(line, r"^(?:\./report\.tex:(\d+): |! )(.+)$", "") else { continue }
+        let message = part_at(found, 2)
+        if first_match(message, r"^(?:LaTeX|Package \S+) Error: ", "") is .Some(lead) { message = message[end_of(lead)..].clone() }
+        message = trim_wide(message)
+        if message.starts_with("Emergency stop") || message.starts_with("==>") { continue }
+        let at = std.num.parse_u64(part_at(found, 1)) ?? 0
+        let fault = LatexFault { line: if part_at(found, 1).is_empty() { .None } else { .Some(at) }, message }
+        let known = false
+        for old in out { if old.line == fault.line && old.message == fault.message { known = true } }
+        if !known { out.push(fault) }
+    }
+    out
+}
+
+@derive(std.Json)
+struct LatexEngine { xe: bool, addBangla: bool }
+
+// XeLaTeX when the report asks for it, loads its packages, or has Bangla. "% !TEX program = pdflatex" at the top wins.
+fn latex_engine(src: str) -> LatexEngine {
+    let lines = Vec.new<str>()
+    for row in src.split("\n") {
+        let cut: u64 = 0
+        while cut < row.len() && !(row.byte(cut) == 37 && (cut == 0 || row.byte(cut - 1) != 92)) { cut += 1 }
+        lines.push(row[0..cut].clone())
+    }
+    let code = std.text.join(lines, "\n")
+    let bangla = first_match(code, "[\u{980}-\u{9ff}]", "") is .Some(_)
+    let asked = ""
+    for row in src.split("\n") {
+        if !asked.is_empty() || !row.contains("%") { continue }
+        if first_match(row, r"^\s*%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(\w+)", "i") is .Some(found) { asked = part_at(found, 1).lower() }
+    }
+    let xe = if !asked.is_empty() { asked == "xelatex" } else {
+        bangla || first_match(code, r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{[^}]*\b(?:fontspec|unicode-math|mathspec|xltxtra|ucharclasses)\b", "") is .Some(_)
+    }
+    // Bangla typed into a report that doesn't set a font for it still prints.
+    LatexEngine { xe, addBangla: xe && bangla && !(first_match(code, r"Script\s*=\s*Bengali|\\banglafont", "") is .Some(_)) }
+}

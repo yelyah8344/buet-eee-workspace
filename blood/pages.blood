@@ -1,0 +1,442 @@
+namespace planner
+
+// Rules of the smaller pages: saved lab files, lab sheets, quick search, the axes of plots,
+// colouring a script, handbook headings, and what account sync may send.
+
+const SPICE_COMMANDS: str = " control endc include inc lib hdl osdi load csparam "
+
+// Imported SPICE is data. Lines that read files or run commands are only kept for export.
+fn runs_commands(netlist: str) -> bool {
+    for row in netlist.replace("\r", "\n").split("\n") {
+        let line = trim_wide(row)
+        if !line.starts_with(".") { continue }
+        let end: u64 = 1
+        while word_scalar(line, end) { end += 1 }
+        if in_list(SPICE_COMMANDS, std.text.lower(line[1..end].clone())) { return true }
+    }
+    false
+}
+
+fn analysis_kind(header: str, complex_data: bool) -> str {
+    let name = if first_match(header, "Plotname:\\s*([^\\r\\n]+)", "i") is .Some(m) { part_at(m, 1) } else { "" }
+    match name {
+        "Operating Point" => "op",
+        "AC Analysis" => "ac",
+        "DC transfer characteristic" => "dc",
+        "Transient Analysis" => "tran",
+        _ => if complex_data { "ac" } else { "dc" }
+    }
+}
+
+fn sheet_listed(sheet: std.json.Value) -> bool {
+    let term = read_text(sheet, "term")
+    let course = read_text(sheet, "course")
+    let group = value_at(sheet, "group").as_str() ?? "?"
+    if !like(term, "^L-[1-4] T-[12]\u{24}") || !like(course, "^[A-Z]{2,5} \\d{3}\u{24}") { return false }
+    if group != "" && group != "Hardware" && group != "Software" { return false }
+    let size = value_at(sheet, "bytes").as_f64() ?? 0.0
+    if trim_wide(read_text(sheet, "title")).is_empty() || !whole_f64(size) || size <= 0.0 || size > 9007199254740991.0 { return false }
+    let file = read_text(sheet, "file")
+    let asset = if file.starts_with("handbooks/") { after_text(file, 10) } else { file }
+    let folder = "lab-sheets/L${term[2..3].clone()}-T${term[6..7].clone()}/$course/"
+    asset.starts_with(folder) && like(after_text(asset, folder.len()), "^[a-z0-9-]+\\.pdf\u{24}")
+}
+
+// Judges a lab library from its names, dates and sizes. The code itself stays with the page.
+fn check_lab_files(root: std.json.Value) -> str fails { ExportProblem } {
+    let files = value_list(root, "files")
+    if !is_list(root, "files") || files.len() > 200 { fail problem("Invalid lab library. Save up to 200 files per lab.") }
+    let names = Set.new<str>()
+    for file in files {
+        let name = value_at(file, "name").as_str() ?? ""
+        let language = read_text(file, "lang")
+        if trim_wide(name).is_empty() || units_in(name) > 120 || names.contains(name) || !true_flag(file, "typed") ||
+            !value_at(file, "updated").is_number() || (true_flag(root, "cpp") && language != "c" && language != "cpp") {
+            fail problem("Invalid saved lab file.")
+        }
+        if (value_at(file, "size").as_f64() ?? 0.0) > 204800.0 { fail problem("A saved lab file can hold up to 200 KB.") }
+        names.insert(name)
+    }
+    if root.get_view("lastOpen") is .None { fail problem("Invalid last open lab file.") }
+    let last = value_at(root, "lastOpen")
+    if !last.is_null() && !names.contains(last.as_str() ?? "") { fail problem("Invalid last open lab file.") }
+    "true"
+}
+
+fn units_before(s: str, part: str) -> Option<f64> {
+    let .Some(at) = text_place(s, part, 0) else { return .None }
+    .Some(units_in(s[0..at].clone()).to_f64())
+}
+
+fn at_most(x: f64, limit: f64) -> f64 { if x > limit { limit } else { x } }
+
+// How well an item answers the query. Zero means it does not.
+fn match_score(item: std.json.Value, query: str, words: Vec<str>) -> f64 {
+    let title = std.text.lower(read_text(item, "title"))
+    let detail = std.text.lower(read_text(item, "subtitle"))
+    let all = "$title $detail ${std.text.lower(read_text(item, "keywords"))}"
+    for word in words { if !all.contains(word) { return 0.0 } }
+    let score = 150.0f64
+    if title == query { score = 1000.0 } else if units_before(title, query) is .Some(at) {
+        score = if at == 0.0 { 750.0 } else { 550.0 - at_most(at, 80.0) }
+    } else if units_before(detail, query) is .Some(at) { score = 350.0 - at_most(at, 60.0) }
+    for word in words {
+        if text_place(title, word, 0) is .Some(place) {
+            let starts = place == 0 || !(lower_letter(title.byte(place - 1)) || digit_byte(title.byte(place - 1)))
+            score += 60.0 + (if starts { 20.0 } else { 0.0 }) - at_most((units_before(title, word) ?? 0.0) * 0.5, 25.0)
+        } else if units_before(detail, word) is .Some(at) { score += 25.0 - at_most(at * 0.25, 10.0) } else { score += 10.0 }
+    }
+    score - at_most(units_in(title).to_f64() * 0.25, 20.0)
+}
+
+fn lower_letter(b: u8) -> bool { b >= 97 && b <= 122 }
+
+const FOUND_KINDS: str = " view engineering course notebook deck "
+
+fn quick_search(root: std.json.Value) -> str fails { ExportProblem } {
+    let given = value_at(root, "query")
+    let .Some(query) = given.as_str() else { fail problem("Search query must be text.") }
+    if units_in(query) > 200 { fail problem("Search query must be 200 characters or fewer.") }
+    let kind = value_at(root, "category")
+    let category = kind.as_str() ?? ""
+    if (!kind.is_null() && kind.as_str() is .None) || (!category.is_empty() && !in_list(FOUND_KINDS, category)) { fail problem("Invalid search category.") }
+    let limit = value_at(root, "limit").as_f64() ?? 0.0
+    if !whole_f64(limit) || limit < 1.0 || limit > 100.0 { fail problem("Search limit must be a whole number from 1 to 100.") }
+    let wanted = std.text.lower(trim_wide(query))
+    let words = spaced_words(wanted)
+    let items = value_list(root, "items")
+    let found = Vec.new<str>()
+    for i in 0..items.len() {
+        if !category.is_empty() && read_text(items[i], "category") != category { continue }
+        let score = if words.is_empty() { 1.0 } else { match_score(items[i], wanted, words) }
+        if score > 0.0 { found.push("[$i,${number_words(score)}]") }
+    }
+    "[${std.text.join(found, ",")}]"
+}
+
+// The entries whose text holds every word of the query.
+fn holding_words(root: std.json.Value) -> str {
+    let words = spaced_words(std.text.lower(read_text(root, "query")))
+    let out = Vec.new<u64>()
+    let texts = value_list(root, "texts")
+    for i in 0..texts.len() {
+        let line = std.text.lower(texts[i].as_str() ?? "")
+        let hit = true
+        for word in words { hit = hit && line.contains(word) }
+        if hit { out.push(i) }
+    }
+    std.json.encode(out)
+}
+
+const DEVICE_KEYS: str = " bsd_store_rev bsd_planner_reminders_sent_v1 bsd_widget_feed_v1 "
+const SMALL_KEYS: str = " bsd_welcome_seen_v1 bsd_appearance_v1 bsd_active_sem_v1 bsd_dashboard_v1 "
+
+// The records account sync sends, in order, and whether any of them is real planner data.
+fn sync_records(root: std.json.Value) -> str {
+    let keys = Vec.new<str>()
+    let real = false
+    for entry in value_list(root, "keys") {
+        let key = entry.as_str() ?? ""
+        if !key.starts_with("bsd_") || in_list(DEVICE_KEYS, key) { continue }
+        real = real || !(in_list(SMALL_KEYS, key) || key.ends_with("_migrated_v1"))
+        keys.push(key)
+    }
+    keys.sort()
+    "\u{7b}\"keys\":${std.json.encode(keys)},\"real\":$real\u{7d}"
+}
+
+// ── Plot axes ──
+
+// Round steps (1, 2 or 5 x 10^n) so labels read 0, 0.2, 0.4 and not 0.6125.
+fn tick_step(span: f64, count: f64) -> f64 {
+    let raw = span / (if count > 1.0 { count } else { 1.0 })
+    let power = ten_to(std.f64.floor(std.f64.log10(raw)))
+    for m in [1.0f64, 2.0, 5.0] { if m * power >= raw * (1.0 - 1e-9) { return m * power } }
+    10.0 * power
+}
+
+fn ten_to(n: f64) -> f64 { std.num.parse_f64("1e${number_words(n)}") ?? 0.0 }
+
+fn axis_number(row: std.json.Value, key: str) -> f64 { value_at(row, key).as_f64() ?? std.f64.NAN }
+
+fn axis_ticks(root: std.json.Value) -> str {
+    let (low, high, count) = (axis_number(root, "min"), axis_number(root, "max"), axis_number(root, "count"))
+    let span = high - low
+    let out = Vec.new<f64>()
+    if !std.f64.is_finite(span) || span <= 0.0 { return "[]" }
+    if true_flag(root, "log") && span >= 1.0 {
+        let step = std.num.max(1.0, std.f64.ceil(span / count))
+        let start = std.f64.ceil(low)
+        let length = std.num.min(count + 1.0, std.f64.floor((high - start) / step + 1e-9) + 1.0)
+        let i = 0.0f64
+        while i < length { out.push(start + i * step); i += 1.0 }
+        return numbers_json(out)
+    }
+    let step = tick_step(span, count)
+    let k = std.f64.ceil(low / step - 1e-9)
+    while k * step <= high + step * 1e-9 && out.len() < 1000 {
+        let t = significant(k * step, 12)
+        out.push(if std.f64.abs(t) < step * 1e-6 { 0.0 } else { t })
+        k += 1.0
+    }
+    numbers_json(out)
+}
+
+// The ends of an axis: the limits set in the script, or else round numbers around the data.
+fn axis_range(root: std.json.Value) -> str {
+    let set = value_list(root, "limits")
+    if set.len() == 2 {
+        let (a, b) = (set[0].as_f64() ?? std.f64.NAN, set[1].as_f64() ?? std.f64.NAN)
+        if a < b { return numbers_json([a, b]) }
+    }
+    let (a, b) = (axis_number(root, "low"), axis_number(root, "high"))
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) { return "[0,1]" }
+    if b <= a { return numbers_json([a - 1.0, b + 1.0]) }
+    let step = if true_flag(root, "log") { 1.0 } else { tick_step(b - a, axis_number(root, "count")) }
+    numbers_json([significant(std.f64.floor(a / step + 1e-9) * step, 12), significant(std.f64.ceil(b / step - 1e-9) * step, 12)])
+}
+
+// Five to eight round ticks that cover the data.
+fn tick_plan(root: std.json.Value) -> str {
+    let (low, high) = (axis_number(root, "low"), axis_number(root, "high"))
+    if !std.f64.is_finite(low) || !std.f64.is_finite(high) { return "null" }
+    if !(high > low) {
+        let pad = (if low == 0.0 { 1.0 } else { std.f64.abs(low) }) / 2.0
+        low -= pad
+        high += pad
+    }
+    let base = std.f64.floor(std.f64.log10(high - low)) - 1.0
+    let best = ""
+    let nearest = 1e9f64
+    for e in 0..4 {
+        for m in [1.0f64, 2.0, 5.0] {
+            let step = m * ten_to(base + e.to_f64())
+            let first = std.f64.floor(low / step + 1e-9) * step
+            let last = std.f64.ceil(high / step - 1e-9) * step
+            let ticks = Vec.new<f64>()
+            let t = first
+            while ticks.len() < 1000 {
+                ticks.push(significant(t, 12))
+                if t >= last - step * 1e-9 { break }
+                t += step
+            }
+            let count = ticks.len().to_f64()
+            let far = std.f64.abs(count - 6.0)
+            if far < nearest || (count >= 5.0 && count <= 8.0) {
+                nearest = far
+                best = "\u{7b}\"step\":${number_words(step)},\"min\":${number_words(first)},\"max\":${number_words(last)},\"ticks\":${numbers_json(ticks)}\u{7d}"
+            }
+            if count >= 5.0 && count <= 8.0 { return best }
+        }
+    }
+    best
+}
+
+// ── Script colours and sections ──
+
+const SCRIPT_WORDS: str = " break case catch continue else elseif end for function global if otherwise persistent return switch try while "
+
+struct Run { kind: str, units: u64 }
+
+fn add_run(mut runs: Vec<Run>, kind: str, text: str) {
+    let units = units_in(text)
+    let n = runs.len()
+    if n > 0 && runs[n - 1].kind == kind { runs[n - 1].units += units } else { runs.push(Run { kind: kind.clone(), units }) }
+}
+
+// ) ] } ' or . before a quote.
+fn closes_value(b: u8) -> bool { b == 41 || b == 93 || b == 125 || b == 39 || b == 46 }
+
+// Where the string that opens at `at` ends. A doubled quote stays inside it.
+fn string_end(line: str, at: u64) -> u64 {
+    let quote = line.byte(at)
+    let end = at + 1
+    while end < line.len() {
+        if line.byte(end) != quote { end += 1; continue }
+        if end + 1 < line.len() && line.byte(end + 1) == quote { end += 2 } else { return end + 1 }
+    }
+    end
+}
+
+// Runs of one kind as [kind, length]. Together they cover the exact source.
+fn script_colours(code: str) -> str {
+    let runs = Vec.new<Run>()
+    let block: i64 = 0
+    let first = true
+    for row in code.split("\n") {
+        let line = row.clone()
+        if !first { add_run(mut runs, "", "\n") }
+        first = false
+        let bare = trim_wide(line)
+        if bare == "%\u{7b}" { block += 1 }
+        if block > 0 {
+            add_run(mut runs, "comment", line)
+            if bare == "%\u{7d}" { block -= 1 }
+            continue
+        }
+        let depth: i64 = 0
+        let at: u64 = 0
+        while at < line.len() {
+            let b = line.byte(at)
+            let end = at + char_width(b)
+            let kind = ""
+            // A quote right after a value is a transpose, not the start of a string.
+            let value_before = at > 0 && (word_scalar(line, at - 1) || closes_value(line.byte(at - 1)))
+            if b == 37 || (b == 46 && at + 2 < line.len() && line.byte(at + 1) == 46 && line.byte(at + 2) == 46) {
+                end = line.len()
+                kind = "comment"
+            } else if b == 34 || (b == 39 && !value_before) {
+                end = string_end(line, at)
+                kind = "string"
+            } else if word_scalar(line, at) {
+                while word_scalar(line, end) { end += 1 }
+                let word = line[at..end].clone()
+                if in_list(SCRIPT_WORDS, word) && !(at > 0 && line.byte(at - 1) == 46) && !(word == "end" && depth > 0) { kind = "keyword" }
+            } else if b == 40 || b == 91 || b == 123 { depth += 1 } else if (b == 41 || b == 93 || b == 125) && depth > 0 { depth -= 1 }
+            add_run(mut runs, kind, line[at..end].clone())
+            at = end
+        }
+    }
+    let out = Vec.new<str>()
+    for run in runs { out.push("[\"${run.kind}\",${run.units}]") }
+    "[${std.text.join(out, ",")}]"
+}
+
+// Where each %% section of a script starts.
+fn section_starts(code: str) -> str {
+    let out: Vec<u64> = [0]
+    let at: u64 = 0
+    for row in code.split("\n") {
+        let line = row.clone()
+        let i: u64 = 0
+        while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) { i += 1 }
+        let rest = after_text(line, i)
+        if at > 0 && rest.starts_with("%%") && (rest.len() == 2 || trim_wide(rest.clone()) == "%%" || space_scalar(rest.byte(2).to_u32())) { out.push(at) }
+        at += units_in(line) + 1
+    }
+    std.json.encode(out)
+}
+
+// ── Handbook headings ──
+
+fn same_letters(s: str, at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for i in 0..word.len() { if fold_scalar(s.byte(at + i).to_u32()) != fold_scalar(word.byte(i).to_u32()) { return false } }
+    true
+}
+
+// Where a section begins on a page: its number, then the first word of its heading. -1 when it does
+// not. A table of contents lists every section with dot leaders, so such a page is skipped.
+fn heading_place(page: str, number: str, word: str) -> i64 {
+    if page.contains(". . . . . ") { return -1 }
+    let n = page.len()
+    for at in 0..n {
+        if (at > 0 && page.byte(at - 1) != 32) || !same_letters(page, at, number) { continue }
+        let next = at + number.len()
+        if next >= n || page.byte(next) != 32 { continue }
+        while next < n && page.byte(next) == 32 { next += 1 }
+        if same_letters(page, next, word) { return units_in(page[0..(if at > 0 { at - 1 } else { 0 })].clone()).to_i64() }
+    }
+    -1
+}
+
+// Whether a drawn stroke, given as x, y and pressure for each point, passes within ten units of a place.
+@export("stroke_hit")
+pub fn stroke_hit(points: [f64], x: f64, y: f64) -> i32 {
+    let n = points.len() / 3
+    for i in 0..n {
+        let (ax, ay) = (points[i * 3], points[i * 3 + 1])
+        let last = if i + 1 < n { i + 1 } else { i }
+        let (dx, dy) = (points[last * 3] - ax, points[last * 3 + 1] - ay)
+        let size = dx * dx + dy * dy
+        let t = if size == 0.0 { 0.0 } else { std.f64.max(0.0, std.f64.min(1.0, ((x - ax) * dx + (y - ay) * dy) / size)) }
+        if std.f64.hypot(x - ax - t * dx, y - ay - t * dy) < 10.0 { return 1 }
+    }
+    0
+}
+
+fn spaced_code(code: str) -> str { upper_text(swap(trim_wide(code), r"\s+", "", " ")) }
+
+// The name of a course in any term of the catalogue, however its code was typed.
+fn course_name(root: std.json.Value) -> str {
+    let wanted = spaced_code(read_text(root, "code"))
+    if wanted.is_empty() { return "" }
+    if value_at(root, "terms") is .Object { keys, values } {
+        for i in 0..keys.len() { for c in value_list(values[i], "courses") {
+            if spaced_code(read_text(c, "code")) == wanted && !read_text(c, "name").is_empty() { return read_text(c, "name") }
+        } }
+    }
+    ""
+}
+
+// The line over the weekly timetable.
+fn week_line(root: std.json.Value) -> str {
+    let count = whole_or(root, "count", 0.0, 1e6, 0.0).to_u64()
+    if !true_flag(root, "thisWeek") { return if count == 0 { "Nothing scheduled." } else { "$count class${if count == 1 { "" } else { "es" }}." } }
+    if count == 0 { return if true_flag(root, "routine") { "Nothing scheduled this week." } else { "Nothing here yet." } }
+    let next = value_at(root, "next")
+    if !is_record(next) { return "No classes left this week." }
+    let course = read_text(next, "course")
+    if true_flag(next, "on") { return "$course is on now." }
+    let day = cut_text(read_text(next, "day"), 3)
+    "$course is next, ${if day.is_empty() { "" } else { "$day " }}${read_text(next, "start")}."
+}
+
+// What the Numeric Lab workspace shows for a variable. Short vectors show their elements, as in MATLAB.
+fn workspace_value(v: std.json.Value) -> str {
+    let (size, class, value) = (read_text(v, "size").replace(" ", ""), read_text(v, "class"), read_text(v, "value"))
+    if class == "double" {
+        if first_match(size, r"^(\d+)\D(\d+)$", "") is .Some(m) {
+            let (rows, columns) = (decimal_number(part_at(m, 1)) ?? 0.0, decimal_number(part_at(m, 2)) ?? 0.0)
+            let parts = Vec.new<str>()
+            for p in every_match(value, r"\S+", "") { if decimal_number(part_at(p, 0)) is .Some(x) { parts.push(number_words(x)) } }
+            let count = rows * columns
+            if (rows == 1.0 || columns == 1.0) && count > 1.0 && count <= 10.0 && parts.len().to_f64() == count && every_match(value, r"\S+", "").len() == parts.len() {
+                return "[${std.text.join(parts, if rows == 1.0 { "," } else { ";" })}]"
+            }
+        }
+    }
+    if value.contains("\n") || units_in(value) > 24 { "$size $class" } else { value }
+}
+
+fn pages_answer(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") {
+        "netlist" => if runs_commands(read_text(root, "text")) { fail problem("Remove file or command directives before running this netlist.") } else { "true" },
+        "analysis" => quoted(analysis_kind(read_text(root, "header"), true_flag(root, "complex"))),
+        "sheets" => {
+            let kept = Vec.new<u64>()
+            let sheets = value_list(root, "entries")
+            for i in 0..sheets.len() { if sheet_listed(sheets[i]) { kept.push(i) } }
+            std.json.encode(kept)
+        },
+        "labFiles" => check_lab_files(root)?,
+        "search" => quick_search(root)?,
+        "words" => holding_words(root),
+        "courseName" => quoted(course_name(root)),
+        "weekLine" => quoted(week_line(root)),
+        "workspace" => quoted(workspace_value(value_at(root, "variable"))),
+        "sync" => sync_records(root),
+        "ticks" => axis_ticks(root),
+        "range" => axis_range(root),
+        "plan" => tick_plan(root),
+        "colours" => script_colours(read_text(root, "code")),
+        "latexColours" => latex_colours(read_text(root, "code")),
+        "latexErrors" => std.json.encode(latex_faults(read_text(root, "log"))),
+        "latexEngine" => std.json.encode(latex_engine(read_text(root, "code"))),
+        // Nothing when the number is not a simple fraction.
+        "fraction" => quoted(simple_fraction(value_at(root, "value").as_f64() ?? 0.0) ?? ""),
+        "sections" => section_starts(read_text(root, "code")),
+        "markdown" => quoted(markdown_html(read_text(root, "text"))),
+        _ => "${heading_place(read_text(root, "text"), read_text(root, "number"), read_text(root, "word"))}"
+    }
+}
+
+@export("pages_tool")
+pub fn pages_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = pages_answer(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

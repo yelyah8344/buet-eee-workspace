@@ -1,0 +1,93 @@
+namespace planner
+
+@derive(std.Json)
+struct WeekDay {
+    date: str
+    entries: Vec<Occurrence>
+}
+
+@derive(std.Json)
+struct WeekBoard {
+    days: Vec<WeekDay>
+    first: i32
+    last: i32
+    count: u64
+    picked: str
+}
+
+fn clock_minutes(time: str) -> i32 {
+    if !valid_clock(time) { return -1 }
+    decimal_part(time, 0, 2) * 60 + decimal_part(time, 3, 2)
+}
+
+fn week_board(input: [u8]) -> WeekBoard fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let today = field_text(root, "today")
+    let periods = root.field("periods")?.decode<Vec<Period>>()?
+    let start = saturday_start(today)
+    if shift_local(start, 5) <= today && scheduled(root, today, teaching_day(periods, today))?.is_empty() {
+        start = shift_local(start, 7)
+    }
+    let days = Vec.new<WeekDay>()
+    let first: i32 = 8
+    let last: i32 = 17
+    let count: u64 = 0
+    let picked = ""
+    for i in 0i32..7 {
+        let date = shift_local(start, i)
+        let rows = scheduled(root, date, teaching_day(periods, date))?
+        if i >= 5 && rows.is_empty() { continue }
+        if date == today || (picked.is_empty() && !rows.is_empty()) { picked = date.clone() }
+        let entries = Vec.new<Occurrence>()
+        count += rows.len()
+        for item in move rows {
+            let begin = clock_minutes(item.start)
+            let finish = clock_minutes(item.end)
+            if begin >= 0 && begin / 60 < first { first = begin / 60 }
+            if (finish + 59) / 60 > last { last = (finish + 59) / 60 }
+            entries.push(item.value)
+        }
+        days.push(WeekDay { date, entries })
+    }
+    if picked.is_empty() { picked = start }
+    WeekBoard { days, first, last, count, picked }
+}
+
+@export("week_board")
+pub fn week_board_json(input: [u8], mut output: [u8]) -> u32 {
+    let result = week_board(input) ?? WeekBoard { days: [], first: 8, last: 17, count: 0, picked: "" }
+    write_json(std.json.encode(result), mut output)
+}
+
+// Shared viewport metrics and block geometry in CSS pixels.
+@export("week_layout")
+pub fn week_layout(width: f64, days: f64, hours: f64, mut out: [f64]) -> bool {
+    let upright = width < 560.0
+    out[0] = if upright { 30.0 } else { 52.0 }
+    out[1] = if upright { 36.0 } else { 28.0 }
+    let room = width - out[0]
+    out[2] = if upright { room / days } else { 58.0 }
+    out[3] = if upright { 48.0 } else { room / hours }
+    out[4] = out[1] + (if upright { hours * out[3] } else { days * out[2] })
+    upright
+}
+
+@export("week_block")
+pub fn week_block(upright: bool, first: f64, day: f64, begin: f64, end: f64, mut metrics: [f64]) {
+    let start = (begin / 60.0 - first) * metrics[3]
+    let length = (end - begin) / 60.0 * metrics[3]
+    let offset = day * metrics[2]
+    metrics[5] = metrics[0] + (if upright { offset } else { start })
+    metrics[6] = metrics[1] + (if upright { start } else { offset })
+    metrics[7] = if upright { metrics[2] } else { length }
+    metrics[8] = if upright { length } else { metrics[2] }
+}
+
+test "week board changes orientation at 560 pixels" {
+    let metrics = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert week_layout(430.0, 5.0, 9.0, mut metrics)
+    week_block(true, 8.0, 1.0, 540.0, 590.0, mut metrics)
+    assert metrics[5] == 110.0 && metrics[6] == 84.0
+    assert metrics[7] == 80.0 && metrics[8] == 40.0
+    assert !week_layout(560.0, 5.0, 9.0, mut metrics)
+}

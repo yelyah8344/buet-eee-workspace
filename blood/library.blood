@@ -1,0 +1,265 @@
+namespace planner
+
+// Reference tables for the utility tools. A " ~ " separates the columns.
+
+// "=" starts a category: key, label, base unit. Then each unit: id, name, size in base units, and what to add first (temperatures only).
+fn unit_table() -> str { """
+    = voltage ~ Voltage (Potential) ~ V
+    V ~ Volt (V) ~ 1
+    mV ~ Millivolt (mV) ~ 0.001
+    uV ~ Microvolt (uV) ~ 0.000001
+    nV ~ Nanovolt (nV) ~ 1e-9
+    kV ~ Kilovolt (kV) ~ 1000
+    MV ~ Megavolt (MV) ~ 1000000
+    = current ~ Electric Current ~ A
+    A ~ Ampere (A) ~ 1
+    mA ~ Milliampere (mA) ~ 0.001
+    uA ~ Microampere (uA) ~ 0.000001
+    nA ~ Nanoampere (nA) ~ 1e-9
+    pA ~ Picoampere (pA) ~ 1e-12
+    kA ~ Kiloampere (kA) ~ 1000
+    = resistance ~ Resistance / Impedance ~ Ohm
+    Ohm ~ Ohm ~ 1
+    mOhm ~ Milliohm (mOhm) ~ 0.001
+    kOhm ~ Kiloohm (kOhm) ~ 1000
+    MOhm ~ Megaohm (MOhm) ~ 1000000
+    GOhm ~ Gigaohm (GOhm) ~ 1000000000
+    = conductance ~ Conductance / Admittance ~ S
+    S ~ Siemens (S) ~ 1
+    mS ~ Millisiemens (mS) ~ 0.001
+    uS ~ Microsiemens (uS) ~ 0.000001
+    kS ~ Kilosiemens (kS) ~ 1000
+    = capacitance ~ Capacitance ~ F
+    F ~ Farad (F) ~ 1
+    mF ~ Millifarad (mF) ~ 0.001
+    uF ~ Microfarad (uF) ~ 0.000001
+    nF ~ Nanofarad (nF) ~ 1e-9
+    pF ~ Picofarad (pF) ~ 1e-12
+    fF ~ Femtofarad (fF) ~ 1e-15
+    = inductance ~ Inductance ~ H
+    H ~ Henry (H) ~ 1
+    mH ~ Millihenry (mH) ~ 0.001
+    uH ~ Microhenry (uH) ~ 0.000001
+    nH ~ Nanohenry (nH) ~ 1e-9
+    pH ~ Picohenry (pH) ~ 1e-12
+    = frequency ~ Frequency / Angular Speed ~ Hz
+    Hz ~ Hertz (Hz) ~ 1
+    mHz ~ Millihertz (mHz) ~ 0.001
+    kHz ~ Kilohertz (kHz) ~ 1000
+    MHz ~ Megahertz (MHz) ~ 1000000
+    GHz ~ Gigahertz (GHz) ~ 1000000000
+    THz ~ Terahertz (THz) ~ 1000000000000
+    rad/s ~ Radians per second (rad/s) ~ 0.15915494309189535
+    RPM ~ Revolutions per minute (RPM) ~ 0.016666666666666666
+    = power ~ Power (incl. dBm / dBW) ~ W
+    W ~ Watt (W) ~ 1
+    mW ~ Milliwatt (mW) ~ 0.001
+    uW ~ Microwatt (uW) ~ 0.000001
+    kW ~ Kilowatt (kW) ~ 1000
+    MW ~ Megawatt (MW) ~ 1000000
+    GW ~ Gigawatt (GW) ~ 1000000000
+    dBm ~ Decibel-milliwatt (dBm) ~ 0.001
+    dBW ~ Decibel-watt (dBW) ~ 1
+    hp ~ Mechanical horsepower (hp) ~ 745.6998715822702
+    BTU/h ~ BTU per hour (BTU/h) ~ 0.2930710701722222
+    = energy ~ Energy / Work ~ J
+    J ~ Joule (J) ~ 1
+    mJ ~ Millijoule (mJ) ~ 0.001
+    kJ ~ Kilojoule (kJ) ~ 1000
+    MJ ~ Megajoule (MJ) ~ 1000000
+    Wh ~ Watt-hour (Wh) ~ 3600
+    kWh ~ Kilowatt-hour (kWh) ~ 3600000
+    MWh ~ Megawatt-hour (MWh) ~ 3600000000
+    eV ~ Electronvolt (eV) ~ 1.602176634e-19
+    keV ~ Kiloelectronvolt (keV) ~ 1.602176634e-16
+    MeV ~ Megaelectronvolt (MeV) ~ 1.602176634e-13
+    cal ~ Calorie (thermochemical cal) ~ 4.184
+    kcal ~ Kilocalorie (kcal) ~ 4184
+    = charge ~ Electric Charge ~ C
+    C ~ Coulomb (C) ~ 1
+    mC ~ Millicoulomb (mC) ~ 0.001
+    uC ~ Microcoulomb (uC) ~ 0.000001
+    nC ~ Nanocoulomb (nC) ~ 1e-9
+    pC ~ Picocoulomb (pC) ~ 1e-12
+    Ah ~ Ampere-hour (Ah) ~ 3600
+    mAh ~ Milliampere-hour (mAh) ~ 3.6
+    e ~ Elementary charge (e) ~ 1.602176634e-19
+    = magnetic_flux ~ Magnetic Flux ~ Wb
+    Wb ~ Weber (Wb) ~ 1
+    mWb ~ Milliweber (mWb) ~ 0.001
+    uWb ~ Microweber (uWb) ~ 0.000001
+    Mx ~ Maxwell (Mx) ~ 1e-8
+    = magnetic_flux_density ~ Magnetic Flux Density ~ T
+    T ~ Tesla (T) ~ 1
+    mT ~ Millitesla (mT) ~ 0.001
+    uT ~ Microtesla (uT) ~ 0.000001
+    G ~ Gauss (G) ~ 0.0001
+    = magnetic_field ~ Magnetic Field Strength (H) ~ A/m
+    A/m ~ Ampere per meter (A/m) ~ 1
+    kA/m ~ Kiloampere per meter (kA/m) ~ 1000
+    Oe ~ Oersted (Oe) ~ 79.57747154594767
+    = length ~ Length / PCB Geometry ~ m
+    m ~ Meter (m) ~ 1
+    km ~ Kilometer (km) ~ 1000
+    cm ~ Centimeter (cm) ~ 0.01
+    mm ~ Millimeter (mm) ~ 0.001
+    um ~ Micrometer (um) ~ 0.000001
+    nm ~ Nanometer (nm) ~ 1e-9
+    pm ~ Picometer (pm) ~ 1e-12
+    mil ~ Mil / thou (0.001 in) ~ 0.0000254
+    in ~ Inch (in) ~ 0.0254
+    ft ~ Foot (ft) ~ 0.3048
+    mi ~ Mile (mi) ~ 1609.344
+    = area ~ Area / Wire Cross-Section ~ m^2
+    m^2 ~ Square meter (m^2) ~ 1
+    cm^2 ~ Square centimeter (cm^2) ~ 0.0001
+    mm^2 ~ Square millimeter (mm^2) ~ 0.000001
+    um^2 ~ Square micrometer (um^2) ~ 1e-12
+    in^2 ~ Square inch (in^2) ~ 0.00064516
+    mil^2 ~ Square mil (mil^2) ~ 6.451600000000001e-10
+    cmil ~ Circular mil (cmil) ~ 5.067074790974977e-10
+    = time ~ Time ~ s
+    s ~ Second (s) ~ 1
+    ms ~ Millisecond (ms) ~ 0.001
+    us ~ Microsecond (us) ~ 0.000001
+    ns ~ Nanosecond (ns) ~ 1e-9
+    ps ~ Picosecond (ps) ~ 1e-12
+    min ~ Minute (min) ~ 60
+    h ~ Hour (h) ~ 3600
+    day ~ Day (24 h) ~ 86400
+    = angle ~ Plane Angle ~ rad
+    deg ~ Degree (deg) ~ 0.017453292519943295
+    rad ~ Radian (rad) ~ 1
+    mrad ~ Milliradian (mrad) ~ 0.001
+    arcmin ~ Arcminute (') ~ 0.0002908882086657216
+    arcsec ~ Arcsecond (") ~ 0.00000484813681109536
+    rev ~ Revolution (rev) ~ 6.283185307179586
+    = temperature ~ Temperature ~ K
+    C ~ Celsius (degC) ~ 1 ~ 273.15
+    K ~ Kelvin (K) ~ 1
+    F ~ Fahrenheit (degF) ~ 0.5555555555555556 ~ 459.67
+    R ~ Rankine (degR) ~ 0.5555555555555556
+    = data_rate ~ Data Rate ~ bps
+    bps ~ Bits per second (bps) ~ 1
+    kbps ~ Kilobits per second (kbps) ~ 1000
+    Mbps ~ Megabits per second (Mbps) ~ 1000000
+    Gbps ~ Gigabits per second (Gbps) ~ 1000000000
+    B/s ~ Bytes per second (B/s) ~ 8
+    kB/s ~ Kilobytes per second (kB/s) ~ 8000
+    MB/s ~ Megabytes per second (MB/s) ~ 8000000
+    """ }
+
+// CODATA 2022: symbol, name, value, unit, category, note.
+fn constant_table() -> str { """
+    c ~ Speed of light in vacuum ~ 299792458 ~ m/s ~ Universal & SI ~ Exact (SI defining constant)
+    h ~ Planck constant ~ 6.62607015e-34 ~ J*s ~ Quantum & Atomic ~ Exact (SI defining constant)
+    hbar ~ Reduced Planck constant (h / 2pi) ~ 1.0545718176461565e-34 ~ J*s ~ Quantum & Atomic ~ Exact expression h / (2*pi)
+    e ~ Elementary charge ~ 1.602176634e-19 ~ C ~ Electromagnetism ~ Exact (SI defining constant)
+    k_B ~ Boltzmann constant ~ 1.380649e-23 ~ J/K ~ Thermodynamics ~ Exact (SI defining constant)
+    N_A ~ Avogadro constant ~ 6.02214076e+23 ~ mol^-1 ~ Thermodynamics ~ Exact (SI defining constant)
+    K_cd ~ Luminous efficacy of 540 THz radiation ~ 683 ~ lm/W ~ Universal & SI ~ Exact (SI defining constant)
+    Delta nu_Cs ~ Caesium-133 hyperfine transition frequency ~ 9192631770 ~ Hz ~ Universal & SI ~ Exact (SI defining constant)
+    eps_0 ~ Vacuum electric permittivity ~ 8.8541878188e-12 ~ F/m ~ Electromagnetism ~ CODATA 2022: +/- 1.4e-21 F/m
+    mu_0 ~ Vacuum magnetic permeability ~ 0.00000125663706127 ~ N/A^2 (H/m) ~ Electromagnetism ~ CODATA 2022: +/- 2.0e-16 N/A^2
+    Z_0 ~ Characteristic impedance of vacuum (mu_0 * c) ~ 376.730313412 ~ Ohm ~ Electromagnetism ~ CODATA 2022: +/- 5.9e-8 Ohm
+    k_e ~ Coulomb constant (1 / (4*pi*eps_0)) ~ 8987551786.2 ~ N*m^2/C^2 ~ Electromagnetism ~ Derived from CODATA 2022 eps_0
+    alpha ~ Fine-structure constant ~ 0.0072973525643 ~ dimensionless ~ Quantum & Atomic ~ CODATA 2022: +/- 1.1e-12
+    alpha^-1 ~ Inverse fine-structure constant ~ 137.035999177 ~ dimensionless ~ Quantum & Atomic ~ CODATA 2022: +/- 2.1e-8
+    m_e ~ Electron mass ~ 9.1093837139e-31 ~ kg ~ Quantum & Atomic ~ CODATA 2022: +/- 2.8e-40 kg
+    m_p ~ Proton mass ~ 1.67262192595e-27 ~ kg ~ Quantum & Atomic ~ CODATA 2022: +/- 5.2e-37 kg
+    m_n ~ Neutron mass ~ 1.67492750056e-27 ~ kg ~ Quantum & Atomic ~ CODATA 2022: +/- 8.5e-37 kg
+    e/m_e ~ Electron charge-to-mass quotient ~ 175882000838 ~ C/kg ~ Electromagnetism ~ CODATA 2022: +/- 5.5e1 C/kg
+    a_0 ~ Bohr radius ~ 5.29177210544e-11 ~ m ~ Quantum & Atomic ~ CODATA 2022: +/- 8.2e-21 m
+    R_inf ~ Rydberg constant ~ 10973731.568157 ~ m^-1 ~ Quantum & Atomic ~ CODATA 2022: +/- 1.2e-5 m^-1
+    lambda_C ~ Compton wavelength of electron ~ 2.42631023538e-12 ~ m ~ Quantum & Atomic ~ CODATA 2022: +/- 7.6e-22 m
+    mu_B ~ Bohr magneton (e*hbar / (2*m_e)) ~ 9.2740100657e-24 ~ J/T ~ Electromagnetism ~ CODATA 2022: +/- 2.9e-33 J/T
+    Phi_0 ~ Magnetic flux quantum (h / (2*e)) ~ 2.0678338484619295e-15 ~ Wb ~ Electromagnetism ~ Exact ratio from SI h and e
+    G_0 ~ Conductance quantum (2*e^2 / h) ~ 0.00007748091729863649 ~ S ~ Electromagnetism ~ Exact ratio from SI e and h
+    K_J ~ Josephson constant (2*e / h) ~ 483597848416983.6 ~ Hz/V ~ Electromagnetism ~ Exact ratio from SI e and h
+    R_K ~ von Klitzing constant (h / e^2) ~ 25812.807459304513 ~ Ohm ~ Electromagnetism ~ Exact ratio from SI h and e
+    R ~ Molar gas constant (N_A * k_B) ~ 8.31446261815324 ~ J/(mol*K) ~ Thermodynamics ~ Exact product of SI N_A and k_B
+    F ~ Faraday constant (N_A * e) ~ 96485.33212331001 ~ C/mol ~ Thermodynamics ~ Exact product of SI N_A and e
+    sigma ~ Stefan-Boltzmann constant ~ 5.6703744191844294e-8 ~ W/(m^2*K^4) ~ Thermodynamics ~ Exact expression from k_B, h, c
+    c_1 ~ First radiation constant (2*pi*h*c^2) ~ 3.7417718521927573e-16 ~ W*m^2 ~ Thermodynamics ~ Exact expression from h and c
+    c_2 ~ Second radiation constant (h*c / k_B) ~ 0.014387768775039337 ~ m*K ~ Thermodynamics ~ Exact expression from h, c, k_B
+    V_T(300K) ~ Thermal voltage at 300 K (k_B * 300 / e) ~ 0.02585199101165164 ~ V ~ Thermodynamics ~ Exact ratio at T = 300 K
+    1 eV ~ Electronvolt in joules ~ 1.602176634e-19 ~ J ~ Quantum & Atomic ~ Exact (numeric value of e)
+    G ~ Newtonian constant of gravitation ~ 6.6743e-11 ~ m^3/(kg*s^2) ~ Universal & SI ~ CODATA 2022: +/- 1.5e-15
+    g_n ~ Standard acceleration of gravity ~ 9.80665 ~ m/s^2 ~ Universal & SI ~ Exact (conventional value)
+    """ }
+
+// "=" starts a subject. Then each formula: name, expression, variables, notes, search words.
+fn formula_table() -> str { """
+    = DC & AC Circuits
+    Ohm's Law and DC Power ~ V = I * R; P = V * I = I^2 * R = V^2 / R ~ V (V), I (A), R (Ohm), P (W) ~ Linear resistive element ~ dc power resistance
+    Voltage Divider ~ Vout = Vin * R2 / (R1 + R2) ~ Vin, Vout (V), R1, R2 (Ohm) ~ Unloaded series divider ~ divider ratio
+    Current Divider ~ I1 = Itot * R2 / (R1 + R2) ~ I1, Itot (A), R1, R2 (Ohm) ~ Two-branch parallel divider ~ parallel current
+    Capacitor Series and Parallel ~ C_ser = 1 / sum(1/Ci); C_par = sum(Ci); I = C * dV/dt ~ C (F), I (A), V (V) ~ Dual of resistor combination rules ~ capacitance energy
+    First-Order RC Transient ~ tau = R * C; v(t) = v_inf + (v0 - v_inf) * exp(-t / tau) ~ tau (s), R (Ohm), C (F), v (V) ~ Step/natural response of RC network ~ time constant step
+    First-Order RL Transient ~ tau = L / R; i(t) = i_inf + (i0 - i_inf) * exp(-t / tau) ~ tau (s), L (H), R (Ohm), i (A) ~ Step/natural response of RL network ~ inductor time constant
+    Series RLC Resonance and Q ~ f0 = 1 / (2*pi*sqrt(L*C)); Q = (1/R) * sqrt(L/C); BW = f0 / Q ~ f0, BW (Hz), L (H), C (F), R (Ohm) ~ Resonant frequency and selectivity ~ resonance bandwidth quality
+    AC Complex, Active and Reactive Power ~ S = V_rms * conj(I_rms) = P + j*Q; P = |V||I|*cos(theta); Q = |V||I|*sin(theta) ~ S (VA), P (W), Q (VAR), theta (rad) ~ theta = angle(V) - angle(I) ~ phasor power factor
+    = Analog Electronics & Op-Amps
+    Shockley Diode Equation ~ Id = Is * (exp(Vd / (n * Vt)) - 1) ~ Id, Is (A), Vd, Vt (V), n (1..2) ~ Vt = kT/q approx 25.85 mV at 300 K ~ pn diode exponential
+    Diode Small-Signal Resistance ~ rd = n * Vt / (Id + Is) ~ rd (Ohm), Vt (V), Id, Is (A) ~ Dynamic slope around DC Q-point ~ dynamic resistance ac
+    BJT Active Region and Small-Signal ~ Ic = beta * Ib; gm = Ic / Vt; r_pi = beta / gm; ro = Va / Ic ~ Ic, Ib (A), gm (A/V), r_pi, ro (Ohm) ~ Hybrid-pi parameters in forward active ~ hybrid pi transistor
+    MOSFET Saturation Current and gm ~ Id = 0.5 * kn * (Vgs - Vtn)^2 * (1 + lambda*Vds); gm = sqrt(2 * kn * Id) ~ Id (A), kn (A/V^2), Vgs, Vtn (V), gm (A/V) ~ kn = mu_n * Cox * (W/L) ~ nmos overdrive
+    Inverting Op-Amp Gain ~ Av = Vout / Vin = -Rf / Rin; Zin = Rin ~ Av (V/V), Rf, Rin (Ohm) ~ Ideal op-amp virtual ground at v- ~ opamp inverting
+    Non-Inverting Op-Amp Gain ~ Av = Vout / Vin = 1 + Rf / R1; beta = R1 / (R1 + Rf) ~ Av (V/V), Rf, R1 (Ohm), beta ~ Ideal infinite input impedance ~ opamp feedback
+    First-Order RC Cutoff Frequency ~ fc = 1 / (2 * pi * R * C); wc = 1 / (R * C) ~ fc (Hz), wc (rad/s), R (Ohm), C (F) ~ -3 dB half-power corner frequency ~ lowpass highpass filter
+    Gain-Bandwidth Product ~ GBP = |Av_dc| * f_-3dB = f_T ~ GBP, f_T, f_-3dB (Hz) ~ Single-pole dominant compensation ~ bandwidth opamp
+    = Signals, Systems & DSP
+    Discrete-Time Linear Convolution ~ y[n] = sum_{k=-inf}^{inf} x[k] * h[n - k] ~ x[n], h[n], y[n] ~ Output length Lx + Lh - 1 for finite sequences ~ lti impulse response
+    Discrete Fourier Transform (DFT / IDFT) ~ X[k] = sum_{n=0}^{N-1} x[n] * exp(-j*2*pi*k*n/N); x[n] = (1/N) * sum X[k]*exp(+j*2*pi*k*n/N) ~ N samples, k frequency bin ~ Bin frequency f_k = k * fs / N ~ fft spectrum
+    Parseval's Theorem (Discrete) ~ sum_{n=0}^{N-1} |x[n]|^2 = (1/N) * sum_{k=0}^{N-1} |X[k]|^2 ~ x[n], X[k], N ~ Energy conservation between time and frequency ~ energy spectrum
+    Nyquist Sampling and Aliasing ~ fs >= 2 * f_max; f_alias = |f0 - round(f0 / fs) * fs| ~ fs, f0, f_alias (Hz) ~ Nyquist frequency is fs / 2 ~ sampling folding
+    Continuous-Time Fourier Transform ~ X(jw) = integral_{-inf}^{inf} x(t) * exp(-j*w*t) dt ~ w (rad/s), t (s) ~ Spectrum of aperiodic finite-energy signal ~ fourier integral
+    Unilateral Laplace Transform ~ X(s) = integral_{0-}^{inf} x(t) * exp(-s*t) dt; s = sigma + j*w ~ s (1/s), t (s) ~ Differentiation: L{x'(t)} = s*X(s) - x(0-) ~ s-domain transfer
+    Bilateral Z-Transform ~ X(z) = sum_{n=-inf}^{inf} x[n] * z^(-n) ~ z complex, n integer ~ Unit circle z = exp(j*omega) yields DTFT ~ discrete poles zeros
+    Windowed-Sinc Ideal Low-Pass FIR ~ hd[n] = sin(wc * (n - M/2)) / (pi * (n - M/2)), hd[M/2] = wc / pi ~ wc = 2*pi*fc/fs (rad/sample), M = N - 1 ~ Multiply by window w[n] for linear-phase FIR ~ fir filter hamming hann
+    = Control Systems
+    Closed-Loop Transfer Function ~ T(s) = G(s) / (1 + G(s) * H(s)) ~ G(s) forward, H(s) feedback ~ Negative feedback characteristic eq: 1 + G(s)H(s) = 0 ~ feedback block diagram
+    Standard Second-Order System ~ T(s) = K * wn^2 / (s^2 + 2*zeta*wn*s + wn^2) ~ K DC gain, wn (rad/s), zeta damping ~ Poles at -zeta*wn +/- j*wn*sqrt(1 - zeta^2) for zeta < 1 ~ underdamped poles
+    Percent Overshoot (%OS) ~ %OS = 100 * exp(-pi * zeta / sqrt(1 - zeta^2)) ~ zeta (0 <= zeta < 1) ~ Depends only on damping ratio zeta ~ step response transient
+    Peak Time (Tp) ~ Tp = pi / (wn * sqrt(1 - zeta^2)) = pi / wd ~ Tp (s), wn, wd (rad/s) ~ First peak of underdamped step response ~ step response
+    Settling Time (2% Criterion) ~ Ts approx 4 / (zeta * wn) ~ Ts (s), zeta, wn (rad/s) ~ Within +/- 2% of steady-state value ~ envelope decay
+    Position Error Constant and Step Error ~ Kp = lim_{s->0} G(s); e_ss(step) = 1 / (1 + Kp) ~ Kp, e_ss (unity feedback) ~ Zero steady-state step error for Type >= 1 ~ steady state error
+    Velocity and Acceleration Error Constants ~ Kv = lim_{s->0} s*G(s); e_ss(ramp) = 1/Kv; Ka = lim_{s->0} s^2*G(s) ~ Kv (1/s), Ka (1/s^2) ~ Ramp and parabolic tracking errors ~ type number error
+    Ideal PID Controller ~ C(s) = Kp + Ki / s + Kd * s ~ Kp, Ki (1/s), Kd (s) ~ Proportional-Integral-Derivative compensator ~ pid tuning
+    = Power Systems & Electrical Machines
+    Balanced Three-Phase Power ~ S = sqrt(3)*V_LL*I_L; P = S*cos(phi); Q = S*sin(phi) ~ V_LL (V RMS), I_L (A RMS), S (VA), P (W), Q (VAR) ~ Valid for both balanced Wye and Delta loads ~ three phase wye delta
+    Per-Unit Base and Change of Base ~ Z_base = V_base^2 / S_base; Z_new = Z_old * (S_new/S_old) * (V_old/V_new)^2 ~ V_base (V_LL), S_base (3-ph VA), Z (Ohm) ~ Same formula for single-phase V_1ph and S_1ph ~ per unit impedance
+    Ideal Transformer Turns and Impedance ~ a = N1 / N2 = V1 / V2 = I2 / I1; Z1' = a^2 * Z2 ~ a turns ratio, V (V), I (A), Z (Ohm) ~ Impedance referred from secondary to primary ~ transformer turns ratio
+    Transformer Voltage Regulation ~ VR(%) = ((|V1/a| - |V2,fl|) / |V2,fl|) * 100 ~ V1/a no-load referred V2, V2,fl full-load V2 ~ Can be negative for capacitive leading loads ~ regulation efficiency
+    Synchronous Speed ~ n_sync = 120 * f / P (RPM); omega_s = 2*pi*n_sync / 60 ~ f (Hz), P poles (even), n_sync (RPM) ~ 50 Hz 4-pole = 1500 RPM; 60 Hz 4-pole = 1800 RPM ~ motor generator poles
+    Induction Motor Slip and Rotor Frequency ~ s = (n_sync - n_m) / n_sync; f_r = s * f; P_conv = (1 - s) * P_ag ~ s slip, n_m (RPM), P_ag air-gap power (W) ~ Motoring for 0 < s <= 1 ~ induction torque
+    Round-Rotor Synchronous Power-Angle ~ P_3ph = 3 * (|Ef| * |Vph| / Xs) * sin(delta) ~ Ef, Vph (V/ph), Xs (Ohm), delta (rad) ~ Neglects armature resistance Ra; max at delta = 90 deg ~ synchronous generator pullout
+    Power Factor Correction Shunt Bank ~ Qc = P * (tan(phi_old) - tan(phi_new)); C_Y = Qc / (2*pi*f*V_LL^2) ~ P (W), Qc (VAR), C_Y (F/ph), C_Delta = C_Y / 3 ~ Reduces line current and feeder I^2*R losses ~ capacitor bank kVAR
+    = Communication & Information Theory
+    AM Modulation Index and Efficiency ~ mu = Am / Ac; eta = mu^2 / (2 + mu^2); BW = 2 * fm ~ mu index, eta efficiency, fm message freq (Hz) ~ DSB-LC max efficiency is 33.3% at mu = 1 ~ amplitude modulation
+    FM Carson Bandwidth Rule ~ beta = delta_f / fm; BW_Carson = 2 * (delta_f + fm) = 2 * (beta + 1) * fm ~ delta_f peak deviation (Hz), fm (Hz), beta ~ 98%+ power inside Carson bandwidth ~ frequency modulation
+    Coherent BPSK / Gray QPSK BER ~ BER = Q(sqrt(2 * Eb / N0)) ~ Eb/N0 linear ratio, Q(x) = 0.5*erfc(x/sqrt(2)) ~ AWGN channel with matched-filter detection ~ error probability constellation
+    Non-Coherent BFSK and DBPSK BER ~ BER_BFSK_nc = 0.5*exp(-Eb/(2*N0)); BER_DPSK = 0.5*exp(-Eb/N0) ~ Eb/N0 linear ratio ~ Orthogonal FSK vs differential PSK in AWGN ~ ber awgn
+    Shannon-Hartley Channel Capacity ~ C = B * log2(1 + SNR) ~ C (bps), B bandwidth (Hz), SNR linear (S/N) ~ Ultimate Shannon limit Eb/N0 >= ln(2) = -1.59 dB ~ capacity spectral efficiency
+    Discrete Source Entropy ~ H(X) = -sum_i p_i * log2(p_i) ~ p_i symbol probabilities, H(X) (bits/symbol) ~ Lower bound on average lossless codeword length ~ huffman source coding
+    Binary Symmetric Channel Capacity ~ C = 1 - H2(p) = 1 + p*log2(p) + (1 - p)*log2(1 - p) ~ p crossover probability, C (bits/channel use) ~ Achieved at equiprobable inputs P(X=0)=P(X=1)=0.5 ~ bsc mutual information
+    Friis Free-Space Transmission Equation ~ Pr / Pt = Gt * Gr * (lambda / (4 * pi * d))^2 ~ Pt, Pr (W), Gt, Gr linear gains, lambda, d (m) ~ Far-field line-of-sight free-space path loss ~ link budget antenna
+    = Electromagnetics & Transmission Lines
+    Point Charge Electric Field and Potential ~ E = Q / (4*pi*eps*r^2) r_hat; V = Q / (4*pi*eps*r) ~ Q (C), eps (F/m), r (m), E (V/m), V (V) ~ Zero potential reference at infinity ~ electrostatics gauss
+    Infinite Line Current Magnetic Field ~ H = I / (2 * pi * r) phi_hat; B = mu * H ~ I (A), r (m), H (A/m), B (T) ~ Right-hand rule around z-directed current ~ magnetostatics biot savart
+    Maxwell's Curl Equations ~ curl E = -dB/dt; curl H = J + dD/dt ~ E (V/m), H (A/m), D (C/m^2), B (T), J (A/m^2) ~ Faraday's law and Ampere-Maxwell law ~ waves displacement current
+    Poynting Vector (Power Flux Density) ~ S = E x H; S_avg = 0.5 * Re(E_s x conj(H_s)) ~ S (W/m^2), E (V/m), H (A/m) ~ Instantaneous and time-average EM power flow ~ wave power
+    Skin Depth in Good Conductor ~ delta = 1 / sqrt(pi * f * mu * sigma) ~ delta (m), f (Hz), mu (H/m), sigma (S/m) ~ Depth where field amplitude decays to 1/e (36.8%) ~ conductor attenuation
+    Transmission Line Z0 and Propagation Constant ~ Z0 = sqrt((R + j*w*L)/(G + j*w*C)); gamma = sqrt((R + j*w*L)*(G + j*w*C)) ~ R, L, G, C per unit length, w (rad/s) ~ Lossless case: Z0 = sqrt(L/C), beta = w*sqrt(L*C) ~ telegrapher characteristic impedance
+    Reflection Coefficient and VSWR ~ Gamma = (ZL - Z0) / (ZL + Z0); VSWR = (1 + |Gamma|) / (1 - |Gamma|) ~ ZL, Z0 (Ohm), Gamma dimensionless ~ Return loss RL = -20*log10(|Gamma|) dB ~ smith chart reflection
+    Lossless Transmission Line Input Impedance ~ Zin(d) = Z0 * (ZL + j*Z0*tan(beta*d)) / (Z0 + j*ZL*tan(beta*d)) ~ beta*d = 2*pi*(d/lambda) (rad) ~ Quarter-wave (d = lambda/4): Zin = Z0^2 / ZL ~ smith chart matching
+    = Semiconductor Physics & Digital Logic
+    Mass-Action Law (Equilibrium) ~ n0 * p0 = ni^2; n0 - p0 = Nd - Na ~ n0, p0, ni, Nd, Na (cm^-3) ~ Non-degenerate thermal equilibrium ~ carriers silicon doping
+    PN Junction Built-in Potential ~ Vbi = (k_B * T / q) * ln(Na * Nd / ni^2) ~ Vbi (V), kT/q = 25.85 mV at 300 K ~ Abrupt step junction barrier height ~ barrier voltage
+    PN Junction Depletion Width ~ W = sqrt((2 * eps_s / q) * (1/Na + 1/Nd) * (Vbi - Va)) ~ W (cm), eps_s = eps_r * eps_0, Va (V) ~ Valid for Va < Vbi under depletion approximation ~ capacitance space charge
+    Einstein Diffusion-Mobility Relation ~ D_n / mu_n = D_p / mu_p = k_B * T / q = V_T ~ D (cm^2/s), mu (cm^2/(V*s)), V_T (V) ~ Links carrier diffusion constant to drift mobility ~ transport mobility
+    Drift-Diffusion Electron Current Density ~ J_n = q * n * mu_n * E + q * D_n * (dn / dx) ~ J_n (A/cm^2), E (V/cm), dn/dx (cm^-4) ~ Hole current J_p = q*p*mu_p*E - q*D_p*(dp/dx) ~ current density
+    De Morgan's Theorems ~ (A * B)' = A' + B'; (A + B)' = A' * B' ~ A, B Boolean variables ~ NAND/NOR duality for gate transformation ~ boolean logic gates
+    Shannon Boolean Expansion ~ f(x1, x2, ..., xn) = x1 * f(1, x2, ..., xn) + x1' * f(0, x2, ..., xn) ~ x1..xn Boolean variables ~ Foundation for 2:1 MUX synthesis and BDDs ~ multiplexer boolean
+    Dynamic CMOS Switching Power ~ P_dyn = alpha * C_L * V_DD^2 * f_clk ~ alpha activity factor, C_L (F), V_DD (V), f_clk (Hz) ~ Dominant switching power in digital VLSI ~ vlsi power dissipation
+    """ }

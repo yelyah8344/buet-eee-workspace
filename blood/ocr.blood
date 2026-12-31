@@ -1,0 +1,187 @@
+namespace planner
+
+@export("sheet_scale")
+pub fn sheet_scale(width: f64, height: f64) -> f64 {
+    let longest = if width > height { width } else { height }
+    if longest <= 4000.0 / 3.0 { 3.0 } else if longest >= 4000.0 { 1.0 } else { 4000.0 / longest }
+}
+
+fn whiten(mut px: [u8], index: u64) {
+    let offset = index * 4
+    px[offset] = 255
+    px[offset + 1] = 255
+    px[offset + 2] = 255
+}
+
+// Measure both axes before clearing intersections. State 1 marks a border,
+// state 2 marks a text component already checked for residual specks.
+fn mark_runs(px: [u8], mut state: [u8], lines: u64, span: u64, pitch: u64, step: u64, limit: u64) {
+    if span < limit { return }
+    for line in 0..lines {
+        let base = line * pitch
+        let start: u64 = 0
+        for pos in 0..=span {
+            if pos < span && px[(base + pos * step) * 4] == 0 { continue }
+            if pos - start >= limit {
+                for i in start..pos { state[base + i * step] = 1 }
+            }
+            start = pos + 1
+        }
+    }
+}
+
+fn visit_speck(mut px: [u8], mut state: [u8], mut queue: Vec<u32>, start: u64, w: u64, h: u64) {
+    queue.clear()
+    queue.push(start.to_u32())
+    state[start] = 2
+    let top = h
+    let bottom: u64 = 0
+    let left = w
+    let right: u64 = 0
+    loop (at: u64 = 0) {
+        if at >= queue.len() { break }
+        let point = queue[at].to_u64()
+        let x = point % w
+        let y = point / w
+        if y < top { top = y }
+        if y > bottom { bottom = y }
+        if x < left { left = x }
+        if x > right { right = x }
+        let y0 = if y > 0 { y - 1 } else { 0 }
+        let x0 = if x > 0 { x - 1 } else { 0 }
+        let y1 = if y + 1 < h { y + 1 } else { y }
+        let x1 = if x + 1 < w { x + 1 } else { x }
+        for ny in y0..=y1 {
+            for nx in x0..=x1 {
+                let i = ny * w + nx
+                if state[i] == 0 && px[i * 4] == 0 {
+                    state[i] = 2
+                    queue.push(i.to_u32())
+                }
+            }
+        }
+        continue(at + 1)
+    }
+    if bottom - top < 4 || right - left < 4 {
+        for point in queue { whiten(mut px, point.to_u64()) }
+    }
+}
+
+@export("sheet_pixels")
+pub fn sheet_pixels(mut px: [u8], width: u32, height: u32, threshold: bool) -> bool {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let size = w * h
+    if size == 0 || size != px.len() / 4 || px.len() % 4 != 0 { return false }
+    if threshold {
+        for i in 0..size {
+            let p = i * 4
+            let lum = 0.299 * px[p].to_f64() + 0.587 * px[p + 1].to_f64() + 0.114 * px[p + 2].to_f64()
+            let value: u8 = if lum < 120.0 { 0 } else { 255 }
+            px[p] = value
+            px[p + 1] = value
+            px[p + 2] = value
+            px[p + 3] = 255
+        }
+    }
+    let state = Vec.filled<u8>(size, 0)
+    let horizontal = (w * 8 + 50) / 100
+    let vertical = (h * 5 + 50) / 100
+    mark_runs(px, mut state, h, w, w, 1, if horizontal > 120 { horizontal } else { 120 })
+    mark_runs(px, mut state, w, h, 1, w, if vertical > 90 { vertical } else { 90 })
+    for i in 0..size { if state[i] == 1 { whiten(mut px, i) } }
+    let queue = Vec.new<u32>()
+    for i in 0..size {
+        if state[i] != 1 { continue }
+        let x = i % w
+        let y = i / w
+        let first = if y > 8 { y - 8 } else { 0 }
+        let last = if y + 8 < h { y + 8 } else { h - 1 }
+        for row in first..=last {
+            let start = row * w + x
+            if state[start] == 0 && px[start * 4] == 0 {
+                visit_speck(mut px, mut state, mut queue, start, w, h)
+            }
+        }
+    }
+    true
+}
+
+struct SheetWord {
+    text: str
+    x: f64
+    mid: f64
+    ordinal: u64
+}
+
+struct SheetLine {
+    mid: f64
+    words: Vec<SheetWord>
+}
+
+fn order_number(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+fn sheet_text(input: [u8]) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(input)
+    let words = Vec.new<SheetWord>()
+    let heights = Vec.new<f64>()
+    loop {
+        let .Some(row) = cursor.next_elem()? else { break }
+        let text = field_text(row, "text")
+        if text.trim().is_empty() { continue }
+        let h = row.f64_or("h", 0.0)?
+        let mid = row.f64_or("y", 0.0)? + h / 2.0
+        let x = row.f64_or("x", 0.0)?
+        let ordinal = heights.len()
+        heights.push(h)
+        words.push(SheetWord { text, x, mid, ordinal })
+    }
+    if words.is_empty() { return "" }
+    words.sort_by { a, b => order_number(a.mid, b.mid).then(a.ordinal.cmp(b.ordinal)) }
+    heights.sort_by { a, b => order_number(a, b) }
+    let tolerance = heights[heights.len() / 2] * 0.7
+    let distance = if tolerance > 6.0 { tolerance } else { 6.0 }
+    let lines = Vec.new<SheetLine>()
+    // Sorted centers only move forward. Once a row is out of range it stays out.
+    for i in 0..words.len() {
+        let word = words[i].clone()
+        word.ordinal = i
+        let n = lines.len()
+        if n > 0 && word.mid - lines[n - 1].mid < distance {
+            let delta = word.mid - lines[n - 1].mid
+            let count = lines[n - 1].words.len() + 1
+            lines[n - 1].mid += delta / count.to_f64()
+            lines[n - 1].words.push(word)
+        } else {
+            let mid = word.mid
+            let group = Vec.new<SheetWord>()
+            group.push(word)
+            lines.push(SheetLine { mid, words: group })
+        }
+    }
+    let output = Vec.new<str>()
+    for line in move lines {
+        line.words.sort_by { a, b => order_number(a.x, b.x).then(a.ordinal.cmp(b.ordinal)) }
+        let parts = Vec.new<str>()
+        for word in line.words { parts.push(word.text.clone()) }
+        output.push(std.text.join(parts, " "))
+    }
+    std.text.join(output, "\n")
+}
+
+@export("sheet_lines")
+pub fn sheet_lines(input: [u8], mut output: [u8]) -> u32 {
+    write_json(std.json.encode(sheet_text(input) ?? ""), mut output)
+}
+
+test "sheet scale limits and pixel threshold" {
+    assert sheet_scale(100.0, 900.0) == 3.0
+    assert sheet_scale(2000.0, 800.0) == 2.0
+    assert sheet_scale(4200.0, 800.0) == 1.0
+    let pixels = [10u8, 30, 20, 0, 220, 180, 255, 0]
+    assert sheet_pixels(mut pixels, 2, 1, true)
+    assert pixels[0] == 0 && pixels[3] == 255 && pixels[4] == 255
+    assert !sheet_pixels(mut pixels, 4, 1, false)
+}

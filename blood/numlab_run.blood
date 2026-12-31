@@ -1,0 +1,547 @@
+namespace planner
+
+// Runs Numeric Lab scripts. A session keeps its variables, functions and figures between runs.
+// input() stops a run, and the answer runs it again from its start with every earlier answer and clock reading.
+
+struct Curve { kind: str, spec: str, x: Vec<f64>, y: Vec<f64> }
+struct Axes { spot: u64, series: Vec<Curve>, grid: bool, hold: Option<bool>, title: Option<str>, xlabel: Option<str>, ylabel: Option<str>, legend: Option<Vec<str>>, xlim: Option<Vec<f64>>, ylim: Option<Vec<f64>> }
+struct Figure { id: u64, m: u64, n: u64, active: u64, axes: Vec<Axes> }
+
+struct Lab {
+    functions: Vec<Node>, figures: Vec<Figure>, active: u64, timer: f64, long: bool, seed: u64,
+    out: str, depth: u64, used: u64, inside: u64, forgot: bool, live: bool,
+    answers: Vec<str>, asked: u64, waiting: Option<str>, clocks: Vec<f64>, ticks: u64
+}
+struct LabSession { lab: Lab, vars: Record, first: Lab, first_vars: Record, source: str, offset: u64, ticket: f64, reply: str }
+
+@derive(Eq, Copy)
+enum Flow { Next, Break, Continue, Return }
+
+fn new_record() -> Record { Record { names: Vec.new<str>(), values: no_values() } }
+
+fn slot(r: Record, name: str) -> Option<u64> { for i in 0..r.names.len() { if r.names[i] == name { return .Some(i) } }; .None }
+fn set_var(mut r: Record, name: str, move value: Val) {
+    if slot(r, name) is .Some(i) { r.values[i] = value; return }
+    r.names.push(name.clone())
+    r.values.push(value)
+}
+fn drop_var(mut r: Record, name: str) {
+    if slot(r, name) is .Some(i) { let name_gone = r.names.remove(i) catch { _ => "" }; let value_gone = r.values.remove(i) catch { _ => Val.Nothing } }
+}
+
+fn page_time(mut lab: Lab) -> f64 needs { PageClock } {
+    if lab.ticks >= lab.clocks.len() { lab.clocks.push(PageClock.read()) }
+    lab.ticks += 1
+    lab.clocks[lab.ticks - 1]
+}
+
+const OUTPUT_LIMIT: u64 = 200000
+
+fn print_out(mut lab: Lab, words: str) { if lab.out.len() < OUTPUT_LIMIT { lab.out.push(cut_text(words, OUTPUT_LIMIT - lab.out.len())) } }
+
+fn titled(name: str, v: Val, long: bool) -> str {
+    let words = lab_shown(v, long, false, false)
+    let kind = class_of(v)
+    if kind == "struct" { return "$name = \n$words" }
+    if kind == "cell" { return "$name =\n$words" }
+    let spread = if v is .Table(g) { g.data.len() > 1 || (g.kind == Kind.Array && g.data.len() == 1) } else { false }
+    if kind == "tf" || spread { "$name =\n\n$words" } else { "$name = $words" }
+}
+fn announce(mut lab: Lab, name: str, v: Val) { let long = lab.long; print_out(mut lab, "${titled(name, v, long)}\n") }
+
+fn own_function(code: Vec<Node>, lab: Lab, name: str) -> Option<u64> {
+    if lab.forgot { return .None }
+    for i in 0..code.len() { if code[i].word == name { return .Some(i) } }
+    .None
+}
+fn callable(code: Vec<Node>, lab: Lab, name: str) -> bool { own_function(code, lab, name) is .Some(_) || built_in(name) }
+fn undefined(name: str) -> ExportProblem { problem("'$name' undefined") }
+fn named_handle(name: str) -> Val { .Fn(Box.new(Handle { name: name.clone(), params: Vec.new<str>(), body: Vec.new<Node>(), scope: new_record() })) }
+
+fn known_value(name: str, env: Record, lab: Lab, code: Vec<Node>, end: Option<f64>) -> Val fails { ExportProblem } {
+    if name == "end" && end is .Some(x) { return .Num(x) }
+    if slot(env, name) is .Some(i) { return env.values[i].clone() }
+    if callable(code, lab, name) { return named_handle(name) }
+    fail undefined(name)
+}
+
+fn names_in(node: Node, mut out: Vec<str>) {
+    if node.kind == Part.Name { out.push(node.word.clone()) }
+    for kid in node.kids { names_in(kid, mut out) }
+}
+
+// A variable, or a field of one, without copying it.
+fn lent(node: Node, env: Record) -> Option<view Val> {
+    if node.kind == Part.Name { if slot(env, node.word) is .Some(i) { return .Some(env.values[i]) } }
+    else if node.kind == Part.Field {
+        if lent(node.kids[0], env) is .Some(v) { if v is .Struct(r) { if slot(r, node.word) is .Some(i) { return .Some(r.values[i]) } } }
+    }
+    .None
+}
+
+fn eval_list(nodes: Vec<Node>, from: u64, mut env: Record, mut lab: Lab, code: Vec<Node>, end: Option<f64>) -> Vec<Val> needs { PageClock } fails { ExportProblem } {
+    let out = no_values()
+    for i in from..nodes.len() { out.push(eval(nodes[i], mut env, mut lab, code, end, 1)?) }
+    out
+}
+
+// Indices know what end means: the size they are picking from.
+fn eval_indices(node: Node, m: u64, n: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Vec<Val> needs { PageClock } fails { ExportProblem } {
+    let out = no_values()
+    for i in 1..node.kids.len() {
+        let end = if node.kids.len() == 2 { m * n } else if i == 1 { m } else { n }
+        out.push(eval(node.kids[i], mut env, mut lab, code, .Some(end.to_f64()), 1)?)
+    }
+    out
+}
+
+// Where one number sits in a plain array, for the reads and writes that loops make.
+fn quick_place(g: Grid, args: Vec<Val>) -> Option<u64> {
+    if g.kind != Kind.Array { return .None }
+    if args.len() == 1 { if args[0] is .Num(x) {
+        if is_whole(x) && x >= 1.0 && x <= g.data.len().to_f64() { let i = x.to_u64() - 1; return .Some((i % g.m) * g.n + i / g.m) }
+    } }
+    if args.len() == 2 { if args[0] is .Num(x) { if args[1] is .Num(y) {
+        if is_whole(x) && is_whole(y) && x >= 1.0 && y >= 1.0 && x <= g.m.to_f64() && y <= g.n.to_f64() { return .Some((x.to_u64() - 1) * g.n + y.to_u64() - 1) }
+    } } }
+    .None
+}
+fn chosen(v: Val, args: Vec<Val>, braces: bool) -> Val fails { ExportProblem } {
+    if !braces { if v is .Table(g) { if quick_place(g, args) is .Some(i) { return g.data[i].clone() } } }
+    picked(v, args, braces)?
+}
+
+// The stack has an end, so nesting is counted: one for an expression, more for a call. See DEEPEST in numlab_lang.
+const STACK_LIMIT: u64 = 650
+fn go_deeper(mut lab: Lab, by: u64) fails { ExportProblem } {
+    if lab.used + by > STACK_LIMIT { fail problem("This is nested too deeply") }
+    lab.used += by
+}
+fn eval(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>, end: Option<f64>, count: u64) -> Val needs { PageClock } fails { ExportProblem } {
+    go_deeper(mut lab, 1)?
+    let out = eval_node(node, mut env, mut lab, code, end, count)?
+    lab.used -= 1
+    out
+}
+fn eval_node(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>, end: Option<f64>, count: u64) -> Val needs { PageClock } fails { ExportProblem } {
+    match node.kind {
+        Part.Number => {
+            let w = node.word.clone()
+            if w.ends_with("i") || w.ends_with("j") { return .Com(0.0, std.num.parse_f64("0${w[0..(w.len() - 1)]}") ?? 0.0) }
+            .Num(std.num.parse_f64("0$w") ?? std.f64.NAN)
+        },
+        Part.Chars => .Chars(node.word.clone()),
+        Part.Words => .Words(node.word.clone()),
+        Part.All => .All,
+        Part.Name => {
+            let v = known_value(node.word, env, lab, code, end)?
+            if v is .Fn(_) && slot(env, node.word) is .None { return call_named(node.word, no_values(), count, mut env, mut lab, code)? }
+            v
+        },
+        Part.Matrix => eval_matrix(node, mut env, mut lab, code, end)?,
+        Part.Cell => {
+            let data = no_values()
+            let n: u64 = 0
+            for i in 0..node.kids.len() {
+                let row = eval_list(node.kids[i].kids, 0, mut env, mut lab, code, end)?
+                if i == 0 { n = row.len() } else if row.len() != n { fail problem("Cell rows must have the same length") }
+                data.append_move(row)
+            }
+            table(Kind.Cell, node.kids.len(), n, data)
+        },
+        Part.Range => {
+            let a = eval(node.kids[0], mut env, mut lab, code, end, 1)?
+            let step = if node.kids.len() == 3 { real_scalar(eval(node.kids[2], mut env, mut lab, code, end, 1)?)? } else { 1.0 }
+            let b = eval(node.kids[1], mut env, mut lab, code, end, 1)?
+            number_range(real_scalar(a)?, step, real_scalar(b)?)?
+        },
+        Part.Unary => {
+            let v = eval(node.kids[0], mut env, mut lab, code, end, 1)?
+            if node.word == "'" { flip_table(v, true)? } else if node.word == ".'" { flip_table(v, false)? } else { signed(node.word, v)? }
+        },
+        Part.Binary => {
+            let a = eval(node.kids[0], mut env, mut lab, code, end, 1)?
+            if node.word == "&&" { return .Bool(truth(a) && truth(eval(node.kids[1], mut env, mut lab, code, end, 1)?)) }
+            if node.word == "||" { return .Bool(truth(a) || truth(eval(node.kids[1], mut env, mut lab, code, end, 1)?)) }
+            combined(node.word, a, eval(node.kids[1], mut env, mut lab, code, end, 1)?)?
+        },
+        // Only the variables the body mentions are kept. Keeping all of them would copy the workspace into every handle.
+        Part.Lambda => {
+            let used = Vec.new<str>()
+            names_in(node.kids[0], mut used)
+            let scope = new_record()
+            for i in 0..env.names.len() { if used.contains(env.names[i]) { scope.names.push(env.names[i].clone()); scope.values.push(env.values[i].clone()) } }
+            .Fn(Box.new(Handle { name: "", params: node.names.clone(), body: node.kids.clone(), scope }))
+        },
+        Part.Handle => known_value(node.word, env, lab, code, end)?,
+        Part.Field => {
+            if lent(node, env) is .Some(v) { return v.to_owned() }
+            field_of(eval(node.kids[0], mut env, mut lab, code, end, 1)?, node.word)?
+        },
+        Part.Apply => eval_apply(node, mut env, mut lab, code, end, count)?,
+        _ => fail problem("Expected an expression")
+    }
+}
+
+fn eval_matrix(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>, end: Option<f64>) -> Val needs { PageClock } fails { ExportProblem } {
+    let blocks = no_values()
+    for row in node.kids {
+        let values = eval_list(row.kids, 0, mut env, mut lab, code, end)?
+        if node.kids.len() == 1 {
+            let words = true
+            for x in values { words = words && x is .Chars(_) }
+            if words { return .Chars(joined_words(values)) }
+        }
+        blocks.push(joined_tables(values, false)?)
+    }
+    joined_tables(blocks, true)?
+}
+
+fn field_of(v: Val, name: str) -> Val fails { ExportProblem } {
+    if v is .Struct(r) { if slot(r, name) is .Some(i) { return r.values[i].clone() } }
+    if v is .Table(g) { if g.kind == Kind.Structs {
+        let out = no_values()
+        for x in flat(v) { out.push(field_of(x, name)?) }
+        return .Multi(out)
+    } }
+    fail problem("Unrecognized field '$name'")
+}
+
+fn eval_apply(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>, end: Option<f64>, count: u64) -> Val needs { PageClock } fails { ExportProblem } {
+    let head: view Node = node.kids[0]
+    let size: Option<(u64, u64, bool)> = match lent(head, env) { .Some(v) => .Some((rows_in(v), cols_in(v), v is .Fn(_))), .None => .None }
+    let ending = head.kind == Part.Name && head.word == "end" && end is .Some(_)
+    if !ending { if size is .Some(s) {
+        let (m, n, handle) = s
+        if !handle || node.braces {
+            let args = eval_indices(node, m, n, mut env, mut lab, code)?
+            if lent(head, env) is .Some(v) { return chosen(v, args, node.braces)? }
+            fail undefined(head.word)
+        }
+        let args = eval_list(node.kids, 1, mut env, mut lab, code, end)?
+        let name = ""
+        if lent(head, env) is .Some(v) { if v is .Fn(h) {
+            if !h.view().body.is_empty() { return call_lambda(h.view(), args, mut lab, code)? }
+            name = h.view().name.clone()
+        } }
+        return call_named(name, args, count, mut env, mut lab, code)?
+    } }
+    if head.kind == Part.Name && !ending && !node.braces {
+        if !callable(code, lab, head.word) { fail undefined(head.word) }
+        let args = eval_list(node.kids, 1, mut env, mut lab, code, end)?
+        return call_named(head.word, args, count, mut env, mut lab, code)?
+    }
+    let v = if head.kind == Part.Name { known_value(head.word, env, lab, code, end)? } else { eval(head, mut env, mut lab, code, end, 1)? }
+    if v is .Fn(h) { if !node.braces {
+        let args = eval_list(node.kids, 1, mut env, mut lab, code, end)?
+        return call_handle(h.view(), args, count, mut env, mut lab, code)?
+    } }
+    let args = eval_indices(node, rows_in(v), cols_in(v), mut env, mut lab, code)?
+    chosen(v, args, node.braces)?
+}
+
+const NESTING_LIMIT: u64 = 150
+
+fn call_handle(h: Handle, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if h.body.is_empty() { call_named(h.name, args, count, mut env, mut lab, code)? } else { call_lambda(h, args, mut lab, code)? }
+}
+
+// Calls whatever a script passed as a function.
+fn call_value(f: Val, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if f is .Fn(h) { return call_handle(h.view(), args, count, mut env, mut lab, code)? }
+    fail problem("Expected a function handle")
+}
+
+fn call_lambda(h: Handle, move args: Vec<Val>, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if lab.depth >= NESTING_LIMIT { fail problem("Function nesting limit exceeded") }
+    let scope = h.scope.clone()
+    for i in 0..std.num.min(h.params.len(), args.len()) { set_var(mut scope, h.params[i], args[i].clone()) }
+    go_deeper(mut lab, 5)?
+    lab.depth += 1
+    lab.inside += 1
+    let out = eval(h.body[0], mut scope, mut lab, code, .None, 1) catch { ExportProblem { message } => { lab.depth -= 1; lab.inside -= 1; fail problem(message) } }
+    lab.used -= 5
+    lab.depth -= 1
+    lab.inside -= 1
+    out
+}
+
+fn call_named(name: str, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if lab.depth >= NESTING_LIMIT { fail problem("Function nesting limit exceeded") }
+    let inside = lab.inside
+    lab.depth += 1
+    let out = call_inner(name, args, count, mut env, mut lab, code) catch { ExportProblem { message } => { lab.depth -= 1; lab.inside = inside; fail problem(message) } }
+    lab.depth -= 1
+    lab.inside = inside
+    out
+}
+
+fn call_inner(name: str, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let .Some(at) = own_function(code, lab, name) else {
+        if in_list(CALLING_FUNCTIONS, name) { return calling_function(name, args, count, mut env, mut lab, code)? }
+        if in_list(SESSION_FUNCTIONS, name) { return session_function(name, args, count, mut env, mut lab, code)? }
+        if built_in(name) { return plain_function(name, args, count)? }
+        fail undefined(name)
+    }
+    let f: view Node = code[at]
+    go_deeper(mut lab, 5)?
+    let scope = new_record()
+    set_var(mut scope, "nargin", whole(args.len()))
+    set_var(mut scope, "nargout", whole(count))
+    for i in 0..std.num.min(f.names.len(), args.len()) { set_var(mut scope, f.names[i], args[i].clone()) }
+    lab.inside += 1
+    execute(f.kids[0].kids, mut scope, mut lab, code)?
+    lab.used -= 5
+    let values = no_values()
+    for out in f.outs { let v = known_value(out.clone(), scope, lab, code, .None)?; values.push(v) }
+    if count > 1 { return .Multi(values) }
+    if values.is_empty() { .Nothing } else { values[0].clone() }
+}
+
+// ── Storing ──
+
+fn field_parent(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if node.kind == Part.Name && slot(env, node.word) is .None { return .Struct(new_record()) }
+    if node.kind != Part.Field { return eval(node, mut env, mut lab, code, .None, 1)? }
+    let parent = field_parent(node.kids[0], mut env, mut lab, code)?
+    if parent is .Struct(r) { return if slot(r, node.word) is .Some(i) { r.values[i].clone() } else { .Struct(new_record()) } }
+    fail problem("Field assignment requires a struct")
+}
+
+fn store(node: Node, move value: Val, mut env: Record, mut lab: Lab, code: Vec<Node>) needs { PageClock } fails { ExportProblem } {
+    if node.kind == Part.Name { set_var(mut env, node.word, value); return }
+    if node.kind == Part.Field {
+        let previous = field_parent(node.kids[0], mut env, mut lab, code)?
+        match move previous {
+            .Struct(r) => { set_var(mut r, node.word, value); store(node.kids[0], .Struct(r), mut env, mut lab, code)? },
+            _ => fail problem("Field assignment requires a struct")
+        }
+        return
+    }
+    if node.kind != Part.Apply { fail problem("Invalid assignment target") }
+    let target: view Node = node.kids[0]
+    if target.kind == Part.Name { if slot(env, target.word) is .Some(at) {
+        let (m, n) = (rows_in(env.values[at]), cols_in(env.values[at]))
+        let args = eval_indices(node, m, n, mut env, mut lab, code)?
+        let .Some(place) = slot(env, target.word) else { fail undefined(target.word) }
+        if !node.braces && (value is .Num(_) || value is .Bool(_) || value is .Com(_, _)) {
+            let spot: Option<u64> = if env.values[place] is .Table(g) { quick_place(g, args) } else { .None }
+            if spot is .Some(i) { put_entry(mut env.values[place], i, value); return }
+        }
+        let next = replaced(env.values[place], args, value, node.braces)?
+        env.values[place] = next
+        return
+    } }
+    let missing = target.kind == Part.Name
+    let previous = if !missing { eval(target, mut env, mut lab, code, .None, 1)? } else if node.braces { table(Kind.Cell, 0, 0, no_values()) } else { empty_array() }
+    let args = eval_indices(node, rows_in(previous), cols_in(previous), mut env, mut lab, code)?
+    store(target, replaced(previous, args, value, node.braces)?, mut env, mut lab, code)?
+}
+fn put_entry(mut v: Val, at: u64, move x: Val) {
+    match move std.mem.replace(mut v, .Nothing) { .Table(g) => { g.data[at] = x; v = .Table(g) }, other => { v = other } }
+}
+
+// ── Statements ──
+
+fn has_line(message: str) -> bool { message.starts_with("Line ") && like(message, r"^Line \d+:") }
+
+fn execute(nodes: Vec<Node>, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Flow needs { PageClock } fails { ExportProblem } {
+    for node in nodes {
+        let flow = statement(node, mut env, mut lab, code) catch {
+            ExportProblem { message } => fail if has_line(message) || lab.waiting is .Some(_) { problem(message) } else { line_fault(node.line, message) }
+        }
+        if flow != Flow.Next { return flow }
+    }
+    Flow.Next
+}
+
+fn root_name(node: Node) -> str { if (node.kind == Part.Field || node.kind == Part.Apply) && !node.kids.is_empty() { root_name(node.kids[0]) } else { node.word.clone() } }
+
+fn statement(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Flow needs { PageClock } fails { ExportProblem } {
+    match node.kind {
+        Part.Function => Flow.Next,
+        Part.Break => Flow.Break, Part.Continue => Flow.Continue, Part.Return => Flow.Return,
+        Part.Assign => { assignment(node, mut env, mut lab, code)?; Flow.Next },
+        Part.Expr => {
+            let expr: view Node = node.kids[0]
+            let v = eval(expr, mut env, mut lab, code, .None, 0)?
+            if v is .Nothing { return Flow.Next }
+            let own = expr.kind == Part.Name && slot(env, expr.word) is .Some(_)
+            if !node.quiet { announce(mut lab, if own { expr.word } else { "ans" }, v) }
+            if !own { set_var(mut env, "ans", v) }
+            Flow.Next
+        },
+        Part.If => {
+            let i: u64 = 0
+            while i + 1 < node.kids.len() {
+                if truth(eval(node.kids[i], mut env, mut lab, code, .None, 1)?) { return execute(node.kids[i + 1].kids, mut env, mut lab, code)? }
+                i += 2
+            }
+            execute(node.kids[i].kids, mut env, mut lab, code)?
+        },
+        Part.Switch => {
+            let sought = eval(node.kids[0], mut env, mut lab, code, .None, 1)?
+            let i: u64 = 1
+            while i + 1 < node.kids.len() {
+                let v = eval(node.kids[i], mut env, mut lab, code, .None, 1)?
+                let samples = if is_cell(v) { flat(v) } else { [v].to_vec() }
+                for sample in samples { if same_value(sought, sample)? { return execute(node.kids[i + 1].kids, mut env, mut lab, code)? } }
+                i += 2
+            }
+            execute(node.kids[i].kids, mut env, mut lab, code)?
+        },
+        Part.Try => {
+            let used = lab.used
+            execute(node.kids[0].kids, mut env, mut lab, code) catch {
+                ExportProblem { message } => {
+                    lab.used = used
+                    if node.kids.len() < 2 || lab.waiting is .Some(_) { fail problem(message) }
+                    if !node.word.is_empty() { let caught = new_record(); set_var(mut caught, "message", .Chars(message)); set_var(mut env, node.word, .Struct(caught)) }
+                    execute(node.kids[1].kids, mut env, mut lab, code)?
+                }
+            }
+        },
+        Part.For => {
+            let v = eval(node.kids[0], mut env, mut lab, code, .None, 1)?
+            let (m, n, data) = (rows_in(v), cols_in(v), entries(v))
+            if m == 0 { return Flow.Next }
+            for c in 0..n {
+                let column = no_values()
+                for r in 0..m { column.push(data[r * n + c].clone()) }
+                set_var(mut env, node.word, column_of(column))
+                let flow = execute(node.kids[1].kids, mut env, mut lab, code)?
+                if flow == Flow.Return { return flow }
+                if flow == Flow.Break { break }
+            }
+            Flow.Next
+        },
+        Part.While => {
+            while truth(eval(node.kids[0], mut env, mut lab, code, .None, 1)?) {
+                let flow = execute(node.kids[1].kids, mut env, mut lab, code)?
+                if flow == Flow.Return { return flow }
+                if flow == Flow.Break { break }
+            }
+            Flow.Next
+        },
+        _ => Flow.Next
+    }
+}
+
+fn assignment(node: Node, mut env: Record, mut lab: Lab, code: Vec<Node>) needs { PageClock } fails { ExportProblem } {
+    let targets = Vec.new<Node>()
+    if node.kids[0].kind == Part.Matrix { for row in node.kids[0].kids { targets.append_cloned(row.kids) } } else { targets.push(node.kids[0].clone()) }
+    let result = eval(node.kids[1], mut env, mut lab, code, .None, targets.len())?
+    let values = match move result { .Multi(list) => list, other => [other].to_vec() }
+    if values.len() < targets.len() { fail problem("Too many output arguments") }
+    for i in 0..targets.len() {
+        store(targets[i], std.mem.replace(mut values[i], .Nothing), mut env, mut lab, code)?
+        if !node.quiet {
+            let name = root_name(targets[i])
+            if slot(env, name) is .Some(at) { announce(mut lab, name, env.values[at]) }
+        }
+    }
+}
+
+// ── Runs ──
+
+fn add_functions(mut functions: Vec<Node>, nodes: Vec<Node>) {
+    for node in nodes {
+        if node.kind != Part.Function { continue }
+        let known = false
+        for i in 0..functions.len() { if functions[i].word == node.word { functions[i] = node.clone(); known = true } }
+        if !known { functions.push(node.clone()) }
+    }
+}
+
+// Runs the script and returns what went wrong, or nothing.
+fn run_script(source: str, offset: u64, mut env: Record, mut lab: Lab) -> str needs { PageClock } {
+    let nodes = read_script(source, offset) catch { ExportProblem { message } => return message }
+    let code = std.mem.replace(mut lab.functions, Vec.new<Node>())
+    add_functions(mut code, nodes)
+    let flow = execute(nodes, mut env, mut lab, code) catch { ExportProblem { message } => { lab.functions = if lab.forgot { Vec.new<Node>() } else { code }; return message } }
+    lab.functions = if lab.forgot { Vec.new<Node>() } else { code }
+    if flow == Flow.Break { "break must appear inside a loop" } else if flow == Flow.Continue { "continue must appear inside a loop" } else { "" }
+}
+
+fn quoted(s: str) -> str { std.json.encode(s) }
+fn number_json(x: f64) -> str { if std.f64.is_finite(x) { number_words(x) } else { "\"${number_words(x)}\"" } }
+fn numbers_json(xs: Vec<f64>) -> str { let out = Vec.new<str>(); for x in xs { out.push(number_json(x)) }; "[${std.text.join(out, ",")}]" }
+
+fn figure_json(f: Figure) -> str {
+    let axes = Vec.new<str>()
+    for a in f.axes {
+        let series = Vec.new<str>()
+        for s in a.series { series.push("\u{7b}\"kind\":${quoted(s.kind)},\"spec\":${quoted(s.spec)},\"x\":${numbers_json(s.x)},\"y\":${numbers_json(s.y)}\u{7d}") }
+        let out = "\"${a.spot}\":\u{7b}\"series\":[${std.text.join(series, ",")}],\"grid\":${a.grid}"
+        if a.hold is .Some(on) { out = "$out,\"hold\":$on" }
+        if a.title is .Some(s) { out = "$out,\"title\":${quoted(s)}" }
+        if a.xlabel is .Some(s) { out = "$out,\"xlabel\":${quoted(s)}" }
+        if a.ylabel is .Some(s) { out = "$out,\"ylabel\":${quoted(s)}" }
+        if a.legend is .Some(list) { let words = Vec.new<str>(); for s in list { words.push(quoted(s)) }; out = "$out,\"legend\":[${std.text.join(words, ",")}]" }
+        if a.xlim is .Some(xs) { out = "$out,\"xlim\":${numbers_json(xs)}" }
+        if a.ylim is .Some(xs) { out = "$out,\"ylim\":${numbers_json(xs)}" }
+        axes.push("$out\u{7d}")
+    }
+    "\u{7b}\"id\":${f.id},\"grid\":[${f.m},${f.n}],\"active\":${f.active},\"axes\":\u{7b}${std.text.join(axes, ",")}\u{7d}\u{7d}"
+}
+
+fn run_json(lab: Lab, env: Record, fault: str) -> str {
+    if lab.waiting is .Some(prompt) { return "\u{7b}\"input\":\u{7b}\"prompt\":${quoted(prompt)},\"out\":${quoted(lab.out)}\u{7d}\u{7d}" }
+    let vars = Vec.new<str>()
+    for i in 0..env.names.len() {
+        let (name, v) = (env.names[i].clone(), env.values[i].clone())
+        vars.push("\u{7b}\"name\":${quoted(name)},\"size\":\"${rows_in(v)} × ${cols_in(v)}\",\"class\":\"${class_of(v)}\",\"value\":${quoted(cut_text(lab_shown(v, lab.long, false, false), OUTPUT_LIMIT))},\"display\":${quoted(cut_text(titled(name, v, lab.long), OUTPUT_LIMIT))}\u{7d}")
+    }
+    let plots = Vec.new<str>()
+    for f in lab.figures { plots.push(figure_json(f)) }
+    "\u{7b}\"out\":${quoted(lab.out)},\"err\":${quoted(fault)},\"vars\":[${std.text.join(vars, ",")}],\"plots\":[${std.text.join(plots, ",")}]\u{7d}"
+}
+
+fn new_lab(seed: u64) -> Lab {
+    Lab { functions: Vec.new<Node>(), figures: Vec.new<Figure>(), active: 0, timer: 0.0, long: false, seed, out: "", depth: 0, used: 0, inside: 0, forgot: false, live: false,
+        answers: Vec.new<str>(), asked: 0, waiting: .None, clocks: Vec.new<f64>(), ticks: 0 }
+}
+
+fn turn_session(mut s: LabSession, input: std.json.Value) needs { PageClock } {
+    if has(input, "answer") {
+        s.first.answers.push(read_text(input, "answer"))
+    } else {
+        s.source = read_text(input, "source")
+        s.offset = std.f64.max((value_at(input, "offset").as_f64() ?? 0.0), 0.0).to_u64()
+        s.lab.live = true_flag(input, "live")
+        s.first = if s.lab.live { s.lab.clone() } else { new_lab(0) }
+        s.first_vars = if s.lab.live { s.vars.clone() } else { new_record() }
+    }
+    if s.lab.live { s.lab = s.first.clone(); s.vars = s.first_vars.clone() }
+    let fault = run_script(s.source, s.offset, mut s.vars, mut s.lab)
+    s.reply = run_json(s.lab, s.vars, fault)
+    if s.lab.waiting is .Some(_) { s.first.clocks = s.lab.clocks.clone(); return }
+    s.first = new_lab(0)
+    s.first_vars = new_record()
+    s.lab.out = ""; s.lab.forgot = false; s.lab.used = 0; s.lab.asked = 0; s.lab.ticks = 0
+    s.lab.answers = Vec.new<str>()
+    s.lab.clocks = Vec.new<f64>()
+}
+
+@export("numlab_open")
+pub fn numlab_open(seed: f64) -> u64 {
+    std.hot.box_new(LabSession { lab: new_lab(std.f64.abs(seed).to_u64() + 1), vars: new_record(), first: new_lab(0), first_vars: new_record(), source: "", offset: 0, ticket: 0.0, reply: "" })
+}
+
+// The reply is kept under its ticket, so asking again with more room does not run the script twice.
+@export("numlab_run")
+pub fn numlab_run(input: [u8], session: u64, ticket: f64, mut output: [u8]) -> u32 needs { PageClock } {
+    let .Some(s) = std.hot.try_box_take<LabSession>(session) else { return write_json("\u{7b}\"error\":\"This session has ended\"\u{7d}", mut output) }
+    if s.ticket != ticket { s.ticket = ticket; turn_session(mut s, std.json.Value.parse(std.text.from_utf8_lossy(input)) ?? std.json.Value.Null) }
+    let size = write_json(s.reply, mut output)
+    std.hot.box_put(session, s)
+    size
+}
+
+// Only for checks: reads a script and says what is wrong with it.
+@export("numlab_check")
+pub fn numlab_check(input: [u8], mut output: [u8]) -> u32 {
+    let fault = ""
+    read_script(std.text.from_utf8_lossy(input), 0) catch { ExportProblem { message } => { fault = message; Vec.new<Node>() } }
+    write_json("\u{7b}\"error\":${quoted(fault)}\u{7d}", mut output)
+}

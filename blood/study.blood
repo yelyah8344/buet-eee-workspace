@@ -1,0 +1,716 @@
+namespace planner
+
+// Study progress, tutor sessions and session notes, what to study next, the course map,
+// the checks on answers about a book, and the figures and tables inside past questions.
+
+struct KeptClaim { words: str, from: Vec<u64> }
+struct MapNode { section: str, x: f64, y: f64 }
+struct LinePoint { x: f64, y: f64 }
+
+const NODE_W: f64 = 150.0
+const NODE_H: f64 = 46.0
+const COL_GAP: f64 = 46.0
+const ROW_STEP: f64 = 78.0
+const MAP_PAD: f64 = 28.0
+
+fn saved_progress(raw: std.json.Value) -> std.json.Value {
+    let progress = std.json.object()
+    if value_at(raw, "progress") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let status = values[i].as_str() ?? ""
+            if units_in(keys[i]) <= 60 && (status == "ready" || status == "review") { add_text(mut progress, keys[i], status) }
+        }
+    }
+    let roots = std.json.object()
+    let given = value_at(raw, "roots")
+    if given is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let folder = trimmed_first(given, keys[i], 400)
+            if term_code(keys[i]) && keys[i] != "L2T2" && !folder.is_empty() { add_text(mut roots, keys[i], folder) }
+        }
+    }
+    let out = std.json.object()
+    out.push("progress", progress.finish())
+    add_text(mut out, "root", trimmed_first(raw, "root", 400))
+    out.push("roots", roots.finish())
+    out.finish()
+}
+
+// Saved records are keyed by term/course/section. The host supplies the routes
+// in the loaded catalog, which can change independently of the application.
+fn known_study_rows(root: std.json.Value, raw: std.json.Value) -> std.json.Value {
+    if !has(root, "routes") { return raw.clone() }
+    let allowed = Set.new<str>()
+    for route in value_list(root, "routes") { allowed.insert(route.as_str() ?? "") }
+    let out = std.json.object()
+    if raw is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if allowed.contains(keys[i]) { out.push(keys[i], values[i].clone()) }
+        }
+    }
+    out.finish()
+}
+
+fn study_folder(root: std.json.Value) -> str {
+    let term = read_text(root, "term")
+    let base = read_text(root, "base")
+    if term == "L2T2" { return base }
+    let specific = read_text(value_at(root, "roots"), term)
+    if !specific.is_empty() { return specific }
+    if !base.contains("L2-T2") { return "" }
+    let name = if term_code(term) { "${term[0..2]}-${term[2..4]}" } else { term.clone() }
+    base.replace("L2-T2", name)
+}
+
+fn study_update(root: std.json.Value, raw: std.json.Value, folder: bool) -> std.json.Value {
+    let field = if folder { "roots" } else { "progress" }
+    let key = read_text(root, "key")
+    let value = if folder { trimmed_first(root, "value", 400) } else { read_text(root, "value") }
+    if !folder && !value.is_empty() && value != "ready" && value != "review" { return std.json.Value.Null }
+    let state = raw.clone()
+    if folder && key == "L2T2" {
+        put_text(mut state, "root", value)
+    } else {
+        let rows = std.json.object()
+        if value_at(raw, field) is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if keys[i] != key { rows.push(keys[i], values[i].clone()) }
+            }
+        }
+        if !value.is_empty() { add_text(mut rows, key, value) }
+        put_field(mut state, field, rows.finish())
+    }
+    state
+}
+
+@derive(std.Json)
+struct StudyCounts { total: u64, ready: u64, review: u64, open: u64 }
+
+fn study_counts(root: std.json.Value) -> StudyCounts {
+    let all = value_list(root, "statuses")
+    let counts = StudyCounts { total: all.len(), ready: 0, review: 0, open: 0 }
+    for item in all {
+        let status = item.as_str() ?? ""
+        if status == "ready" { counts.ready += 1 }
+        else if status == "review" { counts.review += 1 }
+        else if status.is_empty() { counts.open += 1 }
+    }
+    counts
+}
+
+fn study_prereqs(root: std.json.Value) -> std.json.Value {
+    let out = Vec.new<std.json.Value>()
+    for item in value_list(root, "needs") {
+        let name = item.as_str() ?? ""
+        let at = name.len()
+        while at > 0 && name.byte(at - 1) != 47 { at -= 1 }
+        let row = std.json.object()
+        add_text(mut row, "code", if at == 0 { read_text(root, "code") } else { name[0..at - 1].clone() })
+        add_text(mut row, "section", name[at..name.len()].clone())
+        out.push(row.finish())
+    }
+    row_values(out)
+}
+
+// ── Tutor sessions ──
+const STUDY_LIMIT: u64 = 10
+
+// Only bring the new transcript across the boundary, not all ten conversations.
+fn study_save(root: std.json.Value, raw: std.json.Value) -> std.json.Value {
+    let row = saved_session(raw)
+    if row.is_null() { return row }
+    let key = read_text(root, "key")
+    let keep = Vec.new<std.json.Value>()
+    for name in value_list(root, "keys") {
+        if (name.as_str() ?? "") != key { keep.push(name.clone()) }
+    }
+    while keep.len() >= STUDY_LIMIT { let _ = keep.remove(0) ?? std.json.Value.Null }
+    let out = std.json.object()
+    out.push("keep", row_values(keep))
+    out.push("record", row)
+    out.finish()
+}
+
+fn byte_cut(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let end = most
+    while end > 0 && s.byte(end) >= 128 && s.byte(end) < 192 { end -= 1 }
+    s[0..end].clone()
+}
+
+fn saved_session(raw: std.json.Value) -> std.json.Value {
+    let mode = read_text(raw, "mode")
+    if mode != "practice" && mode != "guided" { return std.json.Value.Null }
+    let messages = Vec.new<std.json.Value>()
+    for item in records_in(raw, "messages") {
+        let (role, content) = (read_text(item, "role"), read_text(item, "content"))
+        if (role != "user" && role != "assistant") || trim_wide(content).is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "role", role)
+        add_text(mut row, "content", byte_cut(content, 8192))
+        messages.push(row.finish())
+    }
+    if messages.is_empty() { return std.json.Value.Null }
+    let last = Vec.new<std.json.Value>()
+    let from = if messages.len() > 40 { messages.len() - 40 } else { 0 }
+    for i in from..messages.len() { last.push(messages[i].clone()) }
+    let out = std.json.object()
+    add_text(mut out, "mode", mode)
+    out.push("messages", row_values(last))
+    out.finish()
+}
+
+fn saved_study_sessions(raw: std.json.Value) -> std.json.Value {
+    let names = Vec.new<str>()
+    let rows = Vec.new<std.json.Value>()
+    if raw is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let row = saved_session(values[i])
+            if !row.is_null() { names.push(keys[i].clone()); rows.push(row) }
+        }
+    }
+    let out = std.json.object()
+    let from = if rows.len() > STUDY_LIMIT { rows.len() - STUDY_LIMIT } else { 0 }
+    for i in from..rows.len() { out.push(names[i], rows[i].clone()) }
+    out.finish()
+}
+
+// ── Session notes ──
+
+fn clean_note(entry: std.json.Value) -> std.json.Value {
+    let claims = Vec.new<KeptClaim>()
+    let seen = Set.new<str>()
+    for item in value_list(entry, "claims") {
+        let words = if item.as_str() is .Some(plain) { line_words(plain, 200) } else { one_line(item, "text", 200) }
+        let key = std.text.lower(words)
+        if words.is_empty() || seen.contains(key) { continue }
+        seen.insert(key)
+        let from = Vec.new<u64>()
+        for i in 0..claims.len() { from.push(i) }
+        let kept = Vec.new<u64>()
+        for link in value_list(item, "from") {
+            let at = if link.is_number() { link.as_f64() ?? -1.0 } else { -1.0 }
+            for i in from { if i.to_f64() == at && !kept.contains(i) { kept.push(i) } }
+        }
+        claims.push(KeptClaim { words, from: kept })
+    }
+    let unclear = Vec.new<str>()
+    for item in value_list(entry, "confusions") {
+        let words = line_words(item.as_str() ?? "", 200)
+        if !words.is_empty() && !unclear.contains(words) { unclear.push(words) }
+    }
+    if claims.is_empty() && unclear.is_empty() { return std.json.Value.Null }
+    let dropped = if claims.len() > 12 { claims.len() - 12 } else { 0 }
+    let rows = Vec.new<std.json.Value>()
+    for i in dropped..claims.len() {
+        let links = Vec.new<u64>()
+        for f in claims[i].from { if f >= dropped { links.push(f - dropped) } }
+        let row = std.json.object()
+        add_text(mut row, "text", claims[i].words)
+        put_json(mut row, "from", links)
+        rows.push(row.finish())
+    }
+    let last = Vec.new<str>()
+    let from = if unclear.len() > 6 { unclear.len() - 6 } else { 0 }
+    for i in from..unclear.len() { last.push(unclear[i].clone()) }
+    let out = std.json.object()
+    out.push("claims", row_values(rows))
+    put_json(mut out, "confusions", last)
+    add_text(mut out, "updated", long_text(entry, "updated", 30))
+    out.finish()
+}
+
+fn clean_notes(raw: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if raw is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let note = clean_note(values[i])
+            if !note.is_null() { out.push(keys[i], note) }
+        }
+    }
+    out.finish()
+}
+
+// Adds claims after the old ones. New confusions replace the old ones: the latest session says what is still unclear.
+fn add_note(root: std.json.Value) -> std.json.Value {
+    let old = value_at(root, "old")
+    let claims = value_list(old, "claims")
+    let offset = claims.len().to_f64()
+    for item in value_list(root, "claims") {
+        let row = std.json.object()
+        row.push("text", if is_record(item) { value_at(item, "text") } else { item.clone() })
+        let links = Vec.new<std.json.Value>()
+        for link in value_list(item, "from") { if link.is_number() { links.push(number_value((link.as_f64() ?? -1e6) + offset)) } }
+        row.push("from", row_values(links))
+        claims.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("claims", row_values(claims))
+    out.push("confusions", value_at(if is_list(root, "confusions") { root } else { old }, "confusions"))
+    add_text(mut out, "updated", read_text(root, "now"))
+    clean_note(out.finish())
+}
+
+fn claim_lines(note: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    let claims = value_list(note, "claims")
+    for i in 0..claims.len() { out.push("- ${read_text(claims[claims.len() - 1 - i], "text")}") }
+    out
+}
+
+// This topic's notes, newest claims first, then open confusions, then claims saved for what it builds on.
+fn known_words(root: std.json.Value) -> str {
+    let note = value_at(root, "note")
+    let lines = claim_lines(note)
+    let unclear = text_items(note, "confusions")
+    if !unclear.is_empty() { lines.push("Still unclear last time:") }
+    for words in unclear { lines.push("- $words") }
+    for earlier in value_list(root, "earlier") {
+        let claims = claim_lines(value_at(earlier, "note"))
+        if claims.is_empty() { continue }
+        lines.push("From prerequisite ${read_text(earlier, "name")}:")
+        for line in claims { lines.push(line.clone()) }
+    }
+    let kept = Vec.new<str>()
+    let size: u64 = 0
+    for line in lines {
+        let more = units_in(line)
+        if size + more + 1 > 1500 { break }
+        size += more + (if kept.is_empty() { 0 } else { 1 })
+        kept.push(line.clone())
+    }
+    std.text.join(kept, "\n")
+}
+
+// Lines the learner kept unchanged keep the tutor's links to earlier claims; edited lines lose them.
+fn reviewed_claims(root: std.json.Value) -> std.json.Value {
+    let texts = text_items(root, "texts")
+    let drafted = value_list(root, "drafted")
+    let names = Vec.new<str>()
+    for claim in drafted { names.push(read_text(claim, "text")) }
+    let out = Vec.new<std.json.Value>()
+    for i in 0..texts.len() {
+        let links = Vec.new<u64>()
+        if index_of(names, texts[i]) is .Some(at) {
+            for link in value_list(drafted[at], "from") {
+                let f = if link.is_number() { link.as_f64() ?? -1.0 } else { -1.0 }
+                for j in 0..names.len() { if j.to_f64() == f { if index_of(texts, names[j]) is .Some(place) { if place < i { links.push(place) } } } }
+            }
+        }
+        let row = std.json.object()
+        add_text(mut row, "text", texts[i])
+        put_json(mut row, "from", links)
+        out.push(row.finish())
+    }
+    row_values(out)
+}
+
+// ── What to study next ──
+
+// An unmarked topic with a lesson under way, then the first unmarked topic whose earlier topics are done,
+// then any unmarked one, then one to revise.
+fn next_topic(topics: Vec<std.json.Value>) -> Option<u64> {
+    let done = Set.new<str>()
+    for t in topics { if read_text(t, "status") == "ready" { done.insert(read_text(t, "section")) } }
+    let started: Option<u64> = .None
+    let latest = ""
+    let ready: Option<u64> = .None
+    let open: Option<u64> = .None
+    let revise: Option<u64> = .None
+    for i in 0..topics.len() {
+        let status = read_text(topics[i], "status")
+        if status == "review" && revise is .None { revise = .Some(i) }
+        if !status.is_empty() { continue }
+        if open is .None { open = .Some(i) }
+        let lesson = read_text(topics[i], "lesson")
+        if lesson > latest { latest = lesson; started = .Some(i) }
+        let clear = true
+        for need in text_items(topics[i], "needs") { clear = clear && done.contains(need) }
+        if clear && ready is .None { ready = .Some(i) }
+    }
+    if started is .Some(i) { return .Some(i) }
+    if ready is .Some(i) { return .Some(i) }
+    if open is .Some(i) { .Some(i) } else { revise }
+}
+
+// Reading files are numbered "07. Title.pdf"; a number can have several files.
+fn reading_files(root: std.json.Value) -> Vec<str> {
+    let wanted = number_or(root, "number", 0.0, 1e9, -1.0)
+    let out = Vec.new<str>()
+    for name in text_items(root, "files") {
+        let end: u64 = 0
+        while digit_byte(byte_at(name, end)) { end += 1 }
+        if end == 0 || byte_at(name, end) != 46 { continue }
+        let rest = after_text(name, end + 1)
+        if trim_wide("$rest|") != "$rest|" && decimal_number(name[0..end]) == .Some(wanted) { out.push(name.clone()) }
+    }
+    out
+}
+
+// ── Course map ──
+
+fn first_part(section: str) -> str { section.split(".")[0].clone() }
+fn pair_words(x: f64, y: f64) -> str { "${number_words(x)} ${number_words(y)}" }
+
+// Straight lines with rounded corners.
+fn rounded_path(points: Vec<LinePoint>) -> str {
+    let d = "M${pair_words(points[0].x, points[0].y)}"
+    for i in 1..(points.len() - 1) {
+        let (x, y) = (points[i].x, points[i].y)
+        let (bx, by) = (x - points[i - 1].x, y - points[i - 1].y)
+        let (nx, ny) = (points[i + 1].x - x, points[i + 1].y - y)
+        let a = std.f64.min(6.0, std.f64.sqrt(bx * bx + by * by) / 2.0)
+        let b = std.f64.min(6.0, std.f64.sqrt(nx * nx + ny * ny) / 2.0)
+        d = "${d}L${pair_words(x - sign_of(bx) * a, y - sign_of(by) * a)}Q${pair_words(x, y)} ${pair_words(x + sign_of(nx) * b, y + sign_of(ny) * b)}"
+    }
+    let last = points.len() - 1
+    "${d}L${pair_words(points[last].x, points[last].y)}"
+}
+
+fn near_nodes(from: MapNode, to: MapNode) -> bool { if from.x == to.x { to.y - from.y == ROW_STEP } else { to.x - from.x == NODE_W + COL_GAP } }
+
+// A line leaves the earlier topic's right edge and enters the later one's left edge, or drops between
+// neighbours in one column. Longer lines run in the gaps, so they never cross a box.
+fn map_line(from: MapNode, to: MapNode, lane: f64) -> str {
+    let (fy, ty, end) = (from.y + NODE_H / 2.0, to.y + NODE_H / 2.0, to.x - 2.0)
+    if from.x == to.x {
+        if near_nodes(from, to) { return "M${pair_words(from.x + NODE_W / 2.0, from.y + NODE_H)}L${pair_words(to.x + NODE_W / 2.0, to.y - 2.0)}" }
+        let gx = from.x - COL_GAP / 2.0 + 4.0 + lane * 5.0
+        return rounded_path([LinePoint { x: from.x, y: fy }, LinePoint { x: gx, y: fy }, LinePoint { x: gx, y: ty }, LinePoint { x: end, y: ty }].to_vec())
+    }
+    let sx = from.x + NODE_W
+    if near_nodes(from, to) { return "M${pair_words(sx, fy)}C${pair_words(sx + 24.0, fy)} ${pair_words(end - 24.0, ty)} ${pair_words(end, ty)}" }
+    let gx1 = sx + COL_GAP / 2.0 - 6.0 + lane * 6.0
+    let gx2 = to.x - COL_GAP / 2.0 + 6.0 - lane * 6.0
+    let cy = std.f64.min(from.y, to.y) - 9.0 - lane * 5.0
+    rounded_path([LinePoint { x: sx, y: fy }, LinePoint { x: gx1, y: fy }, LinePoint { x: gx1, y: cy }, LinePoint { x: gx2, y: cy }, LinePoint { x: gx2, y: ty }, LinePoint { x: end, y: ty }].to_vec())
+}
+
+// One column for each chapter, with a line from each topic to the ones that need it.
+fn course_map(topics: Vec<std.json.Value>) -> std.json.Value {
+    let chapters = Vec.new<str>()
+    let filled = Vec.new<f64>()
+    let nodes = Vec.new<MapNode>()
+    let rows = Vec.new<std.json.Value>()
+    let bottom = 0.0f64
+    for t in topics {
+        let section = read_text(t, "section")
+        let chapter = first_part(section)
+        let col = index_of(chapters, chapter) ?? chapters.len()
+        if col == chapters.len() { chapters.push(chapter); filled.push(0.0) }
+        let node = MapNode { section, x: MAP_PAD + col.to_f64() * (NODE_W + COL_GAP), y: MAP_PAD + filled[col] * ROW_STEP }
+        filled[col] += 1.0
+        bottom = std.f64.max(bottom, node.y)
+        let row = std.json.object()
+        put(mut row, "x", node.x)
+        put(mut row, "y", node.y)
+        rows.push(row.finish())
+        nodes.push(node)
+    }
+    // Each topic with long lines gets its own lane, so lines from different topics don't sit on top of each other.
+    let lanes = Map.new<u64, u64>()
+    let edges = Vec.new<std.json.Value>()
+    for t in 0..topics.len() {
+        for need in text_items(topics[t], "needs") {
+            let f = nodes.len()
+            for i in 0..nodes.len() { if f == nodes.len() && nodes[i].section == need { f = i } }
+            if f == nodes.len() { continue }
+            let lane: u64 = 0
+            if !near_nodes(nodes[f], nodes[t]) {
+                lane = lanes.get_cloned(f) ?? lanes.len() % 3
+                lanes.insert(f, lane)
+            }
+            let row = std.json.object()
+            put(mut row, "from", f.to_f64())
+            put(mut row, "to", t.to_f64())
+            add_text(mut row, "d", map_line(nodes[f], nodes[t], lane.to_f64()))
+            edges.push(row.finish())
+        }
+    }
+    let count = chapters.len().to_f64()
+    let out = std.json.object()
+    out.push("nodes", row_values(rows))
+    out.push("edges", row_values(edges))
+    put(mut out, "width", MAP_PAD * 2.0 + count * NODE_W + (count - 1.0) * COL_GAP)
+    put(mut out, "height", MAP_PAD * 2.0 + bottom + NODE_H + 14.0)
+    out.finish()
+}
+
+// ── Answers about a book or a photo ──
+
+fn check_attachment(root: std.json.Value) -> str fails { ExportProblem } {
+    let size = number_or(root, "size", 0.0, 1e15, 1e15)
+    let kind = read_text(root, "type")
+    if read_text(root, "mode") == "textbook" {
+        if kind != "application/pdf" || size > 209715200.0 { fail problem("Choose a PDF under 200 MB.") }
+        let first = whole_or(root, "first", 1.0, 1e15, 0.0)
+        let last = whole_or(root, "last", 1.0, 1e15, 0.0)
+        if first < 1.0 || last < first || last - first > 3.0 { fail problem("Choose one to four consecutive PDF pages.") }
+    } else if (kind != "image/png" && kind != "image/jpeg") || size > 26214400.0 { fail problem("Choose a PNG or JPEG under 25 MB or a PDF under 200 MB.") }
+    "true"
+}
+
+// The page numbers written as [p. 12] in an answer.
+fn tagged_pages(answer: str) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    let s = std.text.ascii_lower_str(answer)
+    let from: u64 = 0
+    while text_place(s, "[p.", from) is .Some(at) {
+        from = at + 3
+        let rest = after_text(s, from)
+        let close = text_place(rest, "]", 0) ?? 0
+        if close == 0 { continue }
+        let spaced = "${rest[0..close]}|"
+        let shown = trim_wide(spaced)
+        let digits = shown.len() > 1
+        for i in 0..(shown.len() - 1) { digits = digits && digit_byte(shown.byte(i)) }
+        if digits { out.push(decimal_number(shown[0..(shown.len() - 1)]) ?? 0.0) }
+    }
+    out
+}
+
+fn book_answer(raw: std.json.Value, pages: Vec<std.json.Value>, answer: str) -> std.json.Value fails { ExportProblem } {
+    let kept = Vec.new<std.json.Value>()
+    let known = Vec.new<f64>()
+    let seen = Set.new<str>()
+    let given = value_list(raw, "citations")
+    for i in 0..given.len() {
+        if i >= 12 { break }
+        let quote = read_text(given[i], "quote")
+        let page = number_or(given[i], "page", -1e9, 1e9, -1e10)
+        if units_in(quote) < 8 { continue }
+        let found = false
+        for p in pages { if number_or(p, "page", -1e9, 1e9, -2e10) == page { found = read_text(p, "content").contains(quote) } }
+        let key = "${number_words(page)}|$quote"
+        if !found || seen.contains(key) { continue }
+        seen.insert(key)
+        known.push(page)
+        let row = std.json.object()
+        put(mut row, "page", page)
+        add_text(mut row, "quote", quote)
+        kept.push(row.finish())
+    }
+    let tagged = tagged_pages(answer)
+    let good = !answer.is_empty() && !kept.is_empty() && !tagged.is_empty()
+    for page in tagged { good = good && known.contains(page) }
+    if !good { fail problem("The tutor did not return verifiable quotes from the selected pages. Try a more specific question or a different page range.") }
+    let out = std.json.object()
+    add_text(mut out, "answer", answer)
+    out.push("citations", row_values(kept))
+    out.finish()
+}
+
+fn study_answer(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let raw = value_at(root, "raw")
+    let mode = read_text(root, "mode")
+    let answer = trimmed_first(raw, "response", 12000)
+    if mode == "textbook" { return book_answer(raw, value_list(root, "pages"), answer)? }
+    let out = std.json.object()
+    if mode == "practice" {
+        let wanted = whole_or(root, "count", 0.0, 1000.0, 0.0)
+        let rows = Vec.new<std.json.Value>()
+        let given = value_list(raw, "exercises")
+        for i in 0..given.len() {
+            let (question, solution) = (trimmed_first(given[i], "question", 2800), trimmed_first(given[i], "solution", 4200))
+            if i.to_f64() >= wanted || question.is_empty() || solution.is_empty() { continue }
+            let row = std.json.object()
+            add_text(mut row, "question", question)
+            add_text(mut row, "solution", solution)
+            rows.push(row.finish())
+        }
+        if rows.len().to_f64() != wanted { fail problem("The tutor returned an incomplete practice set. Try again.") }
+        out.push("exercises", row_values(rows))
+        return out.finish()
+    }
+    if answer.is_empty() { fail problem("The tutor returned no answer. Try again or select another tutor in Settings.") }
+    add_text(mut out, "answer", answer)
+    out.finish()
+}
+
+// ── Past questions ──
+
+// The session an exam name starts with, such as 2023-24.
+fn exam_session(exam: str) -> str {
+    if exam.len() < 7 { return "" }
+    for i in 0..7 { if !(if i == 4 { exam.byte(i) == 45 } else { digit_byte(exam.byte(i)) }) { return "" } }
+    let rest = after_text(exam, 7)
+    if rest.is_empty() || trim_wide("$rest|") != "$rest|" { exam[0..7].clone() } else { "" }
+}
+
+// The cells of a line. A bar inside \( \) or \[ \] maths is not a cell break.
+fn line_cells(line: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let depth: u64 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let next = byte_at(line, i + 1)
+        if b == 92 && (next == 40 || next == 91) { depth += 1; i += 1 }
+        else if b == 92 && (next == 41 || next == 93) { if depth > 0 { depth -= 1 }; i += 1 }
+        else if b == 124 && depth == 0 { out.push(trim_wide(line[from..i])); from = i + 1 }
+        i += 1
+    }
+    out.push(trim_wide(line[from..line.len()]))
+    out
+}
+
+fn table_line(line: str) -> bool { (line.contains(" | ") || line.starts_with("| ")) && line_cells(line).len() > 1 }
+
+// Splits plain text into text and tables: two or more lines of cells in a row.
+fn add_tables(mut out: Vec<std.json.Value>, words: str) {
+    let lines = words.split("\n")
+    let plain = Vec.new<str>()
+    let i: u64 = 0
+    while i < lines.len() {
+        let j = i
+        while j < lines.len() && table_line(lines[j]) { j += 1 }
+        if j - i < 2 { plain.push(lines[i].clone()); i += 1; continue }
+        if !plain.is_empty() { out.push(text(std.text.join(plain, "\n"))); plain = Vec.new<str>() }
+        let rows = Vec.new<Vec<str>>()
+        for k in i..j { rows.push(line_cells(lines[k])) }
+        let row = std.json.object()
+        put_json(mut row, "rows", rows)
+        out.push(row.finish())
+        i = j
+    }
+    if !plain.is_empty() { out.push(text(std.text.join(plain, "\n"))) }
+}
+
+fn add_words(mut out: Vec<std.json.Value>, words: str, tables: bool) {
+    if words.is_empty() { return }
+    if tables { add_tables(mut out, words) } else { out.push(text(words)) }
+}
+
+// Splits a question into text and its figures, written as [[fig:EEE207/a.svg|Caption]].
+fn question_parts(words: str, tables: bool) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    let last: u64 = 0
+    let from: u64 = 0
+    while text_place(words, "[[fig:", from) is .Some(at) {
+        from = at + 1
+        let start = at + 6
+        let end = start
+        while end < words.len() && (letter_byte(words.byte(end)) || digit_byte(words.byte(end)) || words.byte(end) == 95 || (words.byte(end) >= 45 && words.byte(end) <= 47)) { end += 1 }
+        let name = words[start..end].clone()
+        if name.len() < 5 || !name.ends_with(".svg") { continue }
+        let caption = ""
+        let close = end
+        if byte_at(words, end) == 124 {
+            let .Some(found) = text_place(words, "]]", end) else { continue }
+            caption = words[(end + 1)..found].clone()
+            close = found
+        } else if text_place(words, "]]", end) != .Some(end) { continue }
+        if caption.contains("\n") || caption.contains("\r") { continue }
+        let stop = at
+        while stop > last && words.byte(stop - 1) == 10 { stop -= 1 }
+        add_words(mut out, words[last..stop].clone(), tables)
+        last = close + 2
+        if byte_at(words, last) == 10 { last += 1 }
+        from = last
+        if name.contains("..") { continue }
+        let row = std.json.object()
+        add_text(mut row, "src", "assets/term-figures/$name")
+        add_text(mut row, "caption", caption)
+        out.push(row.finish())
+    }
+    add_words(mut out, after_text(words, last), tables)
+    out
+}
+
+// Question text is inspected once per lazy-loaded course. Return offsets into
+// the original assets so filtering never copies the answers or figures.
+@derive(std.Json)
+struct BankRow { at: u64, chapter: u64, section: str, year: str }
+@derive(std.Json)
+struct BankLesson { section: str, title: str, count: u64 }
+@derive(std.Json)
+struct BankChapter { index: u64, label: str, lessons: Vec<BankLesson> }
+@derive(std.Json)
+struct BankIndex {
+    chapters: Vec<BankChapter>
+    totals: Vec<u64>
+    total: u64
+    years: Vec<str>
+    rows: Vec<BankRow>
+}
+
+fn bank_index(root: std.json.Value) -> BankIndex {
+    let out = BankIndex { chapters: Vec.new<BankChapter>(), totals: Vec.new<u64>(), total: 0, years: Vec.new<str>(), rows: Vec.new<BankRow>() }
+    let offset: u64 = 0
+    for item in records_in(root, "chapters") {
+        let index = out.chapters.len() + 1
+        let lessons = Vec.new<BankLesson>()
+        let total: u64 = 0
+        for lesson in records_in(item, "lessons") {
+            let section = read_text(lesson, "id")
+            let before = out.rows.len()
+            for q in value_list(lesson, "questions") {
+                let at = offset
+                offset += 1
+                if trim_wide(read_text(q, "q")).is_empty() { continue }
+                let year = exam_session(read_text(q, "exam"))
+                if !year.is_empty() && !out.years.contains(year) { out.years.push(year.clone()) }
+                out.rows.push(BankRow { at, chapter: index, section: section.clone(), year })
+            }
+            let count = whole_or(lesson, "count", 0.0, 1e9, (out.rows.len() - before).to_f64()).to_u64()
+            total += count
+            lessons.push(BankLesson { section, title: read_text(lesson, "title"), count })
+        }
+        out.total += total
+        out.totals.push(total)
+        out.chapters.push(BankChapter { index, label: read_text(item, "label"), lessons })
+    }
+    out.years.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+fn bank_matches(root: std.json.Value) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let section = read_text(root, "section")
+    let year = read_text(root, "year")
+    let chapter = value_at(root, "chapter").as_f64() ?? -1.0
+    for row in records_in(root, "rows") {
+        if chapter != 0.0 && chapter != (value_at(row, "chapter").as_f64() ?? 0.0) { continue }
+        if !section.is_empty() && read_text(row, "section") != section { continue }
+        if !year.is_empty() && read_text(row, "year") != year { continue }
+        out.push((value_at(row, "at").as_f64() ?? 0.0).to_u64())
+    }
+    out
+}
+
+fn study_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let raw = value_at(root, "raw")
+    match read_text(root, "op") {
+        "bank" => std.json.encode(bank_index(root)),
+        "matches" => std.json.encode(bank_matches(root)),
+        "progress" => saved_progress(raw).encode(),
+        "save" => study_save(root, raw).encode(),
+        "folder" => text(study_folder(root)).encode(),
+        "setFolder" => study_update(root, raw, true).encode(),
+        "setProgress" => study_update(root, raw, false).encode(),
+        "counts" => std.json.encode(study_counts(root)),
+        "prereqs" => study_prereqs(root).encode(),
+        "sessions" => saved_study_sessions(known_study_rows(root, raw)).encode(),
+        "notes" => clean_notes(known_study_rows(root, raw)).encode(),
+        "note" => add_note(root).encode(),
+        "known" => text(known_words(root)).encode(),
+        "reviewed" => reviewed_claims(root).encode(),
+        "next" => if next_topic(value_list(root, "topics")) is .Some(i) { "$i" } else { "null" },
+        "reading" => std.json.encode(reading_files(root)),
+        "map" => course_map(value_list(root, "topics")).encode(),
+        "attachment" => check_attachment(root)?,
+        "answer" => study_answer(root)?.encode(),
+        _ => row_values(question_parts(read_text(root, "text"), true_flag(root, "tables"))).encode()
+    }
+}
+
+@export("study_tool")
+pub fn study_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = study_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

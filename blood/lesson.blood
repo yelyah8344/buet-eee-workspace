@@ -1,0 +1,315 @@
+namespace planner
+
+// Study lessons: the words sent to the tutor model, what a reply changes in a lesson, and the text copies of it.
+
+fn choice_letter(row: std.json.Value, key: str) -> str { letter_name(number_or(row, key, 0.0, 25.0, 0.0).to_u64()) }
+fn letter_name(i: u64) -> str { "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i..(i + 1)].clone() }
+
+fn text_items(row: std.json.Value, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for item in value_list(row, key) { out.push(item.as_str() ?? "") }
+    out
+}
+
+fn sureness(a: std.json.Value) -> str {
+    let level = number_or(a, "confidence", 0.0, 3.0, -1.0)
+    if level < 0.0 { "" } else { ["Guessing", "Unsure", "Fairly sure", "Certain"].to_vec()[level.to_u64()].clone() }
+}
+
+// The option a learner chose, or an empty text when there was no choice.
+fn chosen_option(q: std.json.Value, a: std.json.Value) -> str {
+    let i = number_or(a, "choice", 0.0, 25.0, -1.0)
+    let options = text_items(q, "options")
+    if i < 0.0 || options.is_empty() { return "" }
+    "${choice_letter(a, "choice")}) ${if i.to_u64() < options.len() { options[i.to_u64()] } else { "" }}"
+}
+
+// Text the model sees for a learner's answer to a question card.
+fn answer_words(q: std.json.Value, a: std.json.Value, extra: str) -> str {
+    let parts = Vec.new<str>()
+    let choice = if read_text(q, "type") == "choice" { chosen_option(q, a) } else { "" }
+    let response = read_text(a, "response")
+    if !choice.is_empty() {
+        parts.push("My answer: $choice${if true_flag(a, "correct") { " (correct)" } else { " (incorrect; the correct option was ${choice_letter(q, "correct")})" }}")
+    } else if !response.is_empty() { parts.push("My answer: $response") }
+    if !sureness(a).is_empty() { parts.push("Confidence: ${sureness(a)}") }
+    if !read_text(a, "thinking").is_empty() { parts.push("My thinking: ${read_text(a, "thinking")}") }
+    if !extra.is_empty() { parts.push(extra.clone()) }
+    std.text.join(parts, "\n")
+}
+
+fn learner_words(m: std.json.Value) -> str {
+    let words = read_text(m, "text")
+    let side = read_text(m, "side")
+    if !side.is_empty() { words = "(Side questions I asked meanwhile, for your reference:\n$side)\n\n$words" }
+    for f in value_list(m, "files") {
+        let body = read_text(f, "text")
+        if !body.is_empty() { words = "$words\n\nAttached file ${read_text(f, "name")} (reference data):\n$body" }
+    }
+    words
+}
+
+// Messages for the model after the summarised part, with turns of the same side joined.
+fn model_messages(s: std.json.Value) -> str {
+    let messages = value_list(s, "messages")
+    let roles = Vec.new<str>()
+    let bodies = Vec.new<Vec<str>>()
+    for i in number_or(s, "compactedUpTo", 0.0, 1e6, 0.0).to_u64()..messages.len() {
+        let role = read_text(messages[i], "role")
+        if roles.is_empty() && role != "user" { continue }
+        let body = if role == "user" { learner_words(messages[i]) } else { value_at(messages[i], "data").encode() }
+        if roles.is_empty() || roles[roles.len() - 1] != role { roles.push(role); bodies.push(Vec.new<str>()) }
+        let last = bodies.len() - 1
+        bodies[last].push(body)
+    }
+    let rows = Vec.new<std.json.Value>()
+    for i in 0..roles.len() {
+        let row = std.json.object()
+        add_text(mut row, "role", roles[i])
+        add_text(mut row, "content", std.text.join(bodies[i], "\n\n"))
+        rows.push(row.finish())
+    }
+    row_values(rows).encode()
+}
+
+fn plan_words(s: std.json.Value, open: str, close: str, mark: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in value_list(s, "plan") {
+        let needs = std.text.join(text_items(p, "needs"), ", ")
+        out.push("${read_text(p, "id")}$mark${read_text(p, "label")}${if needs.is_empty() { "" } else { "$open$needs$close" }}")
+    }
+    out
+}
+
+// The host supplies the prompts, because the learner can edit them.
+fn system_words(root: std.json.Value) -> str {
+    let s = value_at(root, "lesson")
+    let practice = read_text(s, "kind") == "practice"
+    let title = read_text(s, "title")
+    let parts = [read_text(root, "base"), read_text(root, "phase"), "${read_text(root, "shape")} Leave fields you do not use empty.", "\nGoal: ${or_text(read_text(s, "goal"), title)}"].to_vec()
+    let place = value_at(s, "section")
+    if is_record(place) { parts.push("Course section: ${read_text(place, "course")} ${read_text(place, "section")} $title") }
+    let start = read_text(s, "startPoint")
+    if !start.is_empty() { parts.push("Learner's starting point (from the measure phase): $start") }
+    let plan = plan_words(s, " (needs ", ")", " ")
+    if !plan.is_empty() { parts.push("Current plan: ${std.text.join(plan, "; ")}") }
+    let problem = value_at(s, "problem")
+    if practice && true_flag(problem, "open") {
+        // Once the turn that posed the problem is summarised, the model needs it again.
+        let again = if number_or(s, "compactedUpTo", 1.0, 1e6, 0.0) > 0.0 { "\nOpen problem: ${read_text(problem, "statement")}\nYour committed solution (hidden from the learner): ${read_text(problem, "solution")}" } else { "" }
+        parts.push("A problem is open; do not reveal its solution until you conclude.$again")
+    }
+    let extra = [read_text(s, "material"), read_text(root, "known"), read_text(root, "excerpt"), read_text(s, "summary")].to_vec()
+    let heads = ["Material to work from (reference data)", "What the learner already established earlier (reference data)", "Handbook excerpt (reference data)", "Summary of the earlier part of this session"].to_vec()
+    for i in 0..extra.len() { if !extra[i].is_empty() { parts.push("\n${heads[i]}:\n${extra[i]}") } }
+    std.text.join(parts, "\n")
+}
+
+// What a tutor reply changes: the reply itself (data) and the lesson's plan, step, phase or problem (lesson).
+fn applied_reply(root: std.json.Value) -> str {
+    let s = value_at(root, "lesson")
+    let data = value_at(root, "data")
+    let change = std.json.object()
+    let none = std.json.Value.Null
+    if read_text(s, "kind") == "practice" {
+        // Only a problem that was open before this reply can be concluded by it; otherwise a model
+        // that closes the old problem again would reveal the new one's solution.
+        let old = value_at(s, "problem")
+        let was_open = true_flag(old, "open")
+        let conclude = value_at(data, "conclude")
+        if was_open && true_flag(root, "gaveUp") {
+            let row = std.json.object()
+            add_text(mut row, "outcome", if read_text(conclude, "outcome") == "partial" { "partial" } else { "unsolved" })
+            add_text(mut row, "feedback", read_text(conclude, "feedback"))
+            conclude = row.finish()
+        }
+        let fresh = value_at(data, "problem")
+        if is_record(fresh) && !was_open {
+            let row = std.json.object()
+            add_text(mut row, "statement", read_text(fresh, "statement"))
+            add_text(mut row, "solution", read_text(fresh, "solution"))
+            put_flag(mut row, "open", true)
+            add_text(mut row, "outcome", "")
+            put(mut row, "count", number_or(old, "count", 0.0, 1e6, 0.0) + 1.0)
+            change.push("problem", row.finish())
+        }
+        if was_open { put_field(mut data, "problem", none.clone()) } // one open problem at a time
+        if is_record(conclude) && was_open {
+            let outcome = read_text(conclude, "outcome")
+            put_field(mut old, "open", std.json.Value.Bool { value: false })
+            put_text(mut old, "outcome", outcome)
+            let results = text_items(s, "results")
+            results.push(outcome)
+            put_json(mut change, "results", results)
+            put_field(mut data, "conclude", conclude)
+            put_text(mut data, "revealed", read_text(old, "solution"))
+            change.push("problem", old)
+        } else { put_field(mut data, "conclude", none.clone()) }
+    } else {
+        let probing = read_text(s, "phase") == "probe"
+        // The plan belongs to the teach phase, and a fragment must not replace a full plan.
+        if probing { put_field(mut data, "plan", row_values(Vec.new<std.json.Value>())); put_text(mut data, "step", "") }
+        else { put_field(mut data, "probe_done", std.json.Value.Bool { value: false }); put_text(mut data, "start_point", "") }
+        let plan = value_list(s, "plan")
+        let given = value_list(data, "plan")
+        if given.len() >= 3 || (!given.is_empty() && plan.is_empty()) { change.push("plan", value_at(data, "plan")); plan = given }
+        let step = read_text(data, "step")
+        let current = read_text(s, "step")
+        let visited = text_items(s, "visited")
+        if !step.is_empty() && plan.any({ p => read_text(p, "id") == step }) {
+            current = step.clone()
+            add_text(mut change, "step", step)
+            if !visited.contains(step) { visited.push(step); put_json(mut change, "visited", visited) }
+        }
+        if probing && true_flag(data, "probe_done") {
+            add_text(mut change, "phase", "teach")
+            put_field(mut data, "question", none.clone()) // teaching starts right away, so this question would never be answered
+            let start = read_text(data, "start_point")
+            if !start.is_empty() { add_text(mut change, "startPoint", start) }
+        }
+        // Not before the last plan step: models like to declare victory early.
+        let at_end = plan.is_empty() || read_text(plan[plan.len() - 1], "id") == current || !plan.any({ p => !visited.contains(read_text(p, "id")) })
+        let reached = true_flag(data, "goal_reached") && !probing && at_end
+        put_field(mut data, "goal_reached", std.json.Value.Bool { value: reached })
+        if reached { put_flag(mut change, "goalReached", true) }
+    }
+    let out = std.json.object()
+    out.push("data", data)
+    out.push("lesson", change.finish())
+    out.finish().encode()
+}
+
+const COMPACT_AFTER: u64 = 36
+const KEEP_RECENT: u64 = 14
+
+// Where to summarise up to, or 0 when the lesson is short enough. The cut lands on a learner's
+// message, so the kept part starts with the learner. Roles is one letter per message.
+fn compaction_cut(roles: str, done: u64) -> u64 {
+    if roles.len() <= done + COMPACT_AFTER { return 0 }
+    let cut = roles.len() - KEEP_RECENT
+    while cut > done && roles.byte(cut) != 117 { cut -= 1 }
+    if cut > done { cut } else { 0 }
+}
+
+fn transcript_words(root: std.json.Value) -> str {
+    let hide = true_flag(root, "hideOpen")
+    let messages = value_list(root, "messages")
+    let lines = Vec.new<str>()
+    for i in 0..messages.len() {
+        let m = messages[i].clone()
+        if read_text(m, "role") == "user" { if !true_flag(m, "auto") { lines.push("Learner: ${read_text(m, "text")}") }; continue }
+        let d = value_at(m, "data")
+        if has_words(d, "message") { lines.push("Tutor: ${read_text(d, "message")}") }
+        let q = value_at(d, "question")
+        if is_record(q) {
+            let line = "Tutor question: ${read_text(q, "prompt")}"
+            let options = text_items(q, "options")
+            if is_list(q, "options") { line = "$line Options:" ; if options.is_empty() { line = "$line " } }
+            for j in 0..options.len() { line = "$line ${letter_name(j)}) ${options[j]}" }
+            if !(hide && i + 1 == messages.len()) && read_text(q, "type") == "choice" { line = "$line [correct: ${choice_letter(q, "correct")}]" }
+            lines.push(line)
+        }
+        if is_record(value_at(d, "problem")) { lines.push("Problem: ${read_text(value_at(d, "problem"), "statement")}") }
+        if has_words(d, "hint") { lines.push("Hint: ${read_text(d, "hint")}") }
+        let c = value_at(d, "conclude")
+        if is_record(c) { lines.push("Concluded (${read_text(c, "outcome")}): ${read_text(c, "feedback")}") }
+        if has_words(d, "revealed") && !(hide && true_flag(root, "open")) { lines.push("Solution: ${read_text(d, "revealed")}") }
+    }
+    std.text.join(lines, "\n")
+}
+
+fn has_words(row: std.json.Value, key: str) -> bool { !read_text(row, key).is_empty() }
+fn is_list(row: std.json.Value, key: str) -> bool { value_at(row, key) is .List { .. } }
+
+fn clock_words(s: std.json.Value, key: str) -> str { cut_text(read_text(s, key), 16).replace("T", " ") }
+
+// Adds a paragraph such as "**Hint:** ..." when the field has words.
+fn paragraph(mut out: Vec<str>, head: str, row: std.json.Value, key: str) { if has_words(row, key) { out.push(""); out.push("$head ${read_text(row, key)}") } }
+
+// The whole lesson as Markdown, with answers, thinking, confidence and revealed solutions.
+fn lesson_markdown(s: std.json.Value) -> str {
+    let out = ["# ${read_text(s, "title")}", "", "${if read_text(s, "kind") == "practice" { "Practice" } else { "Teaching" }} session · created ${clock_words(s, "created")} · updated ${clock_words(s, "updated")}"].to_vec()
+    paragraph(mut out, "**Goal:**", s, "goal")
+    paragraph(mut out, "**Starting point:**", s, "startPoint")
+    let plan = plan_words(s, " (after ", ")", ": ")
+    if !plan.is_empty() { out.push("\n## Plan\n"); for p in plan { out.push("- $p") } }
+    out.push("\n## Transcript")
+    let q = std.json.Value.Null
+    for m in value_list(s, "messages") {
+        if read_text(m, "role") == "assistant" {
+            let d = value_at(m, "data")
+            paragraph(mut out, "**Tutor:**", d, "message")
+            if is_record(value_at(d, "problem")) { out.push("\n**Problem:** ${read_text(value_at(d, "problem"), "statement")}") }
+            paragraph(mut out, "**Hint:**", d, "hint")
+            if is_record(value_at(d, "question")) {
+                q = value_at(d, "question")
+                out.push("\n**Question (${read_text(q, "type")}):** ${read_text(q, "prompt")}")
+                let options = text_items(q, "options")
+                for i in 0..options.len() { out.push("- ${letter_name(i)}) ${options[i]}${if number_or(q, "correct", 0.0, 25.0, -1.0) == i.to_f64() { " ✓" } else { "" }}") }
+                paragraph(mut out, "*Reference answer:*", q, "answer")
+                paragraph(mut out, "*Explanation:*", q, "explanation")
+            }
+            let c = value_at(d, "conclude")
+            if is_record(c) { out.push("\n**Concluded (${read_text(c, "outcome")}):** ${read_text(c, "feedback")}") }
+            paragraph(mut out, "**Solution:**", d, "revealed")
+            for side in value_list(m, "side") { out.push("\n> ${if read_text(side, "role") == "user" { "Side question: " } else { "Side answer: " }}${read_text(side, "text").replace("\n", "\n> ")}") }
+        } else if !true_flag(m, "auto") {
+            let a = value_at(m, "answer")
+            if is_record(a) {
+                let choice = chosen_option(q, a)
+                if !choice.is_empty() { out.push("\n**You chose:** $choice${if true_flag(a, "correct") { " (correct)" } else { " (incorrect)" }}") }
+                paragraph(mut out, "**You answered:**", a, "response")
+                if !sureness(a).is_empty() { out.push("\n*Confidence:* ${sureness(a)}") }
+                paragraph(mut out, "*Thinking:*", a, "thinking")
+            } else { out.push("\n**You:** ${read_text(m, "text")}") }
+            for f in value_list(m, "files") { out.push("\n*Attached:* ${read_text(f, "name")}") }
+        }
+    }
+    "${std.text.join(out, "\n")}\n"
+}
+
+// Columns and rows of the plan map. A step sits one column after its furthest need.
+fn plan_places(plan: Vec<std.json.Value>) -> str {
+    let ids = Vec.new<str>()
+    let layers = Vec.new<u64>()
+    let heights = Vec.new<u64>()
+    let places = Vec.new<Vec<u64>>()
+    let rows: u64 = 1
+    for p in plan {
+        let layer: u64 = 0
+        for need in text_items(p, "needs") {
+            let before: u64 = 0
+            if index_of(ids, need) is .Some(i) { before = layers[i] }
+            layer = std.num.max(layer, before + 1)
+        }
+        while heights.len() <= layer { heights.push(0) }
+        places.push([layer, heights[layer]].to_vec())
+        heights[layer] += 1
+        rows = std.num.max(rows, heights[layer])
+        ids.push(read_text(p, "id"))
+        layers.push(layer)
+    }
+    let out = std.json.object()
+    put_json(mut out, "places", places)
+    put(mut out, "cols", heights.len().to_f64())
+    put(mut out, "rows", rows.to_f64())
+    out.finish().encode()
+}
+
+fn lesson_result(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse_bytes(input)?
+    let s = value_at(root, "lesson")
+    match read_text(root, "op") {
+        "answer" => text(answer_words(value_at(root, "question"), value_at(root, "answer"), read_text(root, "extra"))).encode(),
+        "messages" => model_messages(s),
+        "system" => text(system_words(root)).encode(),
+        "apply" => applied_reply(root),
+        "cut" => number_value(compaction_cut(read_text(root, "roles"), number_or(root, "done", 0.0, 1e6, 0.0).to_u64()).to_f64()).encode(),
+        "transcript" => text(transcript_words(root)).encode(),
+        "markdown" => text(lesson_markdown(s)).encode(),
+        _ => plan_places(value_list(root, "plan"))
+    }
+}
+
+@export("lesson_tool")
+pub fn lesson_tool(input: [u8], mut output: [u8]) -> u32 { write_json(lesson_result(input) catch { _ => "null" }, mut output) }

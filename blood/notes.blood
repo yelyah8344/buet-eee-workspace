@@ -1,0 +1,216 @@
+namespace planner
+
+// Course notebooks: cleaning saved pages, saving a page with its earlier versions, and removing one.
+
+const MOST_PAGES: u64 = 120
+const LONGEST_BODY: u64 = 16000
+const LONGEST_NOTES: u64 = 480000
+const MOST_VERSIONS: u64 = 8
+const LONGEST_HISTORY: u64 = 300000
+const MOST_INK_POINTS: u64 = 2500
+const LONGEST_INK: u64 = 320000
+
+// Sources and sketches are kept as JSON, ready to write.
+struct NotePage {
+    id: str, title: str, sem: str, course: str, body: str, source: str, links: Vec<str>, ink: str,
+    updated: str, created: str, history: Vec<NotePage>
+}
+
+fn page_field(row: std.json.Value, key: str, limit: u64) -> str { cut_text(trim_wide(read_text(row, key)), limit) }
+
+fn note_source(raw: std.json.Value) -> str {
+    let (id, label) = (page_field(raw, "id", 100), page_field(raw, "label", 160))
+    if id.is_empty() || label.is_empty() { return "null" }
+    let kind = read_text(raw, "type")
+    if kind == "lesson" { return "\u{7b}\"type\":\"lesson\",\"id\":${quoted(id)},\"label\":${quoted(label)}\u{7d}" }
+    let page = value_at(raw, "page").as_f64() ?? 0.0
+    if kind != "pdf" || !whole_f64(page) || page < 1.0 || page > 9007199254740991.0 { return "null" }
+    "\u{7b}\"type\":\"pdf\",\"id\":${quoted(id)},\"label\":${quoted(label)},\"page\":${number_words(page)}\u{7d}"
+}
+
+fn half_up(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+// Whole positions on a 1000 by 560 sheet, and the pen's pressure to two places.
+fn clean_ink(raw: std.json.Value) -> str {
+    let strokes = Vec.new<str>()
+    let left = MOST_INK_POINTS
+    for stroke in list_items(raw) {
+        if left == 0 { break }
+        let points = Vec.new<str>()
+        let given = value_list(stroke, "points")
+        for i in 0..std.num.min(left, given.len()) {
+            let point = list_items(given[i])
+            if point.len() != 3 { continue }
+            let (x, y, force) = (point[0].as_f64() ?? -1.0, point[1].as_f64() ?? -1.0, point[2].as_f64() ?? -1.0)
+            if !(x >= 0.0 && x <= 1000.0 && y >= 0.0 && y <= 560.0 && force >= 0.0 && force <= 1.0) { continue }
+            points.push("[${number_words(half_up(x))},${number_words(half_up(y))},${number_words(half_up(force * 100.0) / 100.0)}]")
+        }
+        if points.is_empty() { continue }
+        left -= points.len()
+        strokes.push("\u{7b}\"points\":[${std.text.join(points, ",")}]\u{7d}")
+    }
+    "[${std.text.join(strokes, ",")}]"
+}
+
+fn clean_page(raw: std.json.Value, id: str) -> Option<NotePage> {
+    let title = page_field(raw, "title", 120)
+    let sem = read_text(raw, "sem")
+    if id.is_empty() || title.is_empty() || !like(sem, "^L[1-4]T[12]\u{24}") { return .None }
+    let links = Vec.new<str>()
+    for entry in value_list(raw, "links") {
+        let link = cut_text(trim_wide(entry.as_str() ?? ""), 100)
+        if links.len() < 30 && !link.is_empty() && link != id && !links.contains(link) { links.push(link) }
+    }
+    .Some(NotePage {
+        id: id.clone(), title, sem, course: page_field(raw, "course", 32), body: cut_text(read_text(raw, "body"), LONGEST_BODY),
+        source: note_source(value_at(raw, "source")), links, ink: clean_ink(value_at(raw, "ink")),
+        updated: page_field(raw, "updated", 28), created: page_field(raw, "created", 28), history: Vec.new<NotePage>()
+    })
+}
+
+// What a page says, without its dates.
+fn page_content(page: NotePage) -> str {
+    "\"title\":${quoted(page.title)},\"sem\":${quoted(page.sem)},\"course\":${quoted(page.course)},\"body\":${quoted(page.body)},\"source\":${page.source},\"links\":${std.json.encode(page.links)},\"ink\":${page.ink}"
+}
+fn version_json(page: NotePage) -> str { "\u{7b}${page_content(page)},\"updated\":${quoted(page.updated)}\u{7d}" }
+
+fn pages_json(pages: Vec<NotePage>) -> str {
+    let out = Vec.new<str>()
+    for page in pages {
+        let versions = Vec.new<str>()
+        for old in page.history { versions.push(version_json(old)) }
+        out.push("\u{7b}\"id\":${quoted(page.id)},${page_content(page)},\"updated\":${quoted(page.updated)},\"created\":${quoted(page.created)},\"history\":[${std.text.join(versions, ",")}]\u{7d}")
+    }
+    "\u{7b}\"notes\":[${std.text.join(out, ",")}]\u{7d}"
+}
+
+// Keeps the newest versions across all pages, without using up the room for the pages themselves.
+fn limit_history(mut pages: Vec<NotePage>) {
+    let all = Vec.new<(u64, u64, str)>()
+    for p in 0..pages.len() { for v in 0..pages[p].history.len() { all.push((p, v, pages[p].history[v].updated.clone())) } }
+    all.sort_by(|a, b| b.2.cmp(a.2))
+    let kept = Set.new<str>()
+    let size: u64 = 0
+    for entry in all {
+        size += units_in(version_json(pages[entry.0].history[entry.1]))
+        if size > LONGEST_HISTORY { break }
+        kept.insert("${entry.0} ${entry.1}")
+    }
+    for p in 0..pages.len() {
+        let versions = Vec.new<NotePage>()
+        for v in 0..pages[p].history.len() { if kept.contains("$p $v") { versions.push(pages[p].history[v].clone()) } }
+        pages[p].history = versions
+    }
+}
+
+fn known_links(links: Vec<str>, ids: Set<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for link in links { if ids.contains(link) { out.push(link.clone()) } }
+    out
+}
+
+fn page_ids(pages: Vec<NotePage>) -> Set<str> { let ids = Set.new<str>(); for page in pages { ids.insert(page.id.clone()) }; ids }
+
+fn read_pages(raw: std.json.Value) -> Vec<NotePage> {
+    let pages = Vec.new<NotePage>()
+    let ids = Set.new<str>()
+    let size: u64 = 0
+    for item in value_list(raw, "notes") {
+        if pages.len() == MOST_PAGES { break }
+        if clean_page(item, page_field(item, "id", 100)) is .Some(page) {
+            let length = units_in(page.body)
+            if ids.contains(page.id) || size + length > LONGEST_NOTES { continue }
+            size += length
+            ids.insert(page.id.clone())
+            let old = value_list(item, "history")
+            for i in 0..std.num.min(old.len(), MOST_VERSIONS) { if clean_page(old[i], page.id) is .Some(version) { page.history.push(version.clone()) } }
+            pages.push(page.clone())
+        }
+    }
+    for i in 0..pages.len() { pages[i].links = known_links(pages[i].links, ids) }
+    limit_history(mut pages)
+    pages
+}
+
+fn ink_length(pages: Vec<NotePage>) -> u64 { let n: u64 = 0; for page in pages { n += page.ink.len() }; n }
+
+// `id` is the page's own when it is saved already, and a new one otherwise.
+fn save_page(root: std.json.Value) -> str fails { ExportProblem } {
+    let others = read_pages(value_at(root, "state"))
+    let ids = page_ids(others)
+    let id = read_text(root, "id")
+    let now = read_text(root, "now")
+    let raw = value_at(root, "raw")
+    let .Some(page) = clean_page(raw, id) else { fail problem("Enter a title and choose a semester.") }
+    page.updated = now.clone()
+    page.created = now
+    let before: Option<NotePage> = .None
+    let rest = Vec.new<NotePage>()
+    let size = units_in(page.body)
+    for other in others {
+        if other.id == id { before = .Some(other.clone()); continue }
+        size += units_in(other.body)
+        rest.push(other.clone())
+    }
+    if rest.len() >= MOST_PAGES || size > LONGEST_NOTES { fail problem("The Notes storage limit is reached. Export or shorten some pages before saving.") }
+    if ink_length(rest) + page.ink.len() > LONGEST_INK { fail problem("Notes sketches are at the storage limit. Reduce a sketch before saving.") }
+    page.links = known_links(page.links, ids)
+    if before is .Some(old) {
+        if !old.created.is_empty() { page.created = old.created.clone() }
+        if page_content(old) == page_content(page) { return "null" }
+        page.history = [old.clone()]
+        for version in old.history { if page.history.len() < MOST_VERSIONS { page.history.push(version.clone()) } }
+    }
+    let next: Vec<NotePage> = [page]
+    for other in rest { next.push(other.clone()) }
+    limit_history(mut next)
+    pages_json(next)
+}
+
+fn remove_page(root: std.json.Value) -> str {
+    let id = read_text(root, "id")
+    let left = Vec.new<NotePage>()
+    for page in read_pages(value_at(root, "state")) { if page.id != id { left.push(page.clone()) } }
+    let ids = page_ids(left)
+    for i in 0..left.len() { left[i].links = known_links(left[i].links, ids) }
+    pages_json(left)
+}
+
+fn listed_pages(root: std.json.Value) -> str {
+    let (sem, course) = (read_text(root, "sem"), read_text(root, "course"))
+    let query = std.text.lower(trim_wide(read_text(root, "search")))
+    let out = Vec.new<u64>()
+    let pages = value_list(root, "pages")
+    for i in 0..pages.len() {
+        let page = pages[i].clone()
+        if (!sem.is_empty() && read_text(page, "sem") != sem) || (!course.is_empty() && read_text(page, "course") != course) { continue }
+        let hit = query.is_empty()
+        for key in ["title", "course", "body"] { hit = hit || std.text.lower(read_text(page, key)).contains(query) }
+        if hit { out.push(i) }
+    }
+    std.json.encode(out)
+}
+
+fn notes_answer(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") {
+        "clean" => pages_json(read_pages(value_at(root, "raw"))),
+        "restore" => {
+            let pages = read_pages(value_at(root, "raw"))
+            if ink_length(pages) > LONGEST_INK { fail problem("This backup exceeds the sketch storage limit.") }
+            pages_json(pages)
+        },
+        "save" => save_page(root)?,
+        "remove" => remove_page(root),
+        _ => listed_pages(root)
+    }
+}
+
+@export("notes_tool")
+pub fn notes_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = notes_answer(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

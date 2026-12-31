@@ -1,0 +1,520 @@
+namespace planner
+
+// Communication tools: modulation, bit error rates, source coding and channel capacity.
+
+struct Noise { state: u32 }
+
+// The same generator as before, so a seed keeps giving the same picture.
+fn next_random(mut noise: Noise) -> f64 {
+    noise.state = std.u32.wrapping_add(noise.state, 0x6d2b79f5)
+    let a = noise.state
+    let t = std.u32.wrapping_mul(a ^ (a >> 15), 1 | a)
+    t = std.u32.wrapping_add(t, std.u32.wrapping_mul(t ^ (t >> 7), 61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+fn new_noise(seed: i64) -> Noise { Noise { state: if seed == 0 { 0x6d2b79f5 } else { seed.to_u32() } } }
+
+fn gaussian_pair(mut noise: Noise) -> (f64, f64) {
+    let u1 = next_random(mut noise)
+    if u1 < 1e-12 { u1 = 1e-12 }
+    let angle = 2.0 * std.f64.PI * next_random(mut noise)
+    let size = std.f64.sqrt(-2.0 * std.f64.ln(u1))
+    (size * std.f64.cos(angle), size * std.f64.sin(angle))
+}
+
+fn erfc_of(x: f64) -> f64 {
+    if x == 0.0 { return 1.0 }
+    if x < 0.0 { return 2.0 - erfc_of(0.0 - x) }
+    if x <= 2.6 {
+        let term = x
+        let sum = x
+        for n in 1..61 {
+            term *= 0.0 - x * x / n.to_f64()
+            let delta = term / (2 * n + 1).to_f64()
+            sum += delta
+            if std.f64.abs(delta) < 1e-16 * std.f64.abs(sum) { break }
+        }
+        let value = 1.0 - (2.0 / std.f64.sqrt(std.f64.PI)) * sum
+        return if value < 0.0 { 0.0 } else { value }
+    }
+    if x > 27.0 { return 0.0 }
+    let f: f64 = 0.0
+    let n: i64 = 80
+    while n >= 1 { f = (0.5 * n.to_f64()) / (x + f); n -= 1 }
+    std.f64.exp(0.0 - x * x) / (std.f64.sqrt(std.f64.PI) * (x + f))
+}
+
+fn q_tail(x: f64) -> f64 { 0.5 * erfc_of(x / std.f64.sqrt(2.0)) }
+
+@derive(std.Json)
+struct Symbol { label: str, bits: Vec<i64>, i: f64, q: f64 }
+
+fn constellation(mode: str) -> Vec<Symbol> {
+    let points = Vec.new<Symbol>()
+    if mode == "bpsk" {
+        points.push(Symbol { label: "0", bits: [0i64].to_vec(), i: -1.0, q: 0.0 })
+        points.push(Symbol { label: "1", bits: [1i64].to_vec(), i: 1.0, q: 0.0 })
+        return points
+    }
+    // Gray order on each axis.
+    let gray = [[0i64, 0].to_vec(), [0i64, 1].to_vec(), [1i64, 1].to_vec(), [1i64, 0].to_vec()].to_vec()
+    if mode == "qpsk" {
+        let s = 1.0 / std.f64.sqrt(2.0)
+        for bits in gray {
+            points.push(Symbol { label: "${bits[0]}${bits[1]}", bits: bits.clone(), i: if bits[0] == 0 { 0.0 - s } else { s }, q: if bits[1] == 0 { 0.0 - s } else { s } })
+        }
+        return points
+    }
+    let norm = std.f64.sqrt(10.0)
+    for x in 0..4 {
+        for y in 0..4 {
+            let bits = [gray[x][0], gray[x][1], gray[y][0], gray[y][1]].to_vec()
+            points.push(Symbol { label: "${bits[0]}${bits[1]}${bits[2]}${bits[3]}", bits, i: (2.0 * x.to_f64() - 3.0) / norm, q: (2.0 * y.to_f64() - 3.0) / norm })
+        }
+    }
+    points
+}
+
+struct Received { i: f64, q: f64, wrong: bool, bit_errors: i64 }
+
+// Sends one random symbol through the noise and picks the nearest point.
+fn send_symbol(points: Vec<Symbol>, sigma: f64, mut noise: Noise) -> Received {
+    let sent = std.f64.floor(next_random(mut noise) * points.len().to_f64()).to_u64()
+    let (n0, n1) = gaussian_pair(mut noise)
+    let i = points[sent].i + sigma * n0
+    let q = points[sent].q + sigma * n1
+    let best: u64 = 0
+    let distance = std.f64.INFINITY
+    for j in 0..points.len() {
+        let di = i - points[j].i
+        let dq = q - points[j].q
+        let d2 = di * di + dq * dq
+        if d2 < distance { distance = d2; best = j }
+    }
+    let errors: i64 = 0
+    for b in 0..points[sent].bits.len() { if points[sent].bits[b] != points[best].bits[b] { errors += 1 } }
+    Received { i, q, wrong: best != sent, bit_errors: errors }
+}
+
+fn ber_theory(scheme: str, ratio: f64) -> f64 {
+    match scheme {
+        "bpsk" | "qpsk" => q_tail(std.f64.sqrt(2.0 * ratio)),
+        "qam16" => {
+            let alpha = std.f64.sqrt(0.8 * ratio)
+            let value = 0.75 * q_tail(alpha) + 0.5 * q_tail(3.0 * alpha) - 0.25 * q_tail(5.0 * alpha)
+            if value < 0.0 { 0.0 } else { value }
+        }
+        "fsk_coherent" => q_tail(std.f64.sqrt(ratio)),
+        "fsk_noncoherent" => 0.5 * std.f64.exp(-0.5 * ratio),
+        _ => 0.5 * std.f64.exp(0.0 - ratio)
+    }
+}
+
+@derive(std.Json)
+struct AmWave {
+    mode: str
+    kind: str
+    ac: f64
+    fc: f64
+    fm: f64
+    mu: f64
+    cycles: i64
+    duration: f64
+    pc: f64
+    psb: f64
+    pTotal: f64
+    efficiencyPct: f64
+    bandwidth: f64
+    aMax: f64
+    aMin: f64
+    overmodulated: bool
+    waveformPoints: Vec<Vec<f64>>
+    upperEnvelopePoints: Vec<Vec<f64>>
+    lowerEnvelopePoints: Vec<Vec<f64>>
+}
+
+@derive(std.Json)
+struct FmWave {
+    mode: str
+    kind: str
+    ac: f64
+    fc: f64
+    fm: f64
+    deltaF: f64
+    beta: f64
+    carsonBw: f64
+    pTotal: f64
+    regime: str
+    cycles: i64
+    duration: f64
+    waveformPoints: Vec<Vec<f64>>
+    instFreqPoints: Vec<Vec<f64>>
+}
+
+@derive(std.Json)
+struct SymbolCloud {
+    mode: str
+    kind: str
+    m: u64
+    bitsPerSymbol: u64
+    ebN0Db: f64
+    esN0Db: f64
+    sigma: f64
+    symbols: i64
+    seed: i64
+    idealPoints: Vec<Symbol>
+    receivedPoints: Vec<Vec<f64>>
+    bitErrors: i64
+    symbolErrors: i64
+    totalBits: i64
+    berSim: f64
+    serSim: f64
+    berTheory: f64
+    serTheory: f64
+}
+
+fn wave_time(i: i64, duration: f64) -> f64 { if i == 400 { duration } else { duration * i.to_f64() / 400.0 } }
+
+fn modulated(params: std.json.Value) -> str fails { ExportProblem } {
+    let mode = plain_text(given(params, "mode", "am"))
+    if mode == "am" || mode == "fm" {
+        let ac = tool_positive(given(params, "ac", "1"), "Carrier amplitude Ac", 1e15, 1e15)?
+        let fc = tool_positive(given(params, "fc", "20"), "Carrier frequency fc", 1e15, 1e15)?
+        let fm = tool_positive(given(params, "fm", "2"), "Message frequency fm", 1e15, 1e15)?
+        let depth = if mode == "am" { tool_nonnegative(given(params, "modIndex", "0.5"), "Modulation index mu", 5.0, 1e15)? }
+            else { tool_nonnegative(given(params, "deltaF", "6"), "Frequency deviation delta_f", 1e15, 1e15)? }
+        let cycles = tool_integer(given(params, "cycles", "2"), 1, 5, "Message cycles")?
+        let duration = if fc / fm <= 40.0 { cycles.to_f64() / fm } else { 20.0 / fc }
+        let turn = 2.0 * std.f64.PI
+        let wave = Vec.new<Vec<f64>>()
+        let second = Vec.new<Vec<f64>>()
+        let third = Vec.new<Vec<f64>>()
+        if mode == "am" {
+            for i in 0i64..401 {
+                let t = wave_time(i, duration)
+                let envelope = ac * (1.0 + depth * std.f64.cos(turn * fm * t))
+                wave.push(point(t, clean_zero(envelope * std.f64.cos(turn * fc * t))))
+                second.push(point(t, clean_zero(envelope)))
+                third.push(point(t, clean_zero(0.0 - envelope)))
+            }
+            let pc = 0.5 * ac * ac
+            let psb = 0.5 * pc * depth * depth
+            return std.json.encode(AmWave {
+                mode, kind: "waveform", ac, fc, fm, mu: depth, cycles, duration, pc, psb, pTotal: pc + psb,
+                efficiencyPct: (depth * depth) / (2.0 + depth * depth) * 100.0, bandwidth: 2.0 * fm, aMax: ac * (1.0 + depth), aMin: ac * (1.0 - depth),
+                overmodulated: depth > 1.0, waveformPoints: wave, upperEnvelopePoints: second, lowerEnvelopePoints: third
+            })
+        }
+        let beta = depth / fm
+        for i in 0i64..401 {
+            let t = wave_time(i, duration)
+            wave.push(point(t, clean_zero(ac * std.f64.cos(turn * fc * t + beta * std.f64.sin(turn * fm * t)))))
+            second.push(point(t, clean_zero(fc + depth * std.f64.cos(turn * fm * t))))
+        }
+        return std.json.encode(FmWave {
+            mode, kind: "waveform", ac, fc, fm, deltaF: depth, beta, carsonBw: 2.0 * (depth + fm), pTotal: 0.5 * ac * ac,
+            regime: if beta < 0.3 { "Narrowband FM (NBFM)" } else { "Wideband FM (WBFM)" }, cycles, duration, waveformPoints: wave, instFreqPoints: second
+        })
+    }
+    if mode != "bpsk" && mode != "qpsk" && mode != "qam16" { fail problem("Choose a valid modulation mode (AM, FM, BPSK, QPSK, or 16-QAM).") }
+    let db = tool_range(given(params, "ebN0Db", "10"), -20.0, 40.0, "Eb/N0 (dB)")?
+    let symbols = tool_integer(given(params, "symbols", "400"), 1, 2000, "Number of symbols")?
+    let seed = tool_integer(given(params, "seed", "42"), 0, 2147483647, "PRNG seed")?
+    let points = constellation(mode)
+    let bits = points[0].bits.len()
+    let ratio = std.f64.pow(10.0, db / 10.0)
+    let sigma = std.f64.sqrt(1.0 / (2.0 * bits.to_f64() * ratio))
+    let noise = new_noise(seed)
+    let received = Vec.new<Vec<f64>>()
+    let symbol_errors: i64 = 0
+    let bit_errors: i64 = 0
+    for s in 0..symbols {
+        let got = send_symbol(points, sigma, mut noise)
+        received.push(point(got.i, got.q))
+        if got.wrong { symbol_errors += 1 }
+        bit_errors += got.bit_errors
+    }
+    let theory = ber_theory(mode, ratio)
+    let axis = if mode == "qam16" { 1.5 * q_tail(std.f64.sqrt(0.8 * ratio)) } else { q_tail(std.f64.sqrt(2.0 * ratio)) }
+    let total = symbols * bits.to_i64()
+    std.json.encode(SymbolCloud {
+        serTheory: if mode == "bpsk" { theory } else { 1.0 - (1.0 - axis) * (1.0 - axis) },
+        mode, kind: "constellation", m: points.len(), bitsPerSymbol: bits, ebN0Db: db, esN0Db: db + 10.0 * std.f64.log10(bits.to_f64()), sigma, symbols, seed,
+        idealPoints: points, receivedPoints: received, bitErrors: bit_errors, symbolErrors: symbol_errors, totalBits: total,
+        berSim: bit_errors.to_f64() / total.to_f64(), serSim: symbol_errors.to_f64() / symbols.to_f64(), berTheory: theory
+    })
+}
+
+// Counts bit errors for a scheme with no constellation picture.
+fn simulated_errors(scheme: str, sigma: f64, count: i64, mut noise: Noise) -> i64 {
+    let errors: i64 = 0
+    if scheme == "bpsk" {
+        let i: i64 = 0
+        while i < count {
+            let (g0, g1) = gaussian_pair(mut noise)
+            let b0 = if next_random(mut noise) < 0.5 { -1.0 } else { 1.0 }
+            if (b0 + sigma * g0) * b0 < 0.0 { errors += 1 }
+            if i + 1 < count {
+                let b1 = if next_random(mut noise) < 0.5 { -1.0 } else { 1.0 }
+                if (b1 + sigma * g1) * b1 < 0.0 { errors += 1 }
+            }
+            i += 2
+        }
+        return errors
+    }
+    if scheme == "dpsk" {
+        let previous: f64 = 1.0
+        let (p0, p1) = gaussian_pair(mut noise)
+        let re = previous + sigma * p0
+        let im = sigma * p1
+        for i in 0..count {
+            let sign: f64 = if next_random(mut noise) < 0.5 { 1.0 } else { -1.0 }
+            let current = previous * sign
+            let (g0, g1) = gaussian_pair(mut noise)
+            let now_re = current + sigma * g0
+            let now_im = sigma * g1
+            let detected: f64 = if now_re * re + now_im * im >= 0.0 { 1.0 } else { -1.0 }
+            if detected != sign { errors += 1 }
+            previous = current
+            re = now_re
+            im = now_im
+        }
+        return errors
+    }
+    for i in 0..count {
+        let one = next_random(mut noise) >= 0.5
+        if scheme == "fsk_coherent" {
+            let (g0, g1) = gaussian_pair(mut noise)
+            let r0 = (if one { 0.0 } else { 1.0 }) + sigma * g0
+            let r1 = (if one { 1.0 } else { 0.0 }) + sigma * g1
+            if (r1 > r0) != one { errors += 1 }
+            continue
+        }
+        let phase = 2.0 * std.f64.PI * next_random(mut noise)
+        let (a0, b0) = gaussian_pair(mut noise)
+        let (a1, b1) = gaussian_pair(mut noise)
+        let c = std.f64.cos(phase)
+        let s = std.f64.sin(phase)
+        let x0 = (if one { 0.0 } else { c }) + sigma * a0
+        let y0 = (if one { 0.0 } else { s }) + sigma * b0
+        let x1 = (if one { c } else { 0.0 }) + sigma * a1
+        let y1 = (if one { s } else { 0.0 }) + sigma * b1
+        if (x1 * x1 + y1 * y1 > x0 * x0 + y0 * y0) != one { errors += 1 }
+    }
+    errors
+}
+
+@derive(std.Json)
+struct BerRow { ebN0Db: f64, berTheory: f64, berSim: f64, bitErrors: i64, simulatedBits: i64, logBerTheory: Option<f64>, logBerSim: Option<f64> }
+
+@derive(std.Json)
+struct BerRun { scheme: str, snrStartDb: f64, snrStopDb: f64, points: i64, bitsPerPoint: i64, seed: i64, rows: Vec<BerRow> }
+
+fn log_rate(rate: f64) -> Option<f64> { if rate > 0.0 { .Some(std.f64.log10(rate)) } else { .None } }
+
+fn bit_error_rates(params: std.json.Value) -> BerRun fails { ExportProblem } {
+    let scheme = plain_text(given(params, "scheme", "bpsk"))
+    if !["bpsk", "qpsk", "qam16", "fsk_coherent", "fsk_noncoherent", "dpsk"].to_vec().contains(scheme) {
+        fail problem("Choose a supported BER scheme (BPSK, QPSK, 16-QAM, coherent FSK, non-coherent FSK, or DPSK).")
+    }
+    let start = tool_range(given(params, "snrStartDb", "0"), -10.0, 30.0, "Start Eb/N0 (dB)")?
+    let stop = tool_range(given(params, "snrStopDb", "12"), -10.0, 30.0, "Stop Eb/N0 (dB)")?
+    if stop <= start { fail problem("Stop Eb/N0 (dB) must be greater than Start Eb/N0 (dB).") }
+    let points = tool_integer(given(params, "points", "13"), 2, 25, "SNR points")?
+    let bits = tool_integer(given(params, "bitsPerPoint", "5000"), 100, 20000, "Bits per SNR point")?
+    if points * bits > 200000 { fail problem("Total simulated bits (points * bits per point) must be at most 200000.") }
+    let seed = tool_integer(given(params, "seed", "12345"), 0, 2147483647, "PRNG seed")?
+    let noise = new_noise(seed)
+    let drawn = scheme == "qpsk" || scheme == "qam16"
+    let symbols = constellation(scheme)
+    let per_symbol: i64 = if drawn { symbols[0].bits.len().to_i64() } else { 1 }
+    let sent = (bits + per_symbol - 1) / per_symbol
+    let rows = Vec.new<BerRow>()
+    for i in 0..points {
+        let db = start + (stop - start) * i.to_f64() / (points - 1).to_f64()
+        let ratio = std.f64.pow(10.0, db / 10.0)
+        let sigma = std.f64.sqrt(1.0 / (2.0 * per_symbol.to_f64() * ratio))
+        let errors: i64 = 0
+        if drawn { for s in 0..sent { errors += send_symbol(symbols, sigma, mut noise).bit_errors } }
+        else { errors = simulated_errors(scheme, sigma, bits, mut noise) }
+        let theory = ber_theory(scheme, ratio)
+        let rate = errors.to_f64() / (sent * per_symbol).to_f64()
+        rows.push(BerRow { ebN0Db: db, berTheory: theory, berSim: rate, bitErrors: errors, simulatedBits: sent * per_symbol, logBerTheory: log_rate(theory), logBerSim: log_rate(rate) })
+    }
+    BerRun { scheme, snrStartDb: start, snrStopDb: stop, points, bitsPerPoint: bits, seed, rows }
+}
+
+fn binary_entropy(p: f64) -> f64 { if p <= 0.0 || p >= 1.0 { 0.0 } else { (0.0 - p) * std.f64.log2(p) - (1.0 - p) * std.f64.log2(1.0 - p) } }
+
+@derive(std.Json)
+struct CodedSymbol { symbol: str, prob: f64, code: str, length: u64, selfInfo: f64 }
+
+@derive(std.Json)
+struct SourceCode {
+    mode: str
+    symbols: Vec<CodedSymbol>
+    entropy: f64
+    maxEntropy: f64
+    avgLength: f64
+    efficiencyPct: f64
+    redundancy: f64
+    kraftSum: f64
+    variance: f64
+}
+
+struct CodeNode { prob: f64, parent: u64, bit: str, open: bool }
+
+// Takes the least likely open node. Ties go to the older one.
+fn take_least(mut nodes: Vec<CodeNode>, bit: str) -> u64 {
+    let best = nodes.len()
+    for i in 0..nodes.len() { if nodes[i].open && (best == nodes.len() || nodes[i].prob < nodes[best].prob) { best = i } }
+    nodes[best].open = false
+    nodes[best].parent = nodes.len()
+    nodes[best].bit = bit.clone()
+    best
+}
+
+fn huffman_source(input: str) -> SourceCode fails { ExportProblem } {
+    if input.trim().is_empty() { fail problem("Enter at least two symbol probabilities.") }
+    let tokens = Vec.new<str>()
+    for token in input.replace("\r", ",").replace("\n", ",").replace(";", ",").split(",") { if !token.trim().is_empty() { tokens.push(token.trim().clone()) } }
+    if tokens.len() < 2 || tokens.len() > 32 { fail problem("Enter between 2 and 32 symbols.") }
+    let names = Vec.new<str>()
+    let nodes = Vec.new<CodeNode>()
+    let total: f64 = 0.0
+    for i in 0..tokens.len() {
+        let token = tokens[i].clone()
+        let at: u64 = 0
+        while at < token.len() && token.byte(at) != 58 && token.byte(at) != 61 { at += 1 }
+        let named = at > 0 && at + 1 < token.len()
+        let name = if named { token[0..at].trim().clone() } else { "S${i + 1}" }
+        if names.contains(name) { fail problem("Duplicate symbol name \"$name\".") }
+        let p = tool_positive(if named { token[(at + 1)..token.len()].clone() } else { token }, "Probability for $name", 1.0, 1e15)?
+        total += p
+        names.push(name)
+        nodes.push(CodeNode { prob: p, parent: 0, bit: "", open: true })
+    }
+    if std.f64.abs(total - 1.0) > 1e-4 {
+        fail problem("Symbol probabilities must sum to 1 (got ${number_words(decimal_number(std.text.fmt_f64_sci(total, 5)) ?? total)}).")
+    }
+    for i in 0..nodes.len() { nodes[i].prob = nodes[i].prob / total }
+    for i in 1..names.len() {
+        let left = take_least(mut nodes, "0")
+        let right = take_least(mut nodes, "1")
+        nodes.push(CodeNode { prob: nodes[left].prob + nodes[right].prob, parent: 0, bit: "", open: true })
+    }
+    let rows = Vec.new<CodedSymbol>()
+    let entropy: f64 = 0.0
+    let average: f64 = 0.0
+    let kraft: f64 = 0.0
+    for i in 0..names.len() {
+        let code = ""
+        let at = i
+        while at + 1 < nodes.len() { code = "${nodes[at].bit}$code"; at = nodes[at].parent }
+        let prob = nodes[i].prob
+        let length = code.len()
+        entropy -= prob * std.f64.log2(prob)
+        average += prob * length.to_f64()
+        kraft += std.f64.pow(2.0, 0.0 - length.to_f64())
+        rows.push(CodedSymbol { symbol: names[i].clone(), prob, code, length, selfInfo: clean_zero(0.0 - std.f64.log2(prob)) })
+    }
+    let variance: f64 = 0.0
+    for row in rows { variance += row.prob * (row.length.to_f64() - average) * (row.length.to_f64() - average) }
+    SourceCode {
+        mode: "source", maxEntropy: std.f64.log2(rows.len().to_f64()), symbols: rows, entropy, avgLength: average,
+        efficiencyPct: entropy / average * 100.0, redundancy: average - entropy, kraftSum: kraft, variance
+    }
+}
+
+@derive(std.Json)
+struct BinaryChannel {
+    mode: str
+    p: f64
+    px1: f64
+    py1: f64
+    capacity: f64
+    conditionalEntropy: f64
+    outputEntropy: f64
+    mutualInfo: f64
+    curve: Vec<Vec<f64>>
+}
+
+fn binary_channel(params: std.json.Value) -> BinaryChannel fails { ExportProblem } {
+    let p = tool_range(given(params, "crossoverProb", "0.1"), 0.0, 1.0, "Crossover probability p")?
+    let typed = given(params, "inputProb", "0.5")
+    let px1 = tool_range(if typed.is_empty() { "0.5" } else { typed }, 0.0, 1.0, "Input probability P(X=1)")?
+    let noise = binary_entropy(p)
+    let py1 = px1 * (1.0 - p) + (1.0 - px1) * p
+    let output = binary_entropy(py1)
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..101 { let x = i.to_f64() / 100.0; curve.push(point(x, 1.0 - binary_entropy(x))) }
+    BinaryChannel {
+        mode: "bsc", p, px1, py1, capacity: 1.0 - noise, conditionalEntropy: noise, outputEntropy: output,
+        mutualInfo: if output > noise { output - noise } else { 0.0 }, curve
+    }
+}
+
+@derive(std.Json)
+struct ShannonLimit {
+    mode: str
+    bandwidth: f64
+    snrDb: f64
+    snrLinear: f64
+    capacity: f64
+    spectralEfficiency: f64
+    ebN0MinLinear: f64
+    ebN0MinDb: f64
+    shannonLimitDb: f64
+    curve: Vec<Vec<f64>>
+}
+
+fn shannon_limit(params: std.json.Value) -> ShannonLimit fails { ExportProblem } {
+    let bandwidth = tool_positive(given(params, "bandwidth", "1M"), "Bandwidth B", 1e15, 1e15)?
+    let unit = plain_text(given(params, "snrUnit", "db"))
+    let typed = given(params, "snr", "20")
+    let db: f64 = 0.0
+    let linear: f64 = 0.0
+    if unit == "db" { db = tool_range(typed, -100.0, 150.0, "SNR (dB)")?; linear = std.f64.pow(10.0, db / 10.0) }
+    else if unit == "linear" { linear = tool_positive(typed, "Linear SNR", 1e15, 1e15)?; db = 10.0 * std.f64.log10(linear) }
+    else { fail problem("Choose SNR unit in dB or linear.") }
+    let ln2 = std.f64.ln(2.0)
+    let efficiency = std.f64.log2(1.0 + linear)
+    let least = if efficiency > 1e-12 { (std.f64.pow(2.0, efficiency) - 1.0) / efficiency } else { ln2 }
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..101 {
+        let x = -10.0 + 50.0 * (i.to_f64() / 100.0)
+        curve.push(point(x, bandwidth * std.f64.log2(1.0 + std.f64.pow(10.0, x / 10.0))))
+    }
+    ShannonLimit {
+        mode: "shannon", bandwidth, snrDb: db, snrLinear: linear, capacity: bandwidth * efficiency, spectralEfficiency: efficiency,
+        ebN0MinLinear: least, ebN0MinDb: 10.0 * std.f64.log10(least), shannonLimitDb: 10.0 * std.f64.log10(ln2), curve
+    }
+}
+
+@derive(std.Json)
+struct TailValue { value: f64 }
+
+fn comm_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let op = read_text(root, "op")
+    if op == "modulation" { return modulated(params)? }
+    if op == "ber" { return std.json.encode(bit_error_rates(params)?) }
+    if op == "qfunc" { return std.json.encode(TailValue { value: q_tail(tool_number(read_text(params, "x"), "x")?) }) }
+    match plain_text(given(params, "mode", "source")) {
+        "source" => std.json.encode(huffman_source(read_text(params, "symbols"))?),
+        "bsc" => std.json.encode(binary_channel(params)?),
+        "shannon" => std.json.encode(shannon_limit(params)?),
+        _ => fail problem("Choose a valid information theory mode (source, BSC, or Shannon).")
+    }
+}
+
+@export("comm_tool")
+pub fn comm_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = comm_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

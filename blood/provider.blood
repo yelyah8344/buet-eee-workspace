@@ -1,0 +1,251 @@
+namespace planner
+
+// Study tutor calls: what is sent to each AI provider and what its answer means, for the learner's own key, for the
+// ChatGPT and Claude programs on this PC and for Ollama Cloud. The website and the Windows app add the address and
+// the key or start the program themselves, so keys and sign-ins never reach these rules.
+
+fn image_kind(image: str) -> str { if image.starts_with("/9j/") { "image/jpeg" } else { "image/png" } }
+
+fn picture_base64(s: str) -> bool {
+    if s.len() > 4000000 || s.len() % 4 != 0 || !(s.starts_with("iVBORw0KGgo") || s.starts_with("/9j/")) { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !(letter_byte(b) || digit_byte(b) || b == 43 || b == 47 || b == 61) { return false } }
+    true
+}
+
+fn check_tutor_messages(system: str, messages: Vec<std.json.Value>) fails { ExportProblem } {
+    if trim_wide(system).is_empty() || system.len() > 40000 { fail problem("The tutor instructions are empty or too long.") }
+    if messages.is_empty() || messages.len() > 80 { fail problem("This session is too long to send. Summarise it or start a new one.") }
+    if read_text(messages[messages.len() - 1], "role") != "user" { fail problem("The last message must be yours.") }
+    let total = system.len()
+    for m in messages {
+        let (role, content, images) = (read_text(m, "role"), read_text(m, "content"), text_items(m, "images"))
+        if !(role == "user" || role == "assistant") || content.len() > 160000 { fail problem("A message is too long. Shorten it or start a new session.") }
+        let good = images.len() <= 4
+        for image in images { good = good && picture_base64(image) }
+        if !good { fail problem("Attach at most four PNG or JPEG images under 3 MB each.") }
+        if !images.is_empty() && role != "user" { fail problem("Only your messages can carry images.") }
+        total += content.len()
+    }
+    if total > 240000 { fail problem("This session is too long to send. Summarise it or start a new one.") }
+}
+
+fn provider_body(root: std.json.Value) -> str fails { ExportProblem } {
+    let (provider, model, system) = (read_text(root, "provider"), quoted(read_text(root, "model")), quoted(read_text(root, "system")))
+    let messages = value_list(root, "messages")
+    check_tutor_messages(read_text(root, "system"), messages)?
+    let as_json = true_flag(root, "json")
+    let sent = Vec.new<str>()
+    if provider != "anthropic" && provider != "gemini" { sent.push("\u{7b}\"role\":\"system\",\"content\":$system\u{7d}") }
+    for m in messages {
+        let (role, content, images) = (read_text(m, "role"), quoted(read_text(m, "content")), text_items(m, "images"))
+        let parts = Vec.new<str>()
+        for image in images {
+            let kind = image_kind(image)
+            parts.push(match provider {
+                "anthropic" => "\u{7b}\"type\":\"image\",\"source\":\u{7b}\"type\":\"base64\",\"media_type\":\"$kind\",\"data\":\"$image\"\u{7d}\u{7d}",
+                "gemini" => "\u{7b}\"inline_data\":\u{7b}\"mime_type\":\"$kind\",\"data\":\"$image\"\u{7d}\u{7d}",
+                _ => "\u{7b}\"type\":\"image_url\",\"image_url\":\u{7b}\"url\":\"data:$kind;base64,$image\"\u{7d}\u{7d}"
+            })
+        }
+        let words = if provider == "gemini" { "\u{7b}\"text\":$content\u{7d}" } else { "\u{7b}\"type\":\"text\",\"text\":$content\u{7d}" }
+        if provider == "anthropic" || provider == "gemini" { parts.push(words) } else if !parts.is_empty() { parts.insert(0, words) ?? {} }
+        let list = "[${std.text.join(parts, ",")}]"
+        sent.push(if provider == "gemini" { "\u{7b}\"role\":\"${if role == "assistant" { "model" } else { "user" }}\",\"parts\":$list\u{7d}" }
+            else { "\u{7b}\"role\":\"$role\",\"content\":${if parts.is_empty() { content } else { list }}\u{7d}" })
+    }
+    let list = "[${std.text.join(sent, ",")}]"
+    // Room for the reply and the model's own thinking.
+    match provider {
+        "anthropic" => "\u{7b}\"model\":$model,\"system\":$system,\"messages\":$list,\"max_tokens\":16000\u{7d}",
+        "gemini" => "\u{7b}\"systemInstruction\":\u{7b}\"parts\":[\u{7b}\"text\":$system\u{7d}]\u{7d},\"contents\":$list,\"generationConfig\":\u{7b}\"maxOutputTokens\":16000${if as_json { ",\"responseMimeType\":\"application/json\"" } else { "" }}\u{7d}\u{7d}",
+        "openrouter" => "\u{7b}\"model\":$model,\"messages\":$list,\"max_tokens\":8000\u{7d}",
+        _ => "\u{7b}\"model\":$model,\"messages\":$list,\"max_completion_tokens\":16000${if as_json { ",\"response_format\":\u{7b}\"type\":\"json_object\"\u{7d}" } else { "" }}\u{7d}"
+    }
+}
+
+// The conversation as one labelled text, because the ChatGPT and Claude programs take a single prompt per run.
+fn plan_transcript(messages: Vec<std.json.Value>) -> str {
+    if messages.len() == 1 { return read_text(messages[0], "content") }
+    let out = Vec.new<str>()
+    out.push("The conversation so far. Reply to the last learner message as the tutor.\n")
+    let image: u64 = 0
+    for m in messages {
+        let who = if read_text(m, "role") == "assistant" { "tutor" } else { "learner" }
+        out.push("\n<$who>\n")
+        for _ in text_items(m, "images") { image += 1; out.push("[attached image $image]\n") }
+        out.push("${read_text(m, "content")}\n</$who>\n")
+    }
+    std.text.join(out, "")
+}
+
+// What one of the programs reads, or the body for Ollama.
+fn plan_prompt(root: std.json.Value) -> str fails { ExportProblem } {
+    let messages = value_list(root, "messages")
+    check_tutor_messages(read_text(root, "system"), messages)?
+    let provider = read_text(root, "provider")
+    if provider == "chatgpt" { return quoted(plan_transcript(messages)) }
+    let rows = Vec.new<str>()
+    if provider == "claude" {
+        for m in messages { for image in text_items(m, "images") {
+            rows.push("\u{7b}\"type\":\"image\",\"source\":\u{7b}\"type\":\"base64\",\"media_type\":\"${image_kind(image)}\",\"data\":\"$image\"\u{7d}\u{7d}")
+        } }
+        rows.push("\u{7b}\"type\":\"text\",\"text\":${quoted(plan_transcript(messages))}\u{7d}")
+        return quoted("\u{7b}\"type\":\"user\",\"message\":\u{7b}\"role\":\"user\",\"content\":[${std.text.join(rows, ",")}]\u{7d}\u{7d}\n")
+    }
+    rows.push("\u{7b}\"role\":\"system\",\"content\":${quoted(read_text(root, "system"))}\u{7d}")
+    for m in messages {
+        let images = text_items(m, "images")
+        let pictures = if images.is_empty() { "" } else { ",\"images\":${std.json.encode(images)}" }
+        rows.push("\u{7b}\"role\":\"${read_text(m, "role")}\",\"content\":${quoted(read_text(m, "content"))}$pictures\u{7d}")
+    }
+    let format = value_at(root, "format")
+    let shape = if format.is_null() { "" } else { ",\"format\":${format.encode()}" }
+    // Room for the reply and the model's own thinking.
+    quoted("\u{7b}\"model\":${quoted(read_text(root, "model"))},\"messages\":[${std.text.join(rows, ",")}],\"stream\":false,\"think\":false,\"options\":\u{7b}\"num_ctx\":16384,\"num_predict\":16000\u{7d}$shape\u{7d}")
+}
+
+// The programs print one JSON event per line, with other lines between.
+fn program_events(out: str) -> Vec<std.json.Value> {
+    let events = Vec.new<std.json.Value>()
+    for line in out.split("\n") {
+        let event = std.json.Value.parse(line) ?? std.json.Value.Null
+        if is_record(event) { events.push(event) }
+    }
+    events
+}
+
+// Codex wraps the API's JSON error in its message; show only the sentence.
+fn plain_error(words: str) -> str {
+    let inner = std.json.Value.parse(words) ?? std.json.Value.Null
+    let said = or_text(read_text(value_at(inner, "error"), "message"), or_text(read_text(inner, "message"), or_text(read_text(inner, "detail"), words)))
+    cut_text(trim_wide(said), 300)
+}
+
+fn chatgpt_words(out: str) -> str fails { ExportProblem } {
+    let (words, error, done) = ("", "", false)
+    for e in program_events(out) {
+        let (kind, item) = (read_text(e, "type"), value_at(e, "item"))
+        if kind == "item.completed" && read_text(item, "type") == "agent_message" { words = trim_wide(read_text(item, "text")) }
+        if kind == "turn.failed" { error = or_text(read_text(value_at(e, "error"), "message"), error) }
+        if kind == "error" { error = or_text(read_text(e, "message"), error) }
+        if kind == "turn.completed" { done = true }
+    }
+    if done && !words.is_empty() { return words }
+    if !error.is_empty() { fail problem("ChatGPT: ${plain_error(error)}") }
+    fail problem("ChatGPT did not answer. Check the connection in Study settings and retry.")
+}
+
+fn claude_words(out: str) -> str fails { ExportProblem } {
+    let end = std.json.Value.Null
+    for e in program_events(out) { if read_text(e, "type") == "result" { end = e.clone() } }
+    if end.is_null() { fail problem("Claude did not answer. Check the connection in Study settings and retry.") }
+    let words = trim_wide(read_text(end, "result"))
+    if true_flag(end, "is_error") && words.contains("/login") { fail problem("Claude Code is not signed in. Open a terminal, run claude, sign in, then retry.") }
+    if words.is_empty() { fail problem("Claude did not answer. Please retry.") }
+    if true_flag(end, "is_error") { fail problem("Claude: ${plain_error(words)}") }
+    words
+}
+
+// Models the ChatGPT program shows to the learner, in its own order.
+fn chatgpt_models(catalog: str) -> Vec<str> {
+    let found = Vec.new<(f64, u64, str)>()
+    for m in value_list(std.json.Value.parse(catalog) ?? std.json.Value.Null, "models") {
+        let slug = read_text(m, "slug")
+        if read_text(m, "visibility") == "list" && !slug.is_empty() { found.push((value_at(m, "priority").as_f64() ?? 1e18, found.len(), slug)) }
+    }
+    found.sort_by { a, b => order_number(a.0, b.0).then(a.1.cmp(b.1)) }
+    let out = Vec.new<str>()
+    for m in found { out.push(m.2.clone()) }
+    out
+}
+
+fn reply_parts(list: Vec<std.json.Value>) -> str { let out = Vec.new<str>(); for part in list { out.push(read_text(part, "text")) }; std.text.join(out, "") }
+
+// The words of an answer, or why there are none.
+fn provider_reply(root: std.json.Value) -> str fails { ExportProblem } {
+    let (provider, data) = (read_text(root, "provider"), value_at(root, "data"))
+    if provider == "chatgpt" { return quoted(chatgpt_words(data.as_str() ?? "")?) }
+    if provider == "claude" { return quoted(claude_words(data.as_str() ?? "")?) }
+    let choices = value_list(data, "choices")
+    let first = if choices.is_empty() { std.json.Value.Null } else { choices[0].clone() }
+    let candidates = value_list(data, "candidates")
+    let words = trim_wide(match provider {
+        "anthropic" => reply_parts(value_list(data, "content")),
+        "gemini" => if candidates.is_empty() { "" } else { reply_parts(value_list(value_at(candidates[0], "content"), "parts")) },
+        "ollama" => read_text(value_at(data, "message"), "content"),
+        _ => read_text(value_at(first, "message"), "content")
+    })
+    if read_text(data, "stop_reason") == "refusal" { fail problem("The model declined to answer this. Rephrase it, or pick another model.") }
+    if words.is_empty() && (read_text(data, "stop_reason") == "max_tokens" || read_text(data, "done_reason") == "length" || read_text(first, "finish_reason") == "length") { fail problem("The model ran out of room before it answered. Retry, or pick another model.") }
+    if words.is_empty() { fail problem("The model returned no text. Try again.") }
+    quoted(words)
+}
+
+fn model_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 { return false }
+    for i in 0..name.len() { let b = name.byte(i); if !(letter_byte(b) || digit_byte(b) || (b >= 45 && b <= 47) || b == 58 || b == 95) { return false } }
+    true
+}
+
+const NOT_CHAT: str = "audio realtime image embedding tts transcribe search instruct live codex moderation robotics computer"
+
+// Chat models from a provider's list, newest first where the provider dates them.
+fn chat_models(provider: str, data: std.json.Value) -> Vec<str> {
+    let found = Vec.new<(f64, u64, str)>()
+    for m in value_list(data, if provider == "gemini" { "models" } else { "data" }) {
+        let id = or_text(read_text(m, "id"), read_text(m, "name"))
+        if id.starts_with("models/") { id = after_text(id, 7) }
+        let wanted = match provider {
+            "openai" => id.starts_with("gpt-") || (id.starts_with("o") && digit_byte(byte_at(id, 1))),
+            "gemini" => id.starts_with("gemini-") && text_items(m, "supportedGenerationMethods").contains("generateContent"),
+            "openrouter" => id.starts_with("openai/") || id.starts_with("anthropic/") || id.starts_with("google/"),
+            _ => true
+        }
+        for word in NOT_CHAT.split(" ") { wanted = wanted && !id.contains(word) }
+        if wanted && model_name(id) { found.push((value_at(m, "created").as_f64() ?? 0.0, found.len(), id)) }
+    }
+    found.sort_by { a, b => order_number(b.0, a.0).then(a.1.cmp(b.1)) }
+    let out = Vec.new<str>()
+    for i in 0..std.num.min(found.len(), 30) { out.push(found[i].2.clone()) }
+    out
+}
+
+// What the learner can pick and the first model to use, in this order. Never a model on this PC.
+fn tutor_models(root: std.json.Value) -> str {
+    let groups = std.json.object()
+    let firsts = Map.new<str, str>()
+    for provider in ["chatgpt", "claude", "openai", "anthropic", "gemini", "openrouter"] {
+        let known = value_at(root, "lists")
+        // With a key but no list, the learner can still type a model id.
+        if has(known, provider) {
+            // Claude's names stand for the newest version of each model.
+            let list = match provider {
+                "chatgpt" => chatgpt_models(read_text(known, provider)),
+                "claude" => ["opus", "sonnet", "haiku", "fable"].to_vec(),
+                _ => chat_models(provider, value_at(known, provider))
+            }
+            if !list.is_empty() { firsts.insert(provider.clone(), "$provider:${list[0]}") }
+            put_json(mut groups, provider, list)
+        }
+    }
+    let first = ""
+    for provider in ["chatgpt", "claude", "anthropic", "openai", "gemini", "openrouter"] { if first.is_empty() { first = firsts.get_cloned(provider) ?? "" } }
+    // Google lists models in no useful order, and the list is empty when offline or the key is bad,
+    // so a Gemini key always starts with the free Flash-Lite model.
+    if first.starts_with("gemini:") || (first.is_empty() && has(value_at(root, "lists"), "gemini")) { first = "gemini:gemini-3.5-flash-lite" }
+    "\u{7b}\"groups\":${groups.finish().encode()},\"first\":${quoted(first)}\u{7d}"
+}
+
+fn provider_answer(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") { "body" => provider_body(root)?, "prompt" => plan_prompt(root)?, "reply" => provider_reply(root)?, "models" => tutor_models(root), _ => "null" }
+}
+
+@export("provider_tool")
+pub fn provider_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = provider_answer(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

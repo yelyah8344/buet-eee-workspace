@@ -1,0 +1,268 @@
+namespace planner
+
+@derive(std.Json)
+struct AttendanceRow {
+    id: str
+    sem: str
+    course: str
+    date: str
+    status: str
+}
+
+@derive(std.Json)
+struct WorkRow {
+    id: str
+    sem: str
+    course: str
+    kind: str
+    title: str
+    date: str
+    done: bool
+    earned: Option<f64>
+    total: Option<f64>
+}
+
+@derive(std.Json)
+struct LabBook {
+    attendance: Vec<AttendanceRow>
+    work: Vec<WorkRow>
+}
+
+fn field_text(row: std.json.Cursor, key: str) -> str {
+    row.str_or(key, "") ?? ""
+}
+
+fn attendance_status(value: str) -> bool {
+    match value {
+        "present" | "late" | "excused" | "absent" => true,
+        _ => false
+    }
+}
+
+fn work_label(kind: str) -> str {
+    match kind {
+        "report" => "Report", "quiz" => "Lab quiz", "viva" => "Viva", "project" => "Project",
+        _ => ""
+    }
+}
+
+fn parse_work(row: std.json.Cursor) -> Option<WorkRow> fails { std.json.Bad } {
+    let id = field_text(row, "id")
+    let sem = field_text(row, "sem")
+    let course = field_text(row, "course")
+    let kind = field_text(row, "kind")
+    let title = field_text(row, "title")
+    let date = row.str_or("date", "")?
+    let earned = row.opt_f64("earned")?
+    let total = row.opt_f64("total")?
+    let done = row.bool_or("done", false) ?? false
+    if id.trim().is_empty() || sem.trim().is_empty() || course.trim().is_empty() ||
+        title.trim().is_empty() || work_label(kind).is_empty() ||
+        (!date.is_empty() && !valid_day(date)) { return .None }
+    let score = match earned { .Some(v) => v, .None => 0.0 }
+    let maximum = match total { .Some(v) => v, .None => 0.0 }
+    if !lab_score_ok(score, maximum, earned is .None, total is .None) { return .None }
+    .Some(WorkRow { id, sem, course, kind, title, date, done, earned, total })
+}
+
+fn read_labs(input: [u8]) -> LabBook {
+    let root = std.json.Cursor.new(input)
+    let attendance = Vec.new<AttendanceRow>()
+    let work = Vec.new<WorkRow>()
+    let seen = Set.new<str>()
+    if (root.get_field("attendance") ?? .None) is .Some(array) {
+        let items = array
+        loop {
+            let entry = items.next_elem() ?? .None
+            let .Some(row) = entry else { break }
+            let id = field_text(row, "id")
+            let sem = field_text(row, "sem")
+            let course = field_text(row, "course")
+            let date = field_text(row, "date")
+            let status = field_text(row, "status")
+            if id.trim().is_empty() || sem.trim().is_empty() || course.trim().is_empty() ||
+                !valid_day(date) || !attendance_status(status) { continue }
+            if seen.insert("$sem|$course|$date") {
+                attendance.push(AttendanceRow { id, sem, course, date, status })
+            }
+        }
+    }
+    if (root.get_field("work") ?? .None) is .Some(array) {
+        let items = array
+        loop {
+            let entry = items.next_elem() ?? .None
+            let .Some(row) = entry else { break }
+            if (parse_work(row) ?? .None) is .Some(item) { work.push(item) }
+        }
+    }
+    LabBook { attendance, work }
+}
+
+@export("normalize_labs")
+pub fn normalize_labs(input: [u8], mut output: [u8]) -> u32 {
+    write_json(std.json.encode(read_labs(input)), mut output)
+}
+
+fn change_attendance(mut book: LabBook, args: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let sem = field_text(args, "sem")
+    let course = field_text(args, "course")
+    let date = field_text(args, "date")
+    let id = field_text(args, "id")
+    if sem.trim().is_empty() || course.trim().is_empty() || !valid_day(date) || id.is_empty() { return false }
+    let status = args.opt_str("status")?
+    if status is .Some(label) && !attendance_status(label) { return false }
+    let kept = Vec.new<AttendanceRow>()
+    for entry in book.attendance {
+        if entry.sem == sem && entry.course == course && entry.date == date {
+            id = entry.id.clone()
+        } else { kept.push(entry.clone()) }
+    }
+    if status is .Some(label) {
+        kept.push(AttendanceRow { id, sem, course, date, status: label.clone() })
+    }
+    book.attendance = kept
+    true
+}
+
+fn create_work(mut book: LabBook, args: std.json.Cursor) -> Option<WorkRow> {
+    let sem = field_text(args, "sem")
+    let course = field_text(args, "course")
+    let id = field_text(args, "id")
+    let kind = field_text(args, "kind")
+    let label = work_label(kind)
+    let date = args.str_or("date", "") ?? "invalid"
+    if id.is_empty() || sem.trim().is_empty() || course.trim().is_empty() || label.is_empty() ||
+        (!date.is_empty() && !valid_day(date)) { return .None }
+    let title = field_text(args, "title").trim()
+    if title.is_empty() {
+        let n: i32 = 1
+        for row in book.work {
+            if row.sem == sem && row.course == course && row.kind == kind { n += 1 }
+        }
+        title = "$label $n"
+    }
+    let row = WorkRow { id, sem, course, kind, title, date, done: false, earned: .None, total: .None }
+    book.work.push(row.clone())
+    .Some(row)
+}
+
+fn change_work(mut book: LabBook, args: std.json.Cursor, remove: bool) -> Option<WorkRow> fails { std.json.Bad } {
+    let id = field_text(args, "id")
+    let found: Option<WorkRow> = .None
+    let next = Vec.new<WorkRow>()
+    for row in book.work {
+        if row.id != id { next.push(row.clone()); continue }
+        if found is .None {
+            let item = row.clone()
+            if !remove {
+                let fields = args.field("fields")?
+                let title = fields.str_or("title", row.title)?.trim()
+                if !title.is_empty() { item.title = title }
+                item.kind = fields.str_or("kind", row.kind)?
+                item.date = fields.str_or("date", row.date)?
+                item.done = fields.bool_or("done", row.done) ?? false
+                if fields.get_field("earned")? is .Some(_) { item.earned = fields.opt_f64("earned")? }
+                if fields.get_field("total")? is .Some(_) { item.total = fields.opt_f64("total")? }
+                if work_label(item.kind).is_empty() || (!item.date.is_empty() && !valid_day(item.date)) { return .None }
+                let score = match item.earned { .Some(v) => v, .None => 0.0 }
+                let maximum = match item.total { .Some(v) => v, .None => 0.0 }
+                if !lab_score_ok(score, maximum, item.earned is .None, item.total is .None) { return .None }
+            }
+            found = .Some(item)
+        }
+        if !remove && found is .Some(item) { next.push(item.clone()) }
+    }
+    book.work = next
+    found
+}
+
+@derive(std.Json)
+struct LabChange {
+    book: LabBook
+    item: Option<WorkRow>
+}
+
+fn edit_labs(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let book = root.field("book")?.decode<LabBook>()?
+    let args = root.field("args")?
+    let op = field_text(root, "op")
+    let item: Option<WorkRow> = .None
+    if op == "attendance" {
+        if !change_attendance(mut book, args)? { return "null" }
+    } else {
+        item = match op {
+            "add" => create_work(mut book, args),
+            "update" | "remove" => change_work(mut book, args, op == "remove")?,
+            _ => .None
+        }
+        if item is .None { return "null" }
+    }
+    std.json.encode(LabChange { book, item })
+}
+
+@export("edit_labs")
+pub fn lab_command(input: [u8], mut output: [u8]) -> u32 {
+    write_json(edit_labs(input) ?? "null", mut output)
+}
+
+@derive(std.Json)
+struct ScoreSummary {
+    count: i32
+    done: i32
+    earned: f64
+    total: f64
+}
+
+@derive(std.Json)
+struct LabCourse {
+    attendance: Vec<AttendanceRow>
+    work: Vec<u64>
+    counts: Vec<i32>
+    summary: ScoreSummary
+}
+
+fn lab_view(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let sem = field_text(root, "sem")
+    let course = field_text(root, "course")
+    let book = root.field("book")?.decode<LabBook>()?
+    let attendance = Vec.new<AttendanceRow>()
+    let work = Vec.new<u64>()
+    let counts = Vec.filled<i32>(4, 0)
+    let summary = ScoreSummary { count: 0, done: 0, earned: 0.0, total: 0.0 }
+    let keys = Vec.new<str>()
+    let keys_only = root.bool_or("keys", false)?
+    for index in 0..book.work.len() {
+        let row = book.work[index]
+        if row.sem != sem { continue }
+        if keys_only {
+            if row.done { keys.push("${row.course}::sess::${row.id}") }
+            continue
+        }
+        if row.course != course { continue }
+        summary.count += 1
+        if row.done { summary.done += 1 }
+        if row.earned is .Some(earned) && row.total is .Some(total) {
+            summary.earned += earned
+            summary.total += total
+        }
+        work.push(index)
+    }
+    if keys_only { return std.json.encode(keys) }
+    for row in book.attendance {
+        if row.sem != sem || row.course != course { continue }
+        let slot: u64 = match row.status {
+            "present" => 0, "late" => 1, "absent" => 2, _ => 3
+        }
+        counts[slot] += 1
+        attendance.push(row.clone())
+    }
+    attendance.sort_by { a, b => a.date.cmp(b.date) }
+    std.json.encode(LabCourse { attendance, work, counts, summary })
+}
+
+@export("lab_view")
+pub fn query_labs(input: [u8], mut output: [u8]) -> u32 {
+    write_json(lab_view(input) ?? "null", mut output)
+}

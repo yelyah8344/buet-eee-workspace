@@ -1,0 +1,185 @@
+namespace planner
+
+// Number inputs shared by the Engineering Tools, and how a number reads inside a message.
+
+// Zero never carries a sign.
+fn clean_zero(x: f64) -> f64 { if x == 0.0 { 0.0 } else { x } }
+
+// The browser's own way of writing a number.
+fn number_words(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if !std.f64.is_finite(x) { return if x != x { "NaN" } else if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    let raw = std.json.Value.from_f64(std.f64.abs(x)).encode()
+    let digits = std.bytes.Bytes.new()
+    let exponent: i64 = 0
+    let after_point = false
+    let started = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 101 || b == 69 {
+            exponent += std.num.parse_i64(raw[(i + 1)..raw.len()].clone().replace("+", "")) ?? 0
+            break
+        }
+        if b == 46 { after_point = true }
+        else if digit_byte(b) {
+            if b != 48 { started = true }
+            if started { digits.push_byte(b); if !after_point { exponent += 1 } }
+            else if after_point { exponent -= 1 }
+        }
+        i += 1
+    }
+    let all = digits.to_str() ?? ""
+    let end = all.len()
+    while end > 1 && all.byte(end - 1) == 48 { end -= 1 }
+    let text = all[0..end].clone()
+    let sign = if x < 0.0 { "-" } else { "" }
+    let count = end.to_i64()
+    if exponent > 21 || exponent < -5 {
+        let power = exponent - 1
+        let tail = if count > 1 { ".${text[1..end]}" } else { "" }
+        return "$sign${text[0..1]}${tail}e${if power > 0 { "+" } else { "" }}$power"
+    }
+    if exponent <= 0 { return "${sign}0.${zeros(0 - exponent)}$text" }
+    if count <= exponent { return "$sign$text${zeros(exponent - count)}" }
+    let split = exponent.to_u64()
+    "$sign${text[0..split]}.${text[split..end]}"
+}
+
+// Like the browser's toExponential, which does not pad the exponent.
+fn exponent_words(x: f64, decimals: u64) -> str { std.text.fmt_f64_sci(x, decimals).replace("e-0", "e-").replace("e+0", "e+") }
+
+// Rounds to this many significant digits.
+fn significant(x: f64, digits: u64) -> f64 { std.num.parse_f64(std.text.fmt_f64_sci(x, digits - 1)) ?? 0.0 }
+
+fn zeros(count: i64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..count { out.push_byte(48) }
+    out.to_str() ?? ""
+}
+
+// Reads digits, an optional point and an optional exponent. None when anything else is there.
+fn decimal_number(value: str) -> Option<f64> {
+    let at: u64 = 0
+    let minus = byte_at(value, 0) == 45
+    if minus || byte_at(value, 0) == 43 { at = 1 }
+    let start = at
+    while digit_byte(byte_at(value, at)) { at += 1 }
+    let whole = value[start..at].clone()
+    let part = ""
+    if byte_at(value, at) == 46 {
+        let from = at + 1
+        at = from
+        while digit_byte(byte_at(value, at)) { at += 1 }
+        part = value[from..at].clone()
+    }
+    if whole.is_empty() && part.is_empty() { return .None }
+    let power = ""
+    if up(byte_at(value, at)) == 69 {
+        at += 1
+        let negative = byte_at(value, at) == 45
+        if negative || byte_at(value, at) == 43 { at += 1 }
+        let from = at
+        while digit_byte(byte_at(value, at)) { at += 1 }
+        if from == at { return .None }
+        power = "e${if negative { "-" } else { "" }}${value[from..at]}"
+    }
+    if at != value.len() { return .None }
+    let number = std.num.parse_f64("${if whole.is_empty() { "0" } else { whole }}.${if part.is_empty() { "0" } else { part }}$power") ?? std.f64.INFINITY
+    .Some(if minus { 0.0 - number } else { number })
+}
+
+// A number with an optional suffix: p, n, u, m, k, M or G.
+fn tool_number(raw: str, label: str) -> f64 fails { ExportProblem } {
+    let value = raw.trim()
+    let end = value.len()
+    let scale: f64 = 1.0
+    if value.ends_with("\u{b5}") { end -= 2; scale = 1e-6 }
+    else if end > 0 {
+        let known: f64 = match value.byte(end - 1) {
+            112 => 1e-12, 110 => 1e-9, 117 => 1e-6, 109 => 1e-3, 107 => 1e3, 77 => 1e6, 71 => 1e9, _ => 0.0
+        }
+        if known > 0.0 { scale = known; end -= 1 }
+    }
+    let .Some(number) = decimal_number(value[0..end].clone()) else {
+        fail problem("$label must be a finite number (optional suffix: p, n, u, m, k, M, G).")
+    }
+    let result = number * scale
+    if !std.f64.is_finite(result) || std.f64.abs(result) > 1e30 { fail problem("$label is outside the supported numeric range.") }
+    clean_zero(result)
+}
+
+fn tool_range(raw: str, min: f64, max: f64, label: str) -> f64 fails { ExportProblem } {
+    let number = tool_number(raw, label)?
+    if number < min || number > max { fail problem("$label must be between ${number_words(min)} and ${number_words(max)}.") }
+    number
+}
+
+fn tool_integer(raw: str, min: i64, max: i64, label: str) -> i64 fails { ExportProblem } {
+    let number = tool_number(raw, label)?
+    if std.f64.floor(number) != number || number < min.to_f64() || number > max.to_f64() { fail problem("$label must be an integer between $min and $max.") }
+    number.to_i64()
+}
+
+// A limit below the ceiling is named in the message. The ceiling itself is only a safety stop.
+fn tool_positive(raw: str, label: str, max: f64, ceiling: f64) -> f64 fails { ExportProblem } {
+    let number = tool_number(raw, label)?
+    if number <= 0.0 || !std.f64.is_finite(1.0 / number) || number > max {
+        fail problem("$label must be greater than zero${if max < ceiling { " and at most ${number_words(max)}" } else { "" }}.")
+    }
+    number
+}
+
+fn tool_nonnegative(raw: str, label: str, max: f64, ceiling: f64) -> f64 fails { ExportProblem } {
+    let number = tool_number(raw, label)?
+    if number < 0.0 || number > max { fail problem("$label must be zero or positive${if max < ceiling { " and at most ${number_words(max)}" } else { "" }}.") }
+    number
+}
+
+// Lines with their numbers. A # starts a comment, and empty lines are left out.
+fn numbered_lines(text: str) -> Vec<(u64, str)> {
+    let rows = Vec.new<(u64, str)>()
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].split("#")[0].trim().clone()
+        if !line.is_empty() { rows.push((i + 1, line)) }
+    }
+    rows
+}
+
+// JSON has no infinity, so it travels as a word and ToolNumbers.run turns it back.
+fn number_value(x: f64) -> std.json.Value {
+    if std.f64.is_finite(x) { std.json.Value.from_f64(clean_zero(x)) }
+    else { text(if std.f64.is_nan(x) { "NaN" } else if x > 0.0 { "Infinity" } else { "-Infinity" }) }
+}
+
+fn put(mut out: std.json.ObjectBuilder, key: str, x: f64) { out.push(key, number_value(x)) }
+
+fn put_if(mut out: std.json.ObjectBuilder, key: str, shown: bool, x: f64) { if shown { put(mut out, key, x) } else { out.push(key, std.json.Value.Null) } }
+
+fn put_flag(mut out: std.json.ObjectBuilder, key: str, value: bool) { out.push(key, std.json.Value.Bool { value }) }
+
+fn put_points(mut out: std.json.ObjectBuilder, key: str, points: Vec<Vec<f64>>) { out.push(key, std.json.Value.parse(std.json.encode(points)) ?? std.json.Value.Null) }
+
+// A choice from a list. An empty one gives the default.
+fn choice(params: std.json.Value, key: str, fallback: str) -> str {
+    let typed = read_text(params, key)
+    plain_text(if typed.is_empty() { fallback.clone() } else { typed })
+}
+
+// A typed parameter, or the default when the page leaves it out.
+fn given(params: std.json.Value, key: str, fallback: str) -> str { if has(params, key) { read_text(params, key) } else { fallback.clone() } }
+
+test "tool numbers" {
+    assert (tool_number(" 4.7k ", "R") ?? 0.0) == 4700.0
+    assert (tool_number(".5", "R") ?? 0.0) == 0.5
+    assert (tool_number("-2.e3", "R") ?? 0.0) == -2000.0
+    assert (tool_number("1e", "R") ?? -7.0) == -7.0
+    assert number_words(1e21) == "1e+21"
+    assert number_words(100000000000000000000.0) == "100000000000000000000"
+    assert number_words(0.000001) == "0.000001"
+    assert number_words(-1.5e-7) == "-1.5e-7"
+    assert exponent_words(0.00001994, 3) == "1.994e-5"
+    assert exponent_words(1.0, 1) == "1.0e+0"
+    assert number_words(262.5) == "262.5"
+}

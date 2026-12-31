@@ -1,0 +1,322 @@
+namespace planner
+
+
+
+fn valid_period_id(key: str) -> bool {
+    if key.is_empty() || key.len() > 31 { return false }
+    if !upper_byte(key.byte(0)) && !lower_byte(key.byte(0)) { return false }
+    for i in 1..key.len() { if !word_byte(key.byte(i)) { return false } }
+    true
+}
+
+fn semester_id(key: str) -> bool {
+    key.len() == 4 && key.byte(0) == 76 && key.byte(2) == 84 &&
+        key.byte(1) >= 49 && key.byte(1) <= 52 && (key.byte(3) == 49 || key.byte(3) == 50)
+}
+
+fn clean_periods(source: std.json.Cursor) -> Map<str, Vec<str>> {
+    let cursor = source
+    let ranges = Map.new<str, Vec<str>>()
+    loop {
+        let member = cursor.next_field() ?? .None
+        let .Some(field) = member else { break }
+        let id = std.text.from_utf8_slice(field.key_raw) ?? ""
+        if !valid_period_id(id) { continue }
+        let pair = field.value.decode<Vec<str>>() ?? []
+        if pair.len() == 2 && valid_day(pair[0]) && valid_day(pair[1]) && pair[0] <= pair[1] {
+            ranges.insert(id, pair)
+        }
+    }
+    ranges
+}
+
+@export("calendar_fixes")
+pub fn calendar_fixes(input: [u8], mut output: [u8]) -> u32 {
+    let cursor = std.json.Cursor.new(input)
+    let terms = Map.new<str, Map<str, Vec<str>>>()
+    loop {
+        let member = cursor.next_field() ?? .None
+        let .Some(field) = member else { break }
+        let sem = std.text.from_utf8_slice(field.key_raw) ?? ""
+        if !semester_id(sem) { continue }
+        let ranges = clean_periods(field.value)
+        if !ranges.is_empty() { terms.insert(sem, ranges) }
+    }
+    write_json(std.json.encode(terms), mut output)
+}
+
+@derive(std.Json)
+struct Period {
+    id: str
+    name: str
+    start: str
+    end: str
+    @std.Json(omit_empty) week: Option<str>
+    @std.Json(omit_empty) single: Option<bool>
+    @std.Json(omit_empty) deadline: Option<bool>
+    @std.Json(omit_empty) changed: Option<bool>
+}
+
+fn class_period(id: str) -> bool {
+    id == "classes" || id == "classes1" || id == "break" || id == "classes2"
+}
+
+fn is_teaching(row: Period) -> bool {
+    row.week is .Some(week) && week == "Class week"
+}
+
+fn in_range(pair: Vec<str>, lower: str, upper: str) -> bool {
+    pair.len() == 2 && pair[0] >= lower && pair[1] <= upper
+}
+
+fn term_rows(root: std.json.Cursor) -> Vec<Period> fails { std.json.Bad } {
+    let fixes = clean_periods(root.field("fixes")?)
+    let published = root.bool_or("published", false)?
+    let lower = field_text(root, "lower")
+    let upper = field_text(root, "upper")
+    let whole = fixes.get("classes") ?? []
+    let combined = in_range(whole, lower, upper)
+    let rows = root.field("rows")?.decode<Vec<Period>>()?
+    let result = Vec.new<Period>()
+    for row in move rows {
+        if !published && !class_period(row.id) { continue }
+        if combined && class_period(row.id) {
+            if row.id == "classes1" {
+                result.push(Period { id: "classes", name: "Classes", week: .Some("Class week"),
+                    start: whole[0].clone(), end: whole[1].clone(), changed: .Some(true), single: .None, deadline: .None })
+            }
+            continue
+        }
+        let pair = fixes.get(row.id) ?? []
+        if in_range(pair, lower, upper) && (!(row.single is .Some(true)) || pair[0] == pair[1]) {
+            row.start = pair[0].clone()
+            row.end = pair[1].clone()
+            row.changed = .Some(true)
+            if !published && row.id == "break" { row.name = "Break" }
+        } else if !published { return [] }
+        result.push(row)
+    }
+    result
+}
+
+@export("calendar_rows")
+pub fn calendar_rows(input: [u8], mut output: [u8]) -> u32 {
+    let rows = term_rows(std.json.Cursor.new(input)) ?? []
+    write_json(std.json.encode(rows), mut output)
+}
+
+fn teaching_rows(rows: Vec<Period>) -> Vec<Period> {
+    let result = Vec.new<Period>()
+    for row in rows { if is_teaching(row) { result.push(row.clone()) } }
+    result.sort_by { a, b => a.start.cmp(b.start) }
+    result
+}
+
+fn class_bounds(rows: Vec<Period>) -> Map<str, str> {
+    let classes = teaching_rows(rows)
+    let result = Map.new<str, str>()
+    if classes.is_empty() { return result }
+    result.insert("start", classes[0].start.clone())
+    result.insert("end", classes[classes.len() - 1].end.clone())
+    if classes.len() > 1 {
+        result.insert("breakStart", shift_local(classes[0].end, 1))
+        result.insert("breakEnd", shift_local(classes[1].start, -1))
+    }
+    result
+}
+
+fn date_if_given(change: std.json.Cursor, old: Map<str, str>, key: str) -> str {
+    let supplied = field_text(change, key)
+    if supplied.is_empty() { old.get(key) ?? "" } else { supplied }
+}
+
+fn record_fix(mut fixes: Map<str, Vec<str>>, known: Vec<Period>, id: str, start: str, end: str) {
+    for row in known {
+        if row.id == id && row.start == start && row.end == end { return }
+    }
+    fixes.insert(id.clone(), [start.clone(), end.clone()])
+}
+
+// Return a JSON string on validation failure, or only the changed dates for this term.
+fn apply_dates(root: std.json.Cursor, rows: Vec<Period>) -> str fails { std.json.Bad } {
+    let fixes = clean_periods(root.field("fixes")?)
+    for id in ["classes", "classes1", "break", "classes2"] { let _ = fixes.remove(id) }
+    let change = root.field("change")?
+    if change.bool_or("clear", false)? { return std.json.encode(fixes) }
+    let old = class_bounds(rows)
+    let start = date_if_given(change, old, "start")
+    let end = date_if_given(change, old, "end")
+    let first = date_if_given(change, old, "breakStart")
+    let last = date_if_given(change, old, "breakEnd")
+    if !valid_day(start) || !valid_day(end) {
+        return std.json.encode("Give both the first and the last day of classes.")
+    }
+    if end < start { return std.json.encode("The last day of classes is before the first day.") }
+    if start < field_text(root, "lower") || end > field_text(root, "upper") || day_number(end) - day_number(start) > 366 {
+        return std.json.encode("Check the year of the class dates.")
+    }
+    let reset = !field_text(change, "start").is_empty() && !field_text(change, "end").is_empty() &&
+        field_text(change, "breakStart").is_empty() && field_text(change, "breakEnd").is_empty()
+    if change.bool_or("noBreak", false)? || (reset && (first <= start || last >= end)) {
+        first = ""
+        last = ""
+    }
+    let known = Vec.new<Period>()
+    if root.bool_or("published", false)? { known = root.field("rows")?.decode<Vec<Period>>()? }
+    if !first.is_empty() || !last.is_empty() {
+        if !valid_day(first) || !valid_day(last) { return std.json.encode("Give both the first and the last day of the break.") }
+        if last < first { return std.json.encode("The last day of the break is before its first day.") }
+        if first <= start || last >= end { return std.json.encode("The break has to be between the first and the last day of classes.") }
+        record_fix(mut fixes, known, "classes1", start, shift_local(first, -1))
+        record_fix(mut fixes, known, "break", first, last)
+        record_fix(mut fixes, known, "classes2", shift_local(last, 1), end)
+    } else { record_fix(mut fixes, known, "classes", start, end) }
+    std.json.encode(fixes)
+}
+
+fn includes_day(row: Period, date: str) -> bool {
+    row.start <= date && date <= row.end
+}
+
+fn teaching_day(rows: Vec<Period>, date: str) -> bool {
+    let known = false
+    for row in rows {
+        if !is_teaching(row) { continue }
+        known = true
+        if includes_day(row, date) { return true }
+    }
+    !known
+}
+
+fn overlaps_week(row: Period, saturday: i32) -> bool {
+    day_number(row.start) <= saturday + 4 && day_number(row.end) >= saturday
+}
+
+fn teaching_week(rows: Vec<Period>, saturday: str) -> i32 {
+    let classes = teaching_rows(rows)
+    let last = day_number(saturday)
+    if last < 0 || !(classes.any { row => overlaps_week(row, last) }) { return 0 }
+    let first = day_number(saturday_start(classes[0].start))
+    if first < 0 || first > last { return 0 }
+    let count: i32 = 0
+    for i in 0..=((last - first) / 7) {
+        let day = first + i * 7
+        if (classes.any { row => overlaps_week(row, day) }) { count += 1 }
+    }
+    count
+}
+
+fn calendar_action(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let rows = term_rows(root)?
+    let date = field_text(root, "date")
+    match field_text(root, "op") {
+        "edit" => apply_dates(root, rows)?,
+        "day" => std.json.encode(teaching_day(rows, date)),
+        "bounds" => {
+            let bounds = class_bounds(rows)
+            if bounds.is_empty() { "null" } else { std.json.encode(bounds) }
+        },
+        "week" => std.json.encode(week_label(rows, date, root.bool_or("published", false)?)),
+        "summary" => std.json.encode(notices(rows, date)),
+        _ => "null"
+    }
+}
+
+@export("calendar_action")
+pub fn calendar_query(input: [u8], mut output: [u8]) -> u32 {
+    write_json(calendar_action(input) ?? "null", mut output)
+}
+
+fn week_label(rows: Vec<Period>, date: str, published: bool) -> str {
+    let classes = teaching_rows(rows)
+    if classes.is_empty() { return "" }
+    let first = classes[0].start.clone()
+    let last = classes[classes.len() - 1].end.clone()
+    let number = teaching_week(rows, date)
+    let parts = Vec.new<str>()
+    let day = day_number(date)
+    if number > 0 { parts.push("Class week $number") }
+    else if day + 4 < day_number(first) { parts.push("Classes start $first") }
+    let finished = false
+    for row in rows {
+        if row.id == "finals" && date > row.end { finished = true }
+        if row.week is .Some(week) && week != "Class week" && overlaps_week(row, day) {
+            parts.push(week.clone())
+        }
+    }
+    if number == 0 && day + 4 >= day_number(first) {
+        if finished { parts.push("Term finished") }
+        else if parts.is_empty() && date > last { parts.push("Classes ended $last") }
+    }
+    let text = std.text.join(parts, ", ")
+    if !text.is_empty() && published { "$text (tentative)" } else { text }
+}
+
+@derive(std.Json)
+struct CalendarNotice {
+    title: str
+    detail: str
+    tag: str
+}
+
+fn days_label(days: i32, upcoming: bool) -> str {
+    if upcoming {
+        match days { 0 => "Today", 1 => "Tomorrow", _ => "In $days days" }
+    } else {
+        match days { 0 => "Last day", 1 => "1 day left", _ => "$days days left" }
+    }
+}
+
+fn notices(rows: Vec<Period>, today: str) -> Vec<CalendarNotice> {
+    let items = Vec.new<CalendarNotice>()
+    let current = rows.len()
+    let upcoming = rows.len()
+    let deadline = rows.len()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.deadline is .Some(true) {
+            if row.end >= today && (deadline == rows.len() || row.end < rows[deadline].end) { deadline = i }
+            continue
+        }
+        let single = row.single is .Some(true)
+        if !single && includes_day(row, today) && (current == rows.len() || row.start < rows[current].start) { current = i }
+        if (row.start > today || (single && row.start == today)) &&
+            (upcoming == rows.len() || row.start < rows[upcoming].start) { upcoming = i }
+    }
+    let day = day_number(today)
+    if current < rows.len() {
+        let row = rows[current]
+        let number = if is_teaching(row) { teaching_week(rows, saturday_start(today)) } else { 0 }
+        let title = if number > 0 { "Class week $number" } else { row.name.clone() }
+        items.push(CalendarNotice { title, detail: "Until ${row.end}", tag: days_label(day_number(row.end) - day, false) })
+    }
+    if upcoming < rows.len() {
+        let row = rows[upcoming]
+        let single = row.single is .Some(true)
+        let title = if single { row.name.clone() } else { "Next: ${row.name}" }
+        let detail = if single { "About ${row.start}" } else { "From ${row.start}" }
+        items.push(CalendarNotice { title, detail, tag: days_label(day_number(row.start) - day, true) })
+    }
+    if deadline < rows.len() {
+        let row = rows[deadline]
+        let detail = if row.start > today && !(row.single is .Some(true)) {
+            "${row.start} to ${row.end}"
+        } else { "Last day ${row.end}" }
+        items.push(CalendarNotice { title: "Deadline: ${row.name}", detail, tag: days_label(day_number(row.end) - day, false) })
+    }
+    if items.is_empty() {
+        items.push(CalendarNotice { title: "This term is over", detail: "All its dates have passed.", tag: "" })
+    }
+    items
+}
+
+test "Saturday week counts skip full breaks" {
+    let first = Period { id: "classes1", name: "Classes", start: "2027-01-02", end: "2027-01-08",
+        week: .Some("Class week"), single: .None, changed: .None, deadline: .None }
+    let second = Period { id: "classes2", start: "2027-01-16", end: "2027-01-22", ..first.clone() }
+    let rows = [first, second].to_vec()
+    assert teaching_week(rows, "2027-01-09") == 0
+    assert teaching_week(rows, "2027-01-16") == 2
+    assert week_label(rows, "2027-01-16", false) == "Class week 2"
+}

@@ -1,0 +1,348 @@
+namespace planner
+
+// The first Engineering Tools and the runnable blocks in Notebooks: curves, small DC circuits, spectra, step responses and logic tables.
+
+// A number box takes a plain number of any size, or one with a suffix.
+fn plain_or_suffixed(raw: str, label: str) -> f64 fails { ExportProblem } {
+    if decimal_number(raw.trim()) is .Some(x) { if std.f64.is_finite(x) { return clean_zero(x) } }
+    tool_number(raw, label)?
+}
+
+// A number box also takes 1/3, 2pi or sqrt(2).
+fn constant_value(raw: str, label: str) -> f64 fails { ExportProblem } {
+    try { plain_or_suffixed(raw, label)? } catch {
+        ExportProblem { .. } => read_constant(raw) catch { _ => fail problem("$label must be a number, such as 2, 1/3 or pi.") }
+    }
+}
+
+fn read_constant(raw: str) -> f64 fails { ExportProblem } { read_amount(plain_maths(raw))?.value }
+
+fn curve_at(rule: Vec<ExprStep>, x: f64) -> f64 fails { ExportProblem } {
+    let y = expr_value(rule, [x].to_vec())
+    if !std.f64.is_finite(y) { fail problem("The expression is undefined at x = ${shown(x)}.") }
+    y
+}
+
+fn typed_curve(params: std.json.Value) -> Vec<ExprStep> fails { ExportProblem } { read_expression(read_text(params, "expression"), ["x"].to_vec())? }
+
+fn curve_slope(rule: Vec<ExprStep>, a: f64) -> f64 fails { ExportProblem } {
+    let h = std.f64.max(1.0, std.f64.abs(a)) * 1e-5
+    let (left, middle, right) = (curve_at(rule, a - h)?, curve_at(rule, a)?, curve_at(rule, a + h)?)
+    let (before, after) = ((middle - left) / h, (right - middle) / h)
+    let refined = (curve_at(rule, a + h / 2.0)? - curve_at(rule, a - h / 2.0)?) / h
+    let slope = (before + after) / 2.0
+    let size = std.f64.max(1.0, std.f64.abs(refined))
+    if std.f64.abs(before - after) > 0.002 * size || std.f64.abs(refined - slope) > 0.001 * size { fail problem("A stable numerical derivative could not be estimated here.") }
+    (4.0 * refined - slope) / 3.0
+}
+
+fn simpson(rule: Vec<ExprStep>, a: f64, b: f64, count: u64) -> f64 fails { ExportProblem } {
+    let step = (b - a) / count.to_f64()
+    let sum = curve_at(rule, a)? + curve_at(rule, b)?
+    for i in 1..count { sum += (if i % 2 == 1 { 4.0 } else { 2.0 }) * curve_at(rule, a + i.to_f64() * step)? }
+    sum * step / 3.0
+}
+
+fn curve_root(rule: Vec<ExprStep>, a: f64, b: f64) -> f64 fails { ExportProblem } {
+    let (low, high) = (a, b)
+    let (below, above) = (curve_at(rule, low)?, curve_at(rule, high)?)
+    if below == 0.0 { return low }
+    if above == 0.0 { return high }
+    if sign_of(below) == sign_of(above) { fail problem("Choose bounds where the function has opposite signs.") }
+    let start = std.f64.min(std.f64.abs(below), std.f64.abs(above))
+    let gaps = Vec.new<f64>()
+    loop {
+        let x = low + (high - low) / 2.0
+        if x <= low || x >= high { break }
+        let y = curve_at(rule, x)?
+        if y == 0.0 { return x }
+        if sign_of(y) == sign_of(below) { low = x; below = y } else { high = x; above = y }
+        gaps.push(std.f64.abs(above - below))
+    }
+    // Across a root the gap keeps closing. Across a jump or a pole it does not.
+    let gap = std.f64.abs(above - below)
+    if gap <= 1e-9 * start || (gaps.len() >= 20 && gap <= gaps[gaps.len() - 20] / 2.0) { return if std.f64.abs(below) < std.f64.abs(above) { low } else { high } }
+    fail problem("Could not verify a root. Check that the function is continuous on the interval.")
+}
+
+fn calculate(params: std.json.Value) -> f64 fails { ExportProblem } {
+    let rule = typed_curve(params)?
+    let mode = read_text(params, "mode")
+    let single = mode == "value" || mode == "derivative"
+    let a = plain_or_suffixed(read_text(params, "from"), if single { "x" } else { "Lower bound" })?
+    if mode == "value" { return curve_at(rule, a)? }
+    if mode == "derivative" { return curve_slope(rule, a)? }
+    let b = plain_or_suffixed(read_text(params, "to"), "Upper bound")?
+    if a >= b || !std.f64.is_finite(b - a) { fail problem("Enter a lower bound smaller than the upper bound.") }
+    if mode == "root" { return curve_root(rule, a, b)? }
+    if mode != "integral" { fail problem("Choose a calculation.") }
+    let fine = simpson(rule, a, b, 512)?
+    if !std.f64.is_finite(fine) || std.f64.abs(fine - simpson(rule, a, b, 256)?) > 0.001 * std.f64.max(1.0, std.f64.abs(fine)) {
+        fail problem("The integral did not converge at this resolution. Try a smaller interval.")
+    }
+    fine
+}
+
+fn defined(y: f64) -> Option<f64> { if std.f64.is_finite(y) { .Some(clean_zero(y)) } else { .None } }
+
+// `points` are the samples. `plot` also has a gap wherever the line must break.
+// Leaves out the few huge values near a jump such as 1/x, so the rest of the curve stays readable.
+fn clip_curve(points: Vec<Vec<Option<f64>>>) -> Vec<Vec<Option<f64>>> {
+    let sizes = Vec.new<f64>()
+    for point in points { if point[1] is .Some(y) { sizes.push(std.f64.abs(y)) } }
+    sizes.sort_by { a, b => order_number(a, b) }
+    if sizes.is_empty() { return points.clone() }
+    let usual = sizes[sizes.len() * 9 / 10]
+    if !(usual > 0.0) || sizes[sizes.len() - 1] < 10.0 * usual { return points.clone() }
+    let out = Vec.new<Vec<Option<f64>>>()
+    for point in points {
+        let huge = if point[1] is .Some(y) { std.f64.abs(y) > 3.0 * usual } else { false }
+        out.push(if huge { pair(point[0], .None) } else { point.clone() })
+    }
+    out
+}
+
+fn sample_curve(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    if read_text(params, "expression").len() > 2000 { fail problem("Use a shorter expression.") }
+    let lower = plain_or_suffixed(read_text(params, "from"), "Lower x bound")?
+    let upper = plain_or_suffixed(read_text(params, "to"), "Upper x bound")?
+    let width = upper - lower
+    if !(width > 0.0) || !std.f64.is_finite(width) { fail problem("Enter a lower x bound smaller than the upper bound.") }
+    let rule = typed_curve(params)?
+    let points = Vec.new<Vec<Option<f64>>>()
+    let plot = Vec.new<Vec<Option<f64>>>()
+    let (last_x, last_y): (f64, Option<f64>) = (lower, .None)
+    let any = false
+    for i in 0..401 {
+        let x = if i == 400 { upper } else { lower + (i.to_f64() / 400.0) * width }
+        let y = defined(expr_value(rule, [x].to_vec()))
+        if last_y is .Some(p) {
+            if y is .Some(q) {
+                let mid_x = last_x / 2.0 + x / 2.0
+                let crosses = (p < 0.0 && q > 0.0) || (p > 0.0 && q < 0.0)
+                let broken = true
+                if defined(expr_value(rule, [mid_x].to_vec())) is .Some(mid) { broken = crosses && std.f64.abs(mid - (p / 2.0 + q / 2.0)) > std.f64.max(std.f64.abs(p), std.f64.abs(q)) / 2.0 }
+                if broken { plot.push(pair(.Some(mid_x), .None)) }
+            }
+        }
+        if y is .Some(_) { any = true }
+        points.push(pair(.Some(clean_zero(x)), y))
+        plot.push(pair(.Some(clean_zero(x)), y))
+        last_x = x
+        last_y = y
+    }
+    if !any { fail problem("The expression has no defined values at the sampled points.") }
+    put_json(mut out, "points", points)
+    put_json(mut out, "plot", plot)
+    put_json(mut out, "shown", clip_curve(plot))
+}
+
+struct DcPart { id: str, kind: str, a: str, b: str, value: f64 }
+
+fn node_name(name: str) -> str { let lower = std.text.lower(name); if lower == "gnd" { "0" } else { lower } }
+
+fn read_netlist(source: str) -> Vec<DcPart> fails { ExportProblem } {
+    let lines = numbered_lines(source)
+    if lines.len() > 60 { fail problem("Use up to 60 lines.") }
+    let parts = Vec.new<DcPart>()
+    for row in lines {
+        let (line, words) = row
+        let items = spaced(words)
+        let kind = std.text.upper(items[0][0..1].clone())
+        let named = "RVI".contains(kind)
+        for i in 1..items[0].len() { let b = items[0].byte(i); named = named && (name_byte(b) || b == 46 || b == 45) }
+        if !named || items.len() != 4 { fail problem("Line $line needs a name starting with R, V or I, two nodes, and a value.") }
+        let value = plain_or_suffixed(items[3], "Line $line value")?
+        let (a, b) = (node_name(items[1]), node_name(items[2]))
+        if a == b { fail problem("Line $line must connect two different nodes.") }
+        if kind == "R" && (value <= 0.0 || !std.f64.is_finite(1.0 / value)) { fail problem("Line $line needs a positive component value.") }
+        for part in parts { if std.text.lower(part.id) == std.text.lower(items[0]) { fail problem("Use unique component names.") } }
+        parts.push(DcPart { id: items[0].clone(), kind, a, b, value })
+    }
+    if parts.is_empty() { fail problem("Enter a circuit netlist.") }
+    parts
+}
+
+fn dc_circuit(source: str, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let parts = read_netlist(source)?
+    // Ground is place 0 and has no equation of its own.
+    let nodes = ["0"].to_vec()
+    let grounded = false
+    let count: u64 = 0
+    for part in parts {
+        for name in [part.a.clone(), part.b.clone()] { if name == "0" { grounded = true } else if !nodes.contains(name) { nodes.push(name.clone()) } }
+        if part.kind == "V" { count += 1 }
+    }
+    if !grounded { fail problem("Connect the circuit to node 0 or GND.") }
+    let order = nodes.len() + count
+    let matrix = Vec.new<Vec<f64>>()
+    for i in 0..order { let row = Vec.new<f64>(); for j in 0..(order + 1) { row.push(0.0) }; matrix.push(row) }
+    let source_row = nodes.len()
+    for part in parts {
+        let (a, b) = (place_of(nodes, part.a), place_of(nodes, part.b))
+        match part.kind {
+            "I" => { matrix[a][order] = matrix[a][order] - part.value; matrix[b][order] = matrix[b][order] + part.value }
+            "V" => {
+                matrix[a][source_row] = 1.0; matrix[b][source_row] = -1.0
+                matrix[source_row][a] = 1.0; matrix[source_row][b] = -1.0
+                matrix[source_row][order] = part.value
+                source_row += 1
+            }
+            _ => {
+                let g = 1.0 / part.value
+                matrix[a][a] = matrix[a][a] + g; matrix[b][b] = matrix[b][b] + g
+                matrix[a][b] = matrix[a][b] - g; matrix[b][a] = matrix[b][a] - g
+            }
+        }
+    }
+    for j in 0..(order + 1) { matrix[0][j] = if j == 0 { 1.0 } else { 0.0 } }
+    for i in 1..order { matrix[i][0] = 0.0 }
+    let solution = solve_linear(mut matrix, "The circuit has no unique, numerically stable DC solution. Check ground and ideal sources.")?
+    let voltages = Vec.new<std.json.Value>()
+    for i in 1..nodes.len() { voltages.push(named_row(nodes[i], [solution[i]].to_vec())) }
+    let branches = Vec.new<std.json.Value>()
+    source_row = nodes.len()
+    for part in parts {
+        let drop = solution[place_of(nodes, part.a)] - solution[place_of(nodes, part.b)]
+        let current = if part.kind == "R" { drop / part.value } else { part.value }
+        if part.kind == "V" { current = solution[source_row]; source_row += 1 }
+        branches.push(named_row(part.id, [drop, current].to_vec()))
+    }
+    out.push("nodes", row_values(voltages))
+    out.push("branches", row_values(branches))
+}
+
+fn place_of(names: Vec<str>, name: str) -> u64 { for i in 0..names.len() { if names[i] == name { return i } }; 0 }
+
+fn named_row(name: str, values: Vec<f64>) -> std.json.Value {
+    let row = [text(name)].to_vec()
+    for x in values { row.push(number_value(x)) }
+    row_values(row)
+}
+
+fn spectrum_of(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let fs = plain_or_suffixed(read_text(params, "rate"), "Sample rate")?
+    if fs <= 0.0 { fail problem("Sample rate must be positive.") }
+    let words = split_words(read_text(params, "samples"))
+    let n = words.len()
+    if n < 2 || n > 1024 { fail problem("Enter between 2 and 1024 samples.") }
+    let samples = Vec.new<f64>()
+    for i in 0..n { samples.push(plain_or_suffixed(words[i], "Sample ${i + 1}")?) }
+    let hann = read_text(params, "window") == "hann"
+    if hann && n < 4 { fail problem("Use at least four samples with the Hann window.") }
+    let signal = Vec.new<Vec<f64>>()
+    let weighted = Vec.new<f64>()
+    let sum: f64 = 0.0
+    let fits = true
+    for i in 0..n {
+        let weight = if hann { 0.5 * (1.0 - std.f64.cos(2.0 * std.f64.PI * i.to_f64() / n.to_f64())) } else { 1.0 }
+        sum += weight
+        weighted.push(samples[i] * weight)
+        signal.push(point(i.to_f64() / fs, samples[i]))
+        fits = fits && std.f64.is_finite(i.to_f64() / fs)
+    }
+    let spectrum = Vec.new<Vec<f64>>()
+    for k in 0..(n / 2 + 1) {
+        let (re, im): (f64, f64) = (0.0, 0.0)
+        for i in 0..n {
+            let (s, c) = std.f64.sin_cos(2.0 * std.f64.PI * (k * i % n).to_f64() / n.to_f64())
+            re += weighted[i] * c
+            im -= weighted[i] * s
+        }
+        let size = std.f64.hypot(re, im) / sum * (if k == 0 || k * 2 == n { 1.0 } else { 2.0 })
+        fits = fits && std.f64.is_finite(size)
+        spectrum.push(point(k.to_f64() / n.to_f64() * fs, size))
+    }
+    if !fits { fail problem("Sample values or rate are outside the supported numeric range.") }
+    put_points(mut out, "signal", signal)
+    put_points(mut out, "spectrum", spectrum)
+}
+
+fn second_order(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let gain = plain_or_suffixed(read_text(params, "gain"), "DC gain")?
+    let wn = plain_or_suffixed(read_text(params, "frequency"), "Natural frequency")?
+    let zeta = plain_or_suffixed(read_text(params, "damping"), "Damping ratio")?
+    if wn < 1e-6 || wn > 1e6 || zeta < 0.0 || zeta > 100.0 || std.f64.abs(gain) > 1e12 { fail problem("Use ωₙ between 10⁻⁶ and 10⁶ rad/s, ζ from 0 to 100, and |K| up to 10¹².") }
+    let d = std.f64.sqrt(std.f64.abs(1.0 - zeta * zeta))
+    let fast = zeta + d
+    let slow = 1.0 / fast
+    let poles = if zeta < 1.0 { [point(0.0 - zeta * wn, d * wn), point(0.0 - zeta * wn, 0.0 - d * wn)].to_vec() }
+        else { [point(0.0 - slow * wn, 0.0), point(0.0 - fast * wn, 0.0)].to_vec() }
+    let duration = if zeta < 1.0 { 12.0 * std.f64.PI / wn } else { 8.0 / (slow * wn) }
+    let step = Vec.new<Vec<f64>>()
+    for i in 0..301 {
+        let t = duration * i.to_f64() / 300.0
+        let u = wn * t
+        let y = if zeta < 1.0 { 1.0 - std.f64.exp(0.0 - zeta * u) * (std.f64.cos(d * u) + zeta * std.f64.sin(d * u) / d) }
+            else if zeta == 1.0 { 1.0 - (1.0 + u) * std.f64.exp(0.0 - u) }
+            else { 1.0 - (fast * std.f64.exp(0.0 - slow * u) - slow * std.f64.exp(0.0 - fast * u)) / (fast - slow) }
+        step.push(point(t, gain * y))
+    }
+    let frequency = Vec.new<Vec<Option<f64>>>()
+    for i in 0..121 {
+        let exponent = -2.0 + i.to_f64() / 30.0
+        let ratio = std.f64.pow(10.0, exponent)
+        let size = std.f64.abs(gain) / std.f64.hypot(1.0 - ratio * ratio, 2.0 * zeta * ratio)
+        frequency.push(pair(.Some(std.f64.log10(wn) + exponent), if size > 0.0 && std.f64.is_finite(size) { .Some(20.0 * std.f64.log10(size)) } else { .None }))
+    }
+    put_points(mut out, "poles", poles)
+    put_flag(mut out, "stable", zeta > 0.0)
+    put_points(mut out, "step", step)
+    put_json(mut out, "frequency", frequency)
+}
+
+fn truth_table(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let inputs = signal_list(read_text(params, "inputs"), 1, 8, "input names")?
+    let outputs = signal_list(read_text(params, "outputs"), 1, 8, "output names")?
+    let lines = numbered_lines(read_text(params, "gates"))
+    if lines.len() > 48 { fail problem("Use up to 48 lines.") }
+    let rules = Vec.new<LogicRule>()
+    for row in lines {
+        let (line, words) = row
+        let sides = words.split("=")
+        let name = std.text.upper(sides[0].trim())
+        if sides.len() != 2 || !signal_name(name) { fail problem("Line $line must look like Y = AND(A, B).") }
+        if is_gate(name) { fail problem("Line $line cannot use reserved gate name '$name'.") }
+        if inputs.contains(name) || rule_at(rules, name) is .Some(_) { fail problem("Signal $name has multiple definitions.") }
+        rules.push(logic_rule(name, sides[1].clone(), line)?)
+    }
+    let open = Vec.new<str>()
+    let order = Vec.new<u64>()
+    for rule in rules { order_signal(rule.label, inputs, rules, mut open, mut order)? }
+    for name in outputs { order_signal(name, inputs, rules, mut open, mut order)? }
+    let circuit = Circuit { inputs: inputs.clone(), outputs: outputs.clone(), flops: Vec.new<FlipFlop>(), rules, order }
+    let rows = Vec.new<Vec<u64>>()
+    for i in 0..(1u64 << inputs.len()) {
+        let bits = bits_of(base_text(i, 2, inputs.len()))
+        rows.push(joined_bits(bit_numbers(bits), [clock_step(circuit, Vec.new<bool>(), bits).outputs].to_vec()))
+    }
+    let labels = inputs.clone()
+    for name in outputs { labels.push(name.clone()) }
+    put_json(mut out, "labels", labels)
+    put_json(mut out, "rows", rows)
+}
+
+fn solver_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let out = std.json.object()
+    match read_text(root, "op") {
+        "constant" => put(mut out, "value", constant_value(read_text(params, "text"), read_text(params, "label"))?),
+        "math" => put(mut out, "value", calculate(params)?),
+        "graph" => sample_curve(params, mut out)?,
+        "circuit" => dc_circuit(read_text(params, "source"), mut out)?,
+        "dsp" => spectrum_of(params, mut out)?,
+        "control" => second_order(params, mut out)?,
+        _ => truth_table(params, mut out)?
+    }
+    out.finish().encode()
+}
+
+@export("solver_tool")
+pub fn solver_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = solver_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

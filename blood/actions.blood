@@ -1,0 +1,522 @@
+namespace planner
+
+// One planner edit from the Assistant or a connected AI app. Rows stay whole JSON values so unknown fields survive.
+
+struct Draft {
+    routine: Vec<std.json.Value>
+    changes: Vec<std.json.Value>
+    events: Vec<std.json.Value>
+    marks: Vec<std.json.Value>
+    assignments: Vec<std.json.Value>
+    uids: Vec<str>
+    used: u64
+}
+
+fn text(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+fn has(row: std.json.Value, key: str) -> bool {
+    if row.get_view(key) is .Some(found) { !found.is_null() } else { false }
+}
+
+fn read_text(row: std.json.Value, key: str) -> str {
+    let .Some(found) = row.get_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+fn read_int(row: std.json.Value, key: str) -> Option<i64> {
+    let .Some(found) = row.get_view(key) else { return .None }
+    if found.is_number() { found.as_i64() } else { .None }
+}
+
+fn put_field(mut row: std.json.Value, key: str, move value: std.json.Value) {
+    let out = std.json.object()
+    let found = false
+    if row is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { out.push(key, value.clone()); found = true } else { out.push(keys[i], values[i].clone()) }
+        }
+    }
+    if !found { out.push(key, value) }
+    row = out.finish()
+}
+
+fn put_text(mut row: std.json.Value, key: str, value: str) { put_field(mut row, key, text(value)) }
+
+fn assign(mut row: std.json.Value, source: std.json.Value) {
+    if source is .Object { keys, values } {
+        for i in 0..keys.len() { put_field(mut row, keys[i], values[i].clone()) }
+    }
+}
+
+fn new_id(mut draft: Draft) -> str {
+    let id = draft.uids[draft.used].clone()
+    draft.used += 1
+    id
+}
+
+fn plain_text(value: str) -> str { std.text.lower(value.trim()) }
+
+fn squeezed(value: str) -> str {
+    let out = Vec.new<str>()
+    for part in plain_text(value).replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\u{a0}", " ").split(" ") { out.push(part.clone()) }
+    std.text.join(out, "")
+}
+
+fn short_field(row: std.json.Value, key: str, limit: u64) -> str { short_text(read_text(row, key).trim(), limit) }
+
+fn asked_date(action: std.json.Value, key: str, label: str) -> str fails { ExportProblem } {
+    let value = read_text(action, key)
+    if !valid_day(value) { fail problem("What is the $label? Please give a date.") }
+    value
+}
+
+fn asked_time(action: std.json.Value, key: str, label: str) -> str fails { ExportProblem } {
+    let value = read_text(action, key)
+    if !valid_clock(value) { fail problem("What is the $label? Please give a time such as 14:30.") }
+    value
+}
+
+fn day_name(day: i64) -> str {
+    match day {
+        0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday", 4 => "Thursday", 5 => "Friday", 6 => "Saturday", _ => ""
+    }
+}
+
+fn after_dot(value: str) -> str { if value.is_empty() { "" } else { " · $value" } }
+
+fn active_course(courses: Vec<std.json.Value>, requested: str) -> std.json.Value fails { ExportProblem } {
+    let found = Vec.new<u64>()
+    for i in 0..courses.len() {
+        if squeezed(read_text(courses[i], "code")) == squeezed(requested) ||
+            plain_text(read_text(courses[i], "name")) == plain_text(requested) { found.push(i) }
+    }
+    if found.len() != 1 { fail problem("Which course in the active semester should I use? Please provide its course code.") }
+    courses[found[0]].clone()
+}
+
+struct TestSlot { key: str, title: str, kind: str }
+
+fn test_slot(course: std.json.Value, action: std.json.Value) -> Option<TestSlot> fails { ExportProblem } {
+    if !has(action, "slotKind") && !has(action, "slotNumber") { return .None }
+    let kind = read_text(action, "slotKind")
+    let tests = read_int(course, "ctCount") ?? 0
+    let labs = read_int(course, "labCount") ?? 0
+    let count = if kind == "ct" { tests } else if kind == "lab" { labs } else { 0 }
+    let number = read_int(action, "slotNumber") ?? 0
+    let code = read_text(course, "code")
+    if number < 1 || number > count {
+        fail problem("Which test slot should I use for $code? Available slots: $tests class tests and $labs lab tests.")
+    }
+    .Some(TestSlot { key: "$code::$kind::$number", title: if kind == "ct" { "CT $number" } else { "Lab Test $number" }, kind })
+}
+
+fn add_class(mut draft: Draft, code: str, action: std.json.Value) -> str fails { ExportProblem } {
+    let weekly = if action.get_view("recurring") is .Some(flag) { flag.as_bool() ?? false } else { false }
+    let date = if weekly { "" } else { asked_date(action, "date", "class date")? }
+    let day = if weekly { read_int(action, "weekday") ?? -1 } else { day_of_week(date).to_i64() }
+    if day < 0 || day > 6 { fail problem("Which weekday should the recurring class use?") }
+    let start = asked_time(action, "start", "start time")?
+    let end = asked_time(action, "end", "end time")?
+    if start >= end { fail problem("The class must end after it starts.") }
+    let place = short_field(action, "room", 120)
+    let same = false
+    for row in draft.routine {
+        if read_text(row, "course") == code && read_int(row, "day") == .Some(day) && read_text(row, "date") == date &&
+            read_text(row, "start") == start && read_text(row, "end") == end && read_text(row, "place") == place { same = true }
+    }
+    if !same {
+        let row = std.json.object()
+        row.push("id", text(new_id(mut draft)))
+        row.push("course", text(code))
+        row.push("day", std.json.Value.from_i64(day))
+        row.push("start", text(start))
+        row.push("end", text(end))
+        row.push("place", text(place))
+        row.push("extra", std.json.Value.Bool { value: !weekly })
+        if !weekly { row.push("date", text(date)) }
+        draft.routine.push(row.finish())
+    }
+    let label = if weekly { "every ${day_name(day)}" } else { date }
+    "${if same { "Class already scheduled" } else { "Added class" }} · $code · $label · $start–$end${after_dot(place)}"
+}
+
+fn change_occurrence(mut draft: Draft, root: std.json.Cursor, sem: str, code: str, action: std.json.Value) -> str fails { std.json.Bad, ExportProblem } {
+    let original = asked_date(action, "originalDate", "date of the existing class")?
+    let wanted = if has(action, "originalStart") { asked_time(action, "originalStart", "original start time")? } else { "" }
+    let matches = Vec.new<Occurrence>()
+    for entry in scheduled(root, original, root.bool_or("held", true)?)? {
+        if read_text(draft.routine[entry.value.row], "course") == code && (wanted.is_empty() || entry.start == wanted) { matches.push(entry.value.clone()) }
+    }
+    if matches.is_empty() {
+        fail problem("I couldn't find a matching $code class on $original. What date and start time are shown in Routine?")
+    }
+    if matches.len() > 1 { fail problem("There are multiple $code classes on $original. Which start time should I use?") }
+    let entry = draft.routine[matches[0].row].clone()
+    let first_date = original.clone()
+    if matches[0].change is .Some(at) {
+        assign(mut entry, draft.changes[at].clone())
+        first_date = read_text(entry, "originalDate")
+    }
+    let id = read_text(entry, "id")
+    if id.is_empty() {
+        id = new_id(mut draft)
+        put_text(mut draft.routine[matches[0].row], "id", id)
+    }
+    let old_start = read_text(entry, "start")
+    let old_end = read_text(entry, "end")
+    let old_place = read_text(entry, "place")
+    let row = std.json.object()
+    row.push("sem", text(sem))
+    row.push("id", text(id))
+    row.push("originalDate", text(first_date))
+    let receipt = "Cancelled class · $code · $original · $old_start"
+    if read_text(action, "type") == "cancel_class" {
+        row.push("cancelled", std.json.Value.Bool { value: true })
+    } else {
+        let date = if has(action, "date") { asked_date(action, "date", "new class date")? } else { original.clone() }
+        let start = if has(action, "start") { asked_time(action, "start", "new start time")? } else { old_start.clone() }
+        let end = if has(action, "end") { asked_time(action, "end", "new end time")? } else { old_end.clone() }
+        let place = if has(action, "room") { short_field(action, "room", 120) } else { old_place.clone() }
+        if start >= end { fail problem("The class must end after it starts.") }
+        if date == original && start == old_start && end == old_end && place == old_place {
+            fail problem("What date, time, or room should change for this class?")
+        }
+        row.push("date", text(date))
+        row.push("start", text(start))
+        row.push("end", text(end))
+        row.push("place", text(place))
+        receipt = "Moved class · $code · $original → $date · $start–$end${after_dot(place)}"
+    }
+    draft.changes.retain { x => read_text(x, "sem") != sem || read_text(x, "id") != id || read_text(x, "originalDate") != first_date }
+    draft.changes.push(row.finish())
+    receipt
+}
+
+fn finite_number(row: std.json.Value, key: str) -> Option<f64> {
+    let .Some(found) = row.get_view(key) else { return .None }
+    if found.is_number() { found.as_f64() } else { .None }
+}
+
+fn record_mark(mut draft: Draft, course: std.json.Value, action: std.json.Value, today: str) -> str fails { ExportProblem } {
+    let code = read_text(course, "code")
+    let slot = test_slot(course, action)?
+    let key = if slot is .Some(s) { s.key.clone() } else { "" }
+    let title = if slot is .Some(s) { s.title.clone() } else { short_field(action, "title", 160) }
+    if title.is_empty() { fail problem("Which test slot or mark title should I use for $code?") }
+    let matches = Vec.new<u64>()
+    for i in 0..draft.marks.len() {
+        let mark = draft.marks[i]
+        if read_text(mark, "course") == code && read_text(mark, "slotKey") == key &&
+            (!key.is_empty() || plain_text(read_text(mark, "title")) == plain_text(title)) { matches.push(i) }
+    }
+    if matches.len() > 1 { fail problem("More than one manual mark has that title. Please use a distinct title.") }
+    let previous = if matches.is_empty() { std.json.object().finish() } else { draft.marks[matches[0]].clone() }
+    let total = if slot is .Some(_) { std.json.Value.from_i64(20) } else { std.json.object().finish() }
+    if has(action, "total") { total = action.get("total") ?? total }
+    else if has(previous, "total") { total = previous.get("total") ?? total }
+    let full = if total.is_number() { total.as_f64() ?? 0.0 } else { 0.0 }
+    if full <= 0.0 { fail problem("What is the mark out of?") }
+    let out_of = total.encode()
+    let score = finite_number(action, "earned") ?? -1.0
+    if score < 0.0 || score > full {
+        fail problem("What mark did you earn out of $out_of? It must be between 0 and $out_of.")
+    }
+    let earned = action.get("earned") ?? std.json.Value.from_i64(0)
+    let when = read_text(previous, "date")
+    if has(action, "date") { when = asked_date(action, "date", "mark date")? }
+    else if when.is_empty() {
+        if !key.is_empty() {
+            for event in draft.events { if read_text(event, "slotKey") == key { when = read_text(event, "date"); break } }
+        }
+        if when.is_empty() { when = today.clone() }
+    }
+    let id = read_text(previous, "id")
+    if id.is_empty() { id = new_id(mut draft) }
+    let shown = earned.encode()
+    let row = std.json.object()
+    row.push("id", text(id))
+    row.push("course", text(code))
+    row.push("title", text(title))
+    row.push("earned", earned)
+    row.push("total", total)
+    row.push("date", text(when))
+    if !key.is_empty() { row.push("slotKey", text(key)) }
+    let record = row.finish()
+    if matches.is_empty() { draft.marks.push(record) } else { assign(mut draft.marks[matches[0]], record) }
+    "${if matches.is_empty() { "Recorded mark" } else { "Updated mark" }} · $code · $title · $shown/$out_of"
+}
+
+fn event_row(course: str, title: str, kind: str, date: str, time: str, place: str, key: str) -> std.json.Value {
+    let row = std.json.object()
+    row.push("course", text(course))
+    row.push("title", text(title))
+    row.push("type", text(kind))
+    row.push("date", text(date))
+    row.push("time", text(time))
+    row.push("place", text(place))
+    if !key.is_empty() { row.push("slotKey", text(key)) }
+    row.finish()
+}
+
+fn push_event(mut draft: Draft, record: std.json.Value) {
+    let row = std.json.object().finish()
+    put_text(mut row, "id", new_id(mut draft))
+    assign(mut row, record)
+    draft.events.push(row)
+}
+
+fn upsert_event(mut draft: Draft, record: std.json.Value) {
+    let key = read_text(record, "slotKey")
+    for i in 0..draft.events.len() {
+        let item = draft.events[i]
+        let same = read_text(item, "slotKey") == key && (!key.is_empty() ||
+            (read_text(item, "course") == read_text(record, "course") && read_text(item, "type") == read_text(record, "type") &&
+            plain_text(read_text(item, "title")) == plain_text(read_text(record, "title")) && read_text(item, "date") == read_text(record, "date")))
+        if same { assign(mut draft.events[i], record); return }
+    }
+    push_event(mut draft, record)
+}
+
+fn add_assignment(mut draft: Draft, code: str, action: std.json.Value) -> str fails { ExportProblem } {
+    let date = asked_date(action, "date", "assignment deadline")?
+    let title = short_field(action, "title", 160)
+    if title.is_empty() { fail problem("What is the assignment called?") }
+    let matches = Vec.new<u64>()
+    for i in 0..draft.assignments.len() {
+        let item = draft.assignments[i]
+        if read_text(item, "course") == code && plain_text(read_text(item, "title")) == plain_text(title) { matches.push(i) }
+    }
+    if matches.len() > 1 { fail problem("More than one assignment has that title. Please use a distinct title.") }
+    let id = ""
+    if matches.is_empty() {
+        id = new_id(mut draft)
+        let row = std.json.object()
+        row.push("id", text(id))
+        row.push("course", text(code))
+        row.push("title", text(title))
+        row.push("earned", text(""))
+        row.push("total", text(""))
+        row.push("done", std.json.Value.Bool { value: false })
+        row.push("date", text(date))
+        draft.assignments.push(row.finish())
+    } else {
+        id = read_text(draft.assignments[matches[0]], "id")
+        put_text(mut draft.assignments[matches[0]], "date", date)
+    }
+    upsert_event(mut draft, event_row(code, title, "assignment", date, "", "", "$code::asgn::$id"))
+    "${if matches.is_empty() { "Added assignment" } else { "Updated deadline" }} · $code · $title · $date"
+}
+
+fn schedule_test(mut draft: Draft, course: std.json.Value, action: std.json.Value) -> str fails { ExportProblem } {
+    let date = asked_date(action, "date", "assessment date")?
+    let code = read_text(course, "code")
+    let slot = test_slot(course, action)?
+    let title = if slot is .Some(s) { s.title.clone() } else { short_field(action, "title", 160) }
+    if title.is_empty() { fail problem("Which test slot or assessment title should I schedule?") }
+    let time = ""
+    let place = ""
+    let key = ""
+    let kind = "exam"
+    if slot is .Some(s) {
+        key = s.key.clone()
+        kind = s.kind.clone()
+        for event in draft.events {
+            if read_text(event, "slotKey") == key { time = read_text(event, "time"); place = read_text(event, "place"); break }
+        }
+    }
+    if has(action, "start") { time = asked_time(action, "start", "assessment time")? }
+    if has(action, "room") { place = short_field(action, "room", 120) }
+    if !key.is_empty() {
+        for i in 0..draft.marks.len() {
+            if read_text(draft.marks[i], "slotKey") == key { put_text(mut draft.marks[i], "date", date); break }
+        }
+    }
+    upsert_event(mut draft, event_row(code, title, kind, date, time, place, key))
+    "Scheduled assessment · $code · $title · $date${after_dot(time)}${after_dot(place)}"
+}
+
+// Saved as dated work under the name Reminder: the Dashboard, Assessments and notifications already show that.
+fn add_reminder(mut draft: Draft, action: std.json.Value) -> str fails { ExportProblem } {
+    let date = asked_date(action, "date", "reminder date")?
+    let time = if read_text(action, "start").is_empty() { "" } else { asked_time(action, "start", "reminder time")? }
+    if short_field(action, "title", 160).is_empty() { fail problem("What should the reminder say?") }
+    let title = short_text(read_text(action, "title"), 160)
+    let same = false
+    for event in draft.events {
+        if read_text(event, "course") == "Reminder" && read_text(event, "type") == "assignment" && read_text(event, "title") == title &&
+            read_text(event, "date") == date && read_text(event, "time") == time && read_text(event, "place").is_empty() { same = true }
+    }
+    if !same { push_event(mut draft, event_row("Reminder", title, "assignment", date, time, "", "")) }
+    "${if same { "Reminder already saved" } else { "Saved reminder" }} · $title · $date${after_dot(time)}"
+}
+
+fn rows_with_id(rows: Vec<std.json.Value>, id: str) -> Vec<u64> {
+    let found = Vec.new<u64>()
+    for i in 0..rows.len() { if !id.is_empty() && read_text(rows[i], "id") == id { found.push(i) } }
+    found
+}
+
+fn edit_item(mut draft: Draft, sem: str, action: std.json.Value, confirmed: bool) -> str fails { std.NotFound, ExportProblem } {
+    let id = read_text(action, "id")
+    let classes = rows_with_id(draft.routine, id)
+    let events = rows_with_id(draft.events, id)
+    let work = rows_with_id(draft.assignments, id)
+    if classes.len() + events.len() + work.len() != 1 { fail problem("I couldn't find a unique item with that id. Check the planner again.") }
+    let field = if !classes.is_empty() { "routine" } else if !events.is_empty() { "events" } else { "assignments" }
+    let at = if field == "routine" { classes[0] } else if field == "events" { events[0] } else { work[0] }
+    let row = if field == "routine" { draft.routine[at].clone() } else if field == "events" { draft.events[at].clone() } else { draft.assignments[at].clone() }
+    let course = read_text(row, "course")
+    let one_day = read_text(row, "date")
+    let label = "${read_text(row, "title")} · $course"
+    if field == "routine" {
+        let when = if one_day.is_empty() { "every ${day_name(read_int(row, "day") ?? -1)}" } else { one_day.clone() }
+        label = "$course class · $when · ${read_text(row, "start")}"
+    }
+    let slot = "$course::asgn::$id"
+    if field == "events" && read_text(row, "slotKey").contains("::asgn::") { fail problem("Use the assignment id to change this deadline.") }
+    if read_text(action, "type") == "delete_item" {
+        if !confirmed { fail problem("Delete needs your confirmation in the planner.") }
+        if field == "routine" {
+            let _ = draft.routine.remove(at)?
+            draft.changes.retain { x => read_text(x, "sem") != sem || read_text(x, "id") != id }
+        } else if field == "events" { let _ = draft.events.remove(at)? }
+        else {
+            let _ = draft.assignments.remove(at)?
+            draft.events.retain { x => read_text(x, "slotKey") != slot }
+            draft.marks.retain { x => read_text(x, "slotKey") != slot }
+        }
+        return "Deleted · $label"
+    }
+    let allowed = if field == "events" { ["title", "date", "start", "room"].to_vec() }
+        else if field == "assignments" { ["title", "date", "done"].to_vec() }
+        else { [if one_day.is_empty() { "weekday" } else { "date" }, "start", "end", "room"].to_vec() }
+    let given = Vec.new<str>()
+    let wrong = false
+    if action is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            if key == "type" || key == "id" { continue }
+            given.push(key.clone())
+            if !allowed.contains(key) { wrong = true }
+        }
+    }
+    if wrong || given.is_empty() { fail problem("Give only changed fields from ${std.text.join(allowed, ", ")}.") }
+    for key in given {
+        match key {
+            "title" => {
+                let title = short_field(action, "title", 160)
+                if title.is_empty() { fail problem("Give the item a title.") }
+                put_text(mut row, "title", title)
+            }
+            "date" => {
+                let date = asked_date(action, "date", "new date")?
+                put_text(mut row, "date", date)
+                if field == "routine" { put_field(mut row, "day", std.json.Value.from_i64(day_of_week(date).to_i64())) }
+            }
+            "weekday" => {
+                let day = read_int(action, "weekday") ?? -1
+                if day < 0 || day > 6 { fail problem("Give a weekday from 0 to 6.") }
+                put_field(mut row, "day", std.json.Value.from_i64(day))
+            }
+            "start" => { put_text(mut row, if field == "events" { "time" } else { "start" }, asked_time(action, "start", "start time")?) }
+            "end" => { put_text(mut row, "end", asked_time(action, "end", "end time")?) }
+            "room" => { put_text(mut row, "place", short_field(action, "room", 120)) }
+            _ => { put_field(mut row, key, action.get(key)?) }
+        }
+    }
+    let moved = given.contains("weekday") || given.contains("date")
+    let note = ""
+    if field == "routine" {
+        if read_text(row, "start") >= read_text(row, "end") { fail problem("The class must end after it starts.") }
+        if moved {
+            let before = draft.changes.len()
+            let date = read_text(row, "date")
+            let day = read_int(row, "day") ?? -1
+            draft.changes.retain { x => read_text(x, "sem") != sem || read_text(x, "id") != id || change_fits(date, day, read_text(x, "originalDate")) }
+            let dropped = before - draft.changes.len()
+            if dropped > 0 { note = " · $dropped one-day change${if dropped > 1 { "s" } else { "" }} for the old day removed" }
+        }
+        draft.routine.set(at, row)?
+    } else if field == "events" { draft.events.set(at, row)? }
+    else {
+        let date = read_text(row, "date")
+        if !date.is_empty() && (moved || given.contains("title")) {
+            let title = read_text(row, "title")
+            let found = false
+            for i in 0..draft.events.len() {
+                if read_text(draft.events[i], "slotKey") == slot {
+                    put_text(mut draft.events[i], "title", title)
+                    put_text(mut draft.events[i], "date", date)
+                    found = true
+                    break
+                }
+            }
+            if !found { push_event(mut draft, event_row(course, title, "assignment", date, "", "", slot)) }
+        }
+        draft.assignments.set(at, row)?
+    }
+    "Updated · $label$note"
+}
+
+@derive(std.Json)
+struct EditedPlanner {
+    receipt: str
+    used: u64
+    routine: Vec<std.json.Value>
+    changes: Vec<std.json.Value>
+    events: Vec<std.json.Value>
+    marks: Vec<std.json.Value>
+    assignments: Vec<std.json.Value>
+}
+
+fn row_list(root: std.json.Cursor, key: str) -> Vec<std.json.Value> fails { std.json.Bad } {
+    root.field(key)?.decode<Vec<std.json.Value>>()?
+}
+
+fn edit_planner(input: [u8]) -> EditedPlanner fails { std.json.Bad, std.NotFound, ExportProblem } {
+    let root = std.json.Cursor.new(input)
+    let draft = Draft {
+        routine: row_list(root, "routine")?, changes: row_list(root, "changes")?, events: row_list(root, "events")?,
+        marks: row_list(root, "marks")?, assignments: row_list(root, "assignments")?,
+        uids: root.field("uids")?.decode<Vec<str>>()?, used: 0
+    }
+    let action = root.field("action")?.decode<std.json.Value>()?
+    let sem = field_text(root, "sem")
+    let kind = read_text(action, "type")
+    let receipt = ""
+    if kind == "add_reminder" { receipt = add_reminder(mut draft, action)? }
+    else if kind == "update_item" || kind == "delete_item" { receipt = edit_item(mut draft, sem, action, root.bool_or("confirmDelete", false)?)? }
+    else {
+        let course = active_course(row_list(root, "courses")?, read_text(action, "course"))?
+        let code = read_text(course, "code")
+        receipt = match kind {
+            "add_class" => add_class(mut draft, code, action)?,
+            "move_class" | "cancel_class" => change_occurrence(mut draft, root, sem, code, action)?,
+            "record_mark" => record_mark(mut draft, course, action, field_text(root, "today"))?,
+            "schedule_assessment" => schedule_test(mut draft, course, action)?,
+            "add_assignment" => add_assignment(mut draft, code, action)?,
+            _ => { fail problem("That edit is outside the assistant's planner actions.") }
+        }
+    }
+    EditedPlanner {
+        receipt, used: draft.used, routine: draft.routine, changes: draft.changes, events: draft.events, marks: draft.marks, assignments: draft.assignments
+    }
+}
+
+@export("planner_edit")
+pub fn planner_edit(input: [u8], mut output: [u8]) -> u32 {
+    let result = edit_planner(input) catch {
+        ExportProblem { message } => { return write_json(std.json.encode(ExportFailure { error: message.clone() }), mut output) }
+        _ => { return write_json("null", mut output) }
+    }
+    write_json(std.json.encode(result), mut output)
+}
+
+test "one edit keeps fields it does not know" {
+    let base = "\"sem\":\"L2T2\",\"changes\":[],\"events\":[],\"marks\":[],\"assignments\":[],\"courses\":[{\"code\":\"EEE 205\"}],\"uids\":[\"n1\",\"n2\"]"
+    let rows = "\"routine\":[{\"id\":\"a\",\"course\":\"EEE 205\",\"day\":6,\"start\":\"08:00\",\"end\":\"08:50\",\"place\":\"\",\"color\":3}]"
+    let moved = edit_planner(std.bytes.of_str("{${base},${rows},\"action\":{\"type\":\"update_item\",\"id\":\"a\",\"weekday\":1}}").view_of())?
+    assert read_int(moved.routine[0], "day") == .Some(1)
+    assert read_int(moved.routine[0], "color") == .Some(3)
+    assert moved.receipt == "Updated · EEE 205 class · every Saturday · 08:00"
+}

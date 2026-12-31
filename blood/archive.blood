@@ -1,0 +1,605 @@
+namespace planner
+
+// The class test question archive: checking and importing questions, finding them, and which topics come up most.
+// Also the saved sets and mistakes of exam practice.
+
+const ARCHIVE_ROOM: u64 = 1500
+const IMAGE_ROOM: f64 = 4000000.0
+
+fn typed_value(row: std.json.Value, key: str) -> Option<f64> {
+    let given = value_at(row, key)
+    if given.is_number() { .Some(given.as_f64() ?? std.f64.NAN) } else { decimal_number(trim_wide(given.as_str() ?? "")) }
+}
+
+struct ExamYear { words: str, start: f64 }
+
+// A year or session such as 2025 or 2024-25.
+fn exam_year(raw: str) -> ExamYear fails { ExportProblem } {
+    let words = trim_wide(raw)
+    let digits = words.len() == 4 || (words.len() >= 7 && words.len() <= 9)
+    for i in 0..words.len() { digits = digits && (if i == 4 { words.byte(i) == 45 } else { digit_byte(words.byte(i)) }) }
+    if !digits { fail problem("Enter a valid year or session (for example 2024-25 or 2025).") }
+    let start = decimal_part(words, 0, 4)
+    if start < 1990 || start > 2100 { fail problem("Year must be between 1990 and 2100.") }
+    ExamYear { words, start: start.to_f64() }
+}
+
+fn test_number(row: std.json.Value, key: str) -> f64 fails { ExportProblem } {
+    let x = typed_value(row, key) ?? 0.0
+    if !whole_f64(x) || x < 1.0 || x > 10.0 { fail problem("CT number must be a whole number from 1 to 10.") }
+    x
+}
+
+fn question_marks(row: std.json.Value) -> f64 fails { ExportProblem } {
+    let given = value_at(row, "marks")
+    if given.is_null() || (given.as_str() is .Some(_) && trim_wide(read_text(row, "marks")).is_empty()) { fail problem("Marks are required.") }
+    let x = typed_value(row, "marks") ?? 0.0
+    if !(x > 0.0) || x > 200.0 { fail problem("Marks must be a positive number up to 200.") }
+    std.f64.floor(x * 1000.0 + 0.5) / 1000.0
+}
+
+fn question_image(row: std.json.Value) -> str fails { ExportProblem } {
+    let given = value_at(row, "image")
+    if given.is_null() { return "" }
+    let .Some(raw) = given.as_str() else { fail problem("Image attachment must be a base64 data URL.") }
+    let image = trim_wide(raw)
+    if image.is_empty() { return "" }
+    if units_in(image) > 350000 { fail problem("Image attachment must be 350000 characters or fewer.") }
+    let from: u64 = 0
+    for head in ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"] { if image.starts_with(head) { from = head.len() } }
+    let good = from > 0 && image.len() > from
+    let i = from
+    while good && i < image.len() {
+        let b = image.byte(i)
+        good = letter_byte(b) || digit_byte(b) || b == 43 || b == 47 || b == 61
+        i += 1
+    }
+    if !good { fail problem("Image must be a PNG, JPEG, or WebP data URL.") }
+    image
+}
+
+fn archive_question(raw: std.json.Value, id: str, created: str, updated: str) -> std.json.Value fails { ExportProblem } {
+    if !is_record(raw) { fail problem("Question details are required.") }
+    let sem = std.text.upper(need_text(raw, "sem", "Level-term", true, 8)?)
+    if !term_code(sem) { fail problem("Choose a valid level-term (L1T1 to L4T2).") }
+    let out = std.json.object()
+    add_text(mut out, "id", id)
+    add_text(mut out, "sem", sem)
+    add_text(mut out, "course", need_text(raw, "course", "Course", true, 32)?)
+    let year = exam_year(read_text(raw, "year"))?
+    add_text(mut out, "year", year.words)
+    put(mut out, "startYear", year.start)
+    put(mut out, "ctNumber", test_number(raw, "ctNumber")?)
+    add_text(mut out, "teacher", need_text(raw, "teacher", "Teacher", false, 80)?)
+    add_text(mut out, "questionNumber", need_text(raw, "questionNumber", "Question number", true, 24)?)
+    add_text(mut out, "topic", need_text(raw, "topic", "Topic", true, 80)?)
+    add_text(mut out, "chapter", need_text(raw, "chapter", "Chapter", false, 80)?)
+    put(mut out, "marks", question_marks(raw)?)
+    add_text(mut out, "question", need_text(raw, "question", "Question text", true, 4000)?)
+    add_text(mut out, "solution", need_text(raw, "solution", "Solution", false, 6000)?)
+    add_text(mut out, "image", question_image(raw)?)
+    add_text(mut out, "created", created)
+    add_text(mut out, "updated", updated)
+    out.finish()
+}
+
+fn saved_question(raw: std.json.Value, now: str) -> std.json.Value fails { ExportProblem } {
+    let id = need_text(raw, "id", "ID", true, 80)?
+    let created = if value_at(raw, "created").as_str() is .Some(words) { cut_text(words, 32) } else { now }
+    archive_question(raw, id, created, or_text(stamp_or(raw, "updated"), now))?
+}
+
+fn saved_archive(raw: std.json.Value, now: str) -> std.json.Value {
+    let seen = Set.new<str>()
+    let rows = Vec.new<std.json.Value>()
+    let images = 0.0
+    for item in records_in(raw, "questions") {
+        if rows.len() >= ARCHIVE_ROOM { break }
+        let row = saved_question(item, now) catch { _ => std.json.Value.Null }
+        let id = read_text(row, "id")
+        if row.is_null() || seen.contains(id) { continue }
+        let size = read_text(row, "image").len().to_f64()
+        if images + size > IMAGE_ROOM { put_text(mut row, "image", "") } else { images += size }
+        seen.insert(id)
+        rows.push(row)
+    }
+    let out = std.json.object()
+    out.push("questions", row_values(rows))
+    out.finish()
+}
+
+// Only the edited row crosses with its image. Other images stay in storage.
+fn checked_question(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let action = read_text(root, "action")
+    let id = read_text(root, "id")
+    let now = read_text(root, "now")
+    let existing = value_at(root, "existing")
+    let raw = value_at(root, "raw")
+    let sizes = value_list(root, "sizes")
+    let created = now.clone()
+    if action == "add" {
+        if sizes.len() >= ARCHIVE_ROOM { fail problem("CT archive limit reached ($ARCHIVE_ROOM questions). Delete older questions first.") }
+    } else {
+        if !is_record(existing) { fail problem("Selected CT question was not found.") }
+        if action == "delete" { return std.json.Value.Null }
+        if !is_record(raw) { fail problem("Question updates are required.") }
+        created = read_text(existing, "created")
+        assign(mut existing, raw)
+        raw = existing
+    }
+    let row = archive_question(raw, id, created, now)?
+    let size = read_text(row, "image").len().to_f64()
+    if size > 0.0 {
+        for bytes in sizes { size += bytes.as_f64() ?? 0.0 }
+        if size > IMAGE_ROOM { fail problem("CT image storage limit reached. Remove an existing image before attaching another.") }
+    }
+    row
+}
+
+// The browser supplies collation ranks to preserve locale and numeric tie breaks.
+fn archive_number(row: std.json.Value, key: str) -> f64 { value_at(row, key).as_f64() ?? 0.0 }
+
+@derive(std.Json)
+struct TopicOrder { priority: Vec<u64>, gaps: Vec<u64> }
+
+fn topic_order(root: std.json.Value) -> TopicOrder {
+    let rows = value_list(root, "rows")
+    let priority = Vec.new<u64>()
+    let gaps = Vec.new<u64>()
+    for i in 0..rows.len() {
+        priority.push(i)
+        if true_flag(rows[i], "notAskedRecently") { gaps.push(i) }
+    }
+    priority.sort_by { i, j =>
+        order_number(archive_number(rows[j], "priorityScore"), archive_number(rows[i], "priorityScore"))
+            .then(order_number(archive_number(rows[j], "frequency"), archive_number(rows[i], "frequency")))
+            .then(order_number(archive_number(rows[j], "totalMarks"), archive_number(rows[i], "totalMarks")))
+            .then(order_number(archive_number(rows[i], "rank"), archive_number(rows[j], "rank"))).then(i.cmp(j))
+    }
+    gaps.sort_by { i, j =>
+        order_number(value_at(rows[i], "lastYear").as_f64() ?? 1e9, value_at(rows[j], "lastYear").as_f64() ?? 1e9)
+            .then(order_number(archive_number(rows[j], "frequency"), archive_number(rows[i], "frequency")))
+            .then(order_number(archive_number(rows[i], "rank"), archive_number(rows[j], "rank"))).then(i.cmp(j))
+    }
+    TopicOrder { priority, gaps }
+}
+
+// ── Finding questions ──
+
+fn found_questions(root: std.json.Value) -> Vec<u64> fails { ExportProblem } {
+    let filter = value_at(root, "filter")
+    if !is_record(filter) { fail problem("Filter must be an object.") }
+    let sem = std.text.upper(filter_text(filter, "sem", "Level-term", 8)?)
+    if !sem.is_empty() && !term_code(sem) { fail problem("Choose a valid level-term (L1T1 to L4T2).") }
+    let course = plain_key(filter_text(filter, "course", "Course", 32)?)
+    let year = filter_text(filter, "year", "Year", 16)?
+    let any_test = absent(filter, "ctNumber") || (value_at(filter, "ctNumber").as_str() is .Some(_) && read_text(filter, "ctNumber").is_empty())
+    let number = if any_test { 0.0 } else { test_number(filter, "ctNumber")? }
+    let topic = plain_key(filter_text(filter, "topic", "Topic", 80)?)
+    let exact = plain_key(filter_text(filter, "topicExact", "Topic", 80)?)
+    let search = plain_key(filter_text(filter, "search", "Search", 120)?)
+    let out = Vec.new<u64>()
+    let rows = value_list(root, "questions")
+    for i in 0..rows.len() {
+        let q = rows[i].clone()
+        let named = plain_key(read_text(q, "topic"))
+        let number_there = number_or(q, "ctNumber", 0.0, 1e6, 0.0)
+        if (!sem.is_empty() && read_text(q, "sem") != sem) || (!course.is_empty() && plain_key(read_text(q, "course")) != course) || (!year.is_empty() && read_text(q, "year") != year) { continue }
+        if (number > 0.0 && number_there != number) || (!exact.is_empty() && named != exact) || (!topic.is_empty() && !named.contains(topic)) { continue }
+        if !search.is_empty() {
+            let words = [read_text(q, "course"), read_text(q, "year"), "ct ${number_words(number_there)}"].to_vec()
+            for key in ["teacher", "questionNumber", "topic", "chapter", "question", "solution"] { words.push(read_text(q, key)) }
+            if !std.text.lower(std.text.join(words, " ")).contains(search) { continue }
+        }
+        out.push(i)
+    }
+    out.sort_by { i, j =>
+        order_number(archive_number(rows[j], "startYear"), archive_number(rows[i], "startYear"))
+            .then(order_number(archive_number(rows[i], "courseRank"), archive_number(rows[j], "courseRank")))
+            .then(order_number(archive_number(rows[i], "ctNumber"), archive_number(rows[j], "ctNumber")))
+            .then(order_number(archive_number(rows[i], "questionRank"), archive_number(rows[j], "questionRank"))).then(i.cmp(j))
+    }
+    out
+}
+
+// ── Pasted questions ──
+
+struct FieldLine { field: str, rest: str }
+
+// Reads a line such as "Level-Term: L2T1" or "Q#: 3".
+fn field_line(line: str) -> FieldLine {
+    let none = FieldLine { field: "", rest: "" }
+    let .Some(at) = text_place(line, ":", 0) else { return none }
+    if at == 0 || at > 21 { return none }
+    let first = line.byte(0)
+    if !letter_byte(first) && first != 35 && first != 45 { return none }
+    let head = line[0..at].clone()
+    let name = std.text.ascii_lower_str(head)
+    let field = match name.trim() {
+        "term" | "level-term" | "sem" | "semester" => "sem",
+        "course" => "course",
+        "year" | "session" => "year",
+        "ct" | "ct number" | "ct no" => "ctNumber",
+        "teacher" => "teacher",
+        "q#" | "no" | "number" | "question number" => "questionNumber",
+        "topic" => "topic",
+        "chapter" => "chapter",
+        "marks" | "mark" => "marks",
+        "question" | "q" => "question",
+        "solution" | "ans" | "answer" => "solution",
+        _ => ""
+    }
+    FieldLine { field: field.clone(), rest: trim_wide("${after_text(line, at + 1)}|").replace("\r", "") }
+}
+
+fn block_parts(source: str, dashes: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    let lines = Vec.new<str>()
+    for line in "$source\n${if dashes { "---" } else { "" }}".split("\n") {
+        let words = trim_wide(line)
+        if if dashes { dash_line(words) } else { words.is_empty() } {
+            let block = trim_wide(std.text.join(lines, "\n"))
+            if !block.is_empty() { out.push(block) }
+            lines = Vec.new<str>()
+        } else { lines.push(line.clone()) }
+    }
+    out
+}
+
+fn dash_line(words: str) -> bool { words.len() >= 3 && words.replace("-", "").is_empty() }
+
+fn question_blocks(source: str) -> Vec<str> {
+    for line in source.split("\n") { if dash_line(trim_wide(line)) { return block_parts(source, true) } }
+    let parts = block_parts(source, false)
+    // Blank lines separate questions only when each part starts with a field name.
+    for part in parts { if field_line(part.split("\n")[0]).field.is_empty() { return [source.clone()].to_vec() } }
+    parts
+}
+
+fn pasted_questions(root: std.json.Value) -> Vec<std.json.Value> fails { ExportProblem } {
+    let .Some(raw) = value_at(root, "text").as_str() else { fail problem("Bulk import text must be text.") }
+    if units_in(raw) > 100000 { fail problem("Bulk import supports up to 100000 characters at once.") }
+    let source = trim_wide(raw.replace("\r\n", "\n"))
+    if source.is_empty() { fail problem("Paste at least one question block to import.") }
+    let defaults = value_at(root, "defaults")
+    if !is_record(defaults) { fail problem("Bulk import defaults must be an object.") }
+    let blocks = question_blocks(source)
+    if blocks.is_empty() { fail problem("Paste at least one question block to import.") }
+    if blocks.len() > 100 { fail problem("Import up to 100 questions at a time.") }
+    let ids = text_items(root, "ids")
+    let now = read_text(root, "now")
+    let out = Vec.new<std.json.Value>()
+    for i in 0..blocks.len() {
+        let fields = Map.new<str, str>()
+        let body = Vec.new<str>()
+        let open = ""
+        for line in blocks[i].split("\n") {
+            let found = field_line(line)
+            if !found.field.is_empty() {
+                open = if found.field == "question" || found.field == "solution" { found.field.clone() } else { "" }
+                fields.insert(found.field, found.rest[0..(found.rest.len() - 1)].clone())
+            } else if open.is_empty() { body.push(line.clone()) } else {
+                let before = fields.get_cloned(open) ?? ""
+                fields.insert(open.clone(), if before.is_empty() { line.clone() } else { "$before\n$line" })
+            }
+        }
+        if (fields.get_cloned("question") ?? "").is_empty() && !body.is_empty() { fields.insert("question", trim_wide(std.text.join(body, "\n"))) }
+        let row = std.json.object()
+        for key in ["sem", "course", "year", "ctNumber", "teacher", "questionNumber", "topic", "chapter", "marks", "question", "solution"] {
+            let fallback = if key == "questionNumber" { "Q${i + 1}" } else if key == "topic" { "General" } else { "" }
+            let own = key == "questionNumber" || key == "question" || key == "solution"
+            if fields.get_cloned(key) is .Some(words) { add_text(mut row, key, words) }
+            else if !own && has(defaults, key) { row.push(key, value_at(defaults, key)) }
+            else { add_text(mut row, key, fallback) }
+        }
+        let question = archive_question(row.finish(), if i < ids.len() { ids[i] } else { "" }, now, now) catch { ExportProblem { message } => fail problem("Block ${i + 1}: $message") }
+        out.push(question)
+    }
+    out
+}
+
+fn question_key(q: std.json.Value) -> str {
+    "${read_text(q, "sem")}|${plain_key(read_text(q, "course"))}|${read_text(q, "year")}|${number_words(number_or(q, "ctNumber", 0.0, 1e6, 0.0))}|${plain_key(read_text(q, "questionNumber"))}|${plain_key(read_text(q, "question"))}"
+}
+
+// New questions, last pasted first, without the ones already in the archive.
+fn import_questions(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let pasted = pasted_questions(root)?
+    let seen = Set.new<str>()
+    let saved = value_list(root, "questions")
+    for q in saved { seen.insert(question_key(q)) }
+    let fresh = Vec.new<std.json.Value>()
+    for q in pasted {
+        let key = question_key(q)
+        if !seen.contains(key) { seen.insert(key); fresh.push(q.clone()) }
+    }
+    if saved.len() + fresh.len() > ARCHIVE_ROOM { fail problem("Import would exceed the $ARCHIVE_ROOM-question archive limit.") }
+    let rows = Vec.new<std.json.Value>()
+    for i in 0..fresh.len() { rows.push(fresh[fresh.len() - 1 - i].clone()) }
+    let out = std.json.object()
+    put(mut out, "skipped", (pasted.len() - fresh.len()).to_f64())
+    out.push("questions", row_values(rows))
+    out.finish()
+}
+
+// ── Topics that come up most ──
+
+struct Asked { final_exam: bool, topic: str, year: str, start: f64, marks: f64, known: bool }
+struct TopicTally { topic: str, count: f64, finals: f64, marks: f64, unmarked: f64, last: f64 }
+struct YearTally { year: f64, words: str, count: f64, finals: f64, marks: f64 }
+
+// The marks written in an exam name, such as "2023-24 (15 marks)".
+fn exam_marks(exam: str) -> f64 {
+    let s = std.text.ascii_lower_str(exam)
+    let from: u64 = 0
+    while text_place(s, "mark", from) is .Some(at) {
+        from = at + 1
+        let end = at
+        while end > 0 && s.byte(end - 1) == 32 { end -= 1 }
+        let start = end
+        while start > 0 && digit_byte(s.byte(start - 1)) { start -= 1 }
+        if start == end || !(word_end(s, at + 4) || (byte_at(s, at + 4) == 115 && word_end(s, at + 5))) { continue }
+        if start > 1 && s.byte(start - 1) == 46 && digit_byte(s.byte(start - 2)) { start -= 1; while start > 0 && digit_byte(s.byte(start - 1)) { start -= 1 } }
+        let marks = decimal_number(s[start..end]) ?? -1.0
+        return if marks <= 200.0 { marks } else { -1.0 }
+    }
+    -1.0
+}
+
+fn asked_questions(root: std.json.Value, sem: str, course: str, source: str) -> Vec<Asked> {
+    let out = Vec.new<Asked>()
+    if source != "final" {
+        for q in value_list(root, "questions") {
+            if (!sem.is_empty() && read_text(q, "sem") != sem) || (!course.is_empty() && plain_key(read_text(q, "course")) != course) { continue }
+            out.push(Asked { final_exam: false, topic: read_text(q, "topic"), year: read_text(q, "year"), start: number_or(q, "startYear", 0.0, 9999.0, 0.0), marks: number_or(q, "marks", 0.0, 1e6, 0.0), known: true })
+        }
+    }
+    if source != "ct" {
+        // Each lesson of the past papers: course, chapter, title and the exam names of its questions.
+        for lesson in value_list(root, "finals") {
+            if !course.is_empty() && plain_key(read_text(lesson, "course")) != course { continue }
+            let title = trim_wide(read_text(lesson, "title"))
+            let topic = if title.is_empty() || std.text.lower(title) == "all past questions" { or_text(trim_wide(read_text(lesson, "chapter")), "Uncategorized") } else { title }
+            for exam in text_items(lesson, "exams") {
+                let words = std.text.split_whitespace(exam)
+                let year = exam_year(if words.is_empty() { "" } else { words[0].clone() }) catch { _ => ExamYear { words: "", start: 0.0 } }
+                let marks = exam_marks(exam)
+                out.push(Asked { final_exam: true, topic: topic.clone(), year: year.words, start: year.start, marks: std.f64.max(0.0, marks), known: marks >= 0.0 })
+            }
+        }
+    }
+    out
+}
+
+fn ten_thousandths(x: f64) -> f64 { std.f64.floor(x * 10000.0 + 0.5) / 10000.0 }
+
+fn topic_analysis(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let options = value_at(root, "options")
+    let sem = std.text.upper(filter_text(options, "sem", "Level-term", 8)?)
+    if !sem.is_empty() && !term_code(sem) { fail problem("Choose a valid level-term (L1T1 to L4T2).") }
+    let course = filter_text(options, "course", "Course", 32)?
+    let source = or_text(std.text.lower(trim_wide(read_text(options, "source"))), "all")
+    if source != "all" && source != "ct" && source != "final" { fail problem("Source must be all, ct, or final.") }
+    let blank = absent(options, "nYears") || (value_at(options, "nYears").as_str() is .Some(_) && read_text(options, "nYears").is_empty())
+    let span = if blank { 3.0 } else { typed_value(options, "nYears") ?? 0.0 }
+    if !whole_f64(span) || span < 1.0 || span > 30.0 { fail problem("Lookback window N must be a whole number from 1 to 30 years.") }
+    let latest = 0.0
+    if has(options, "referenceYear") && !(value_at(options, "referenceYear").as_str() is .Some(_) && trim_wide(read_text(options, "referenceYear")).is_empty()) {
+        latest = typed_value(options, "referenceYear") ?? 0.0
+        if !whole_f64(latest) || latest < 1990.0 || latest > 2100.0 { fail problem("Reference year must be a whole number between 1990 and 2100.") }
+    }
+    let asked = asked_questions(root, sem, plain_key(course), source)
+    if latest == 0.0 { for q in asked { latest = std.f64.max(latest, q.start) } }
+    if latest == 0.0 { latest = number_or(root, "thisYear", 0.0, 9999.0, 0.0) }
+
+    let where = Map.new<str, u64>()
+    let topics = Vec.new<TopicTally>()
+    let years = Vec.new<YearTally>()
+    let (finals, marks, unmarked, undated) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for q in asked {
+        let final_one = if q.final_exam { 1.0 } else { 0.0 }
+        let unknown = if q.known { 0.0 } else { 1.0 }
+        finals += final_one
+        marks += q.marks
+        unmarked += unknown
+        let key = or_text(plain_key(q.topic), "uncategorized")
+        let at = where.get_cloned(key) ?? topics.len()
+        if at == topics.len() {
+            where.insert(key, at)
+            topics.push(TopicTally { topic: or_text(q.topic, "Uncategorized"), count: 0.0, finals: 0.0, marks: 0.0, unmarked: 0.0, last: 0.0 })
+        }
+        topics[at].count += 1.0
+        topics[at].finals += final_one
+        topics[at].marks += q.marks
+        topics[at].unmarked += unknown
+        topics[at].last = std.f64.max(topics[at].last, q.start)
+        if q.start == 0.0 { undated += 1.0; continue }
+        let y = years.len()
+        for i in 0..years.len() { if years[i].year == q.start { y = i } }
+        if y == years.len() { years.push(YearTally { year: q.start, words: q.year.clone(), count: 0.0, finals: 0.0, marks: 0.0 }) }
+        years[y].count += 1.0
+        years[y].finals += final_one
+        years[y].marks += q.marks
+    }
+    let topic_rows = Vec.new<std.json.Value>()
+    for t in topics {
+        let since = std.f64.max(0.0, latest - t.last)
+        let weight = if t.last == 0.0 { 0.25 } else { 1.0 / (1.0 + 0.25 * since) }
+        let row = std.json.object()
+        add_text(mut row, "topic", t.topic)
+        put(mut row, "frequency", t.count)
+        put(mut row, "ctCount", t.count - t.finals)
+        put(mut row, "finalCount", t.finals)
+        put(mut row, "totalMarks", ten_thousandths(t.marks))
+        put(mut row, "unmarkedCount", t.unmarked)
+        put_if(mut row, "lastYear", t.last > 0.0, t.last)
+        put_if(mut row, "yearsSince", t.last > 0.0, since)
+        put(mut row, "recencyWeight", ten_thousandths(weight))
+        put(mut row, "priorityScore", ten_thousandths(t.count * t.marks * weight))
+        put_flag(mut row, "notAskedRecently", t.last == 0.0 || latest - t.last >= span)
+        topic_rows.push(row.finish())
+    }
+    years.sort_by { a, b => order_number(a.year, b.year) }
+    let year_rows = Vec.new<std.json.Value>()
+    for y in years {
+        let row = std.json.object()
+        put(mut row, "year", y.year)
+        add_text(mut row, "yearLabel", y.words)
+        put(mut row, "ctCount", y.count - y.finals)
+        put(mut row, "finalCount", y.finals)
+        put(mut row, "totalCount", y.count)
+        put(mut row, "totalMarks", ten_thousandths(y.marks))
+        year_rows.push(row.finish())
+    }
+    let out = std.json.object()
+    add_text(mut out, "sem", sem)
+    add_text(mut out, "course", course)
+    add_text(mut out, "source", source)
+    put(mut out, "nYears", span)
+    put(mut out, "referenceYear", latest)
+    put(mut out, "cutoffYear", latest - span + 1.0)
+    put(mut out, "totalQuestions", asked.len().to_f64())
+    put(mut out, "ctQuestions", asked.len().to_f64() - finals)
+    put(mut out, "finalQuestions", finals)
+    put(mut out, "totalMarks", ten_thousandths(marks))
+    put(mut out, "unmarkedQuestions", unmarked)
+    put(mut out, "unlabelledYearQuestions", undated)
+    out.push("topics", row_values(topic_rows))
+    out.push("years", row_values(year_rows))
+    out.finish()
+}
+
+// ── Exam practice ──
+
+const PRACTICE_ITEMS: u64 = 60
+const PRACTICE_SETS: u64 = 40
+const PRACTICE_MISTAKES: u64 = 150
+const MOCK_MINUTES: u64 = 180
+
+fn practice_edit(root: std.json.Value) -> std.json.Value {
+    let action = read_text(root, "action")
+    let rows = value_list(root, "rows")
+    let next = Vec.new<std.json.Value>()
+    let id = read_text(root, "id")
+    if action == "set" {
+        let title = trimmed_first(root, "name", 80)
+        let refs = question_links(value_list(root, "refs"))
+        if title.is_empty() || refs.is_empty() || rows.len() >= PRACTICE_SETS { return std.json.Value.Null }
+        let item = std.json.object()
+        add_text(mut item, "id", id)
+        add_text(mut item, "name", title)
+        item.push("refs", row_values(refs))
+        next.push(item.finish())
+    } else if action == "mistake" || action == "forget" {
+        let link = question_link(value_at(root, "ref"))
+        if link.is_null() { return std.json.Value.Null }
+        let old = std.json.Value.Null
+        for row in rows {
+            if question_link(value_at(row, "ref")).encode() == link.encode() { old = row.clone(); break }
+        }
+        if old.is_null() && (!true_flag(root, "available") || rows.len() >= PRACTICE_MISTAKES) { return std.json.Value.Null }
+        let change = value_at(root, "change")
+        let item = std.json.object()
+        item.push("ref", link.clone())
+        add_text(mut item, "note", if value_at(change, "note").is_null() { read_text(old, "note") } else { trimmed_first(change, "note", 2000) })
+        put_flag(mut item, "reviewed", value_at(change, "reviewed").as_bool() ?? true_flag(old, "reviewed"))
+        let updated = item.finish()
+        if old.is_null() && action == "mistake" { next.push(updated.clone()) }
+        for row in rows {
+            if question_link(value_at(row, "ref")).encode() != link.encode() { next.push(row.clone()) }
+            else if action == "mistake" { next.push(updated.clone()) }
+        }
+        return row_values(next)
+    } else if action != "drop" { return std.json.Value.Null }
+    for row in rows { if action != "drop" || read_text(row, "id") != id { next.push(row.clone()) } }
+    row_values(next)
+}
+
+fn mock_deadline(root: std.json.Value) -> std.json.Value {
+    let minutes = whole_or(root, "minutes", 1.0, MOCK_MINUTES.to_f64(), 0.0)
+    if minutes == 0.0 || !true_flag(root, "available") { return std.json.Value.Null }
+    std.json.Value.from_f64(archive_number(root, "now") + minutes * 60000.0)
+}
+
+fn question_link(raw: std.json.Value) -> std.json.Value {
+    let (sem, course, id) = (trimmed_first(raw, "sem", 4), trimmed_first(raw, "course", 30), trimmed_first(raw, "id", 120))
+    if !term_code(sem) || course.is_empty() || id.is_empty() { return std.json.Value.Null }
+    let out = std.json.object()
+    if read_text(raw, "source") == "ct" { add_text(mut out, "source", "ct") }
+    add_text(mut out, "sem", sem)
+    add_text(mut out, "course", course)
+    add_text(mut out, "id", id)
+    out.finish()
+}
+
+fn question_links(items: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let seen = Set.new<str>()
+    let out = Vec.new<std.json.Value>()
+    for item in items {
+        let link = question_link(item)
+        if link.is_null() || out.len() >= PRACTICE_ITEMS || seen.contains(link.encode()) { continue }
+        seen.insert(link.encode())
+        out.push(link)
+    }
+    out
+}
+
+fn saved_practice(raw: std.json.Value) -> std.json.Value {
+    let seen = Set.new<str>()
+    let sets = Vec.new<std.json.Value>()
+    for item in value_list(raw, "sets") {
+        let (id, name) = (trimmed_first(item, "id", 80), trimmed_first(item, "name", 80))
+        let refs = question_links(value_list(item, "refs"))
+        if id.is_empty() || name.is_empty() || refs.is_empty() || sets.len() >= PRACTICE_SETS || seen.contains(id) { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "name", name)
+        row.push("refs", row_values(refs))
+        seen.insert(id)
+        sets.push(row.finish())
+    }
+    let known = Set.new<str>()
+    let mistakes = Vec.new<std.json.Value>()
+    for item in value_list(raw, "mistakes") {
+        let link = question_link(value_at(item, "ref"))
+        if link.is_null() || mistakes.len() >= PRACTICE_MISTAKES || known.contains(link.encode()) { continue }
+        known.insert(link.encode())
+        let row = std.json.object()
+        row.push("ref", link)
+        add_text(mut row, "note", trimmed_first(item, "note", 2000))
+        put_flag(mut row, "reviewed", true_flag(item, "reviewed"))
+        mistakes.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("sets", row_values(sets))
+    out.push("mistakes", row_values(mistakes))
+    out.finish()
+}
+
+fn archive_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") {
+        "clean" => saved_archive(value_at(root, "raw"), read_text(root, "now")).encode(),
+        "question" => checked_question(root)?.encode(),
+        "order" => std.json.encode(topic_order(root)),
+        "find" => std.json.encode(found_questions(root)?),
+        "paste" => row_values(pasted_questions(root)?).encode(),
+        "import" => import_questions(root)?.encode(),
+        "topics" => topic_analysis(root)?.encode(),
+        "limits" => std.json.encode([PRACTICE_SETS, PRACTICE_ITEMS, PRACTICE_MISTAKES, MOCK_MINUTES].to_vec()),
+        "practiceEdit" => practice_edit(root).encode(),
+        "deadline" => mock_deadline(root).encode(),
+        "remaining" => std.json.encode(std.f64.max(0.0, std.f64.ceil((archive_number(root, "deadline") - archive_number(root, "now")) / 1000.0))),
+        "links" => row_values(question_links(value_list(root, "refs"))).encode(),
+        _ => saved_practice(value_at(root, "raw")).encode()
+    }
+}
+
+@export("archive_tool")
+pub fn archive_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = archive_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

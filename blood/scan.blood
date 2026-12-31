@@ -1,0 +1,785 @@
+namespace planner
+
+// Class routine screenshots: finds the timetable grid in the pixels, then reads the OCR words of each cell.
+
+// Sum of the three colour channels, so thresholds below are three times the brightness.
+fn ink_at(px: [u8], w: i64, x: i64, y: i64) -> i64 {
+    let i = ((y * w + x) * 4).to_u64()
+    px[i].to_i64() + px[i + 1].to_i64() + px[i + 2].to_i64()
+}
+
+fn lesser(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+fn greater(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+fn rounded(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+fn cluster(nums: Vec<i64>, gap: i64) -> Vec<i64> {
+    let centers = Vec.new<i64>()
+    let sum: i64 = 0
+    let count: i64 = 0
+    let last: i64 = 0
+    for n in nums {
+        if count > 0 && n - last > gap {
+            centers.push(rounded(sum.to_f64() / count.to_f64()))
+            sum = 0
+            count = 0
+        }
+        sum += n
+        count += 1
+        last = n
+    }
+    if count > 0 { centers.push(rounded(sum.to_f64() / count.to_f64())) }
+    centers
+}
+
+fn middle_gap(bounds: Vec<i64>, from: u64) -> f64 {
+    let gaps = Vec.new<i64>()
+    for i in (from + 1)..bounds.len() { gaps.push(bounds[i] - bounds[i - 1]) }
+    if gaps.is_empty() { return 0.0 }
+    gaps.sort()
+    let m = gaps.len() / 2
+    if gaps.len() % 2 == 1 { gaps[m].to_f64() } else { (gaps[m - 1] + gaps[m]).to_f64() / 2.0 }
+}
+
+fn trim_margins(bounds: Vec<i64>) -> Vec<i64> {
+    if bounds.len() < 3 { return bounds.clone() }
+    let usual = middle_gap(bounds, 0) * 0.35
+    let least = if usual > 14.0 { usual } else { 14.0 }
+    let first: u64 = 0
+    let end = bounds.len()
+    while end - first >= 3 && (bounds[first + 1] - bounds[first]).to_f64() < least { first += 1 }
+    while end - first >= 3 && (bounds[end - 1] - bounds[end - 2]).to_f64() < least { end -= 1 }
+    bounds.slice(first, end)
+}
+
+// Counts pixels darker than the limit along one row or column, both ends included.
+fn dark_row(px: [u8], w: i64, y: i64, from: i64, to: i64, limit: i64) -> f64 {
+    let n: i64 = 0
+    for x in from..(to + 1) { if ink_at(px, w, x, y) < limit { n += 1 } }
+    n.to_f64()
+}
+
+fn dark_column(px: [u8], w: i64, x: i64, from: i64, to: i64, limit: i64) -> f64 {
+    let n: i64 = 0
+    for y in from..(to + 1) { if ink_at(px, w, x, y) < limit { n += 1 } }
+    n.to_f64()
+}
+
+fn has_divider(px: [u8], w: i64, border: i64, top: i64, bottom: i64) -> bool {
+    let span = greater(1, bottom - top - 10).to_f64()
+    let dark: i64 = 0
+    let run: i64 = 0
+    let longest: i64 = 0
+    for y in (top + 5)..(bottom - 4) {
+        let near = lesser(ink_at(px, w, greater(0, border - 1), y), ink_at(px, w, lesser(w - 1, border + 1), y))
+        if lesser(near, ink_at(px, w, border, y)) < 705 {
+            dark += 1
+            run += 1
+            longest = greater(longest, run)
+        } else { run = 0 }
+    }
+    dark.to_f64() / span > 0.65 && longest.to_f64() >= span * 0.45
+}
+
+fn has_ink(px: [u8], w: i64, left: i64, top: i64, right: i64, bottom: i64) -> bool {
+    let pad_x = lesser(6, (right - left) / 10)
+    let pad_y = lesser(4, (bottom - top) / 10)
+    let ink: i64 = 0
+    let y = top + pad_y
+    while y <= bottom - pad_y {
+        let x = left + pad_x
+        while x <= right - pad_x {
+            if ink_at(px, w, x, y) < 555 {
+                ink += 1
+                if ink >= 6 { return true }
+            }
+            x += 2
+        }
+        y += 2
+    }
+    false
+}
+
+@derive(std.Json)
+struct ScanCell {
+    id: str
+    dayRow: u64
+    colStart: u64
+    colEnd: u64
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+@derive(std.Json)
+struct ScanGrid {
+    hdrTop: i64
+    hdrBot: i64
+    colBounds: Vec<i64>
+    rowBounds: Vec<i64>
+    numPeriods: u64
+    numDayRows: u64
+    cells: Vec<ScanCell>
+}
+
+fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
+    // The outer frame of the image is not part of the table.
+    let marks = Vec.new<i64>()
+    for y in 6..(h - 6) { if dark_row(px, w, y, 6, w - 7, 555) > (w - 12).to_f64() * 0.58 { marks.push(y) } }
+    let across = cluster(marks, 3)
+    if across.len() < 2 { return .None }
+    let top = across[0]
+    let bottom = across[across.len() - 1]
+    if (bottom - top).to_f64() < h.to_f64() * 0.35 { return .None }
+
+    marks.clear()
+    for x in 6..(w - 6) { if dark_column(px, w, x, top, bottom, 615) > (bottom - top).to_f64() * 0.55 { marks.push(x) } }
+    let down = cluster(marks, 3)
+    if down.len() < 2 { return .None }
+    let left = down[0]
+    let right = down[down.len() - 1]
+    if (right - left).to_f64() < w.to_f64() * 0.5 { return .None }
+
+    // The header ends at the first strong line below the top border.
+    marks.clear()
+    let search_end = lesser(bottom - 40, top + rounded((bottom - top).to_f64() * 0.28))
+    for y in (top + 20)..(search_end + 1) {
+        if dark_row(px, w, y, left + 8, right - 8, 660) > (right - left - 16).to_f64() * 0.65 { marks.push(y) }
+    }
+    if marks.is_empty() { return .None }
+    let header = cluster(marks, 3)[0]
+    let band = header - top - 8
+    if band < 12 { return .None }
+
+    marks.clear()
+    for x in left..(right + 1) { if dark_column(px, w, x, top + 4, header - 4, 714) > band.to_f64() * 0.68 { marks.push(x) } }
+    let cols = trim_margins(cluster(marks, 3))
+    if cols.len() < 4 { return .None }
+    // Split a period that is wide because a faint border was missed.
+    let usual = middle_gap(cols, 1)
+    if usual > 30.0 {
+        let fixed = [cols[0], cols[1]].to_vec()
+        for c in 1..(cols.len() - 1) {
+            let gap = (cols[c + 1] - cols[c]).to_f64()
+            if gap > usual * 1.75 && gap < usual * 3.4 {
+                let pieces = rounded(gap / usual)
+                for p in 1..pieces { fixed.push(rounded(cols[c].to_f64() + gap * p.to_f64() / pieces.to_f64())) }
+            }
+            fixed.push(cols[c + 1])
+        }
+        cols = fixed
+    }
+
+    let day_left = cols[0] + 5
+    let day_right = cols[1] - 5
+    if day_right - day_left < 15 { return .None }
+    marks.clear()
+    for y in top..(bottom + 1) {
+        if dark_row(px, w, y, day_left, day_right, 714) > (day_right - day_left).to_f64() * 0.7 { marks.push(y) }
+    }
+    let edges = [top, header].to_vec()
+    for y in cluster(marks, 3) {
+        if (y - header > 8 || header - y > 8) && y > top + 8 && y < bottom - 8 { edges.push(y) }
+    }
+    edges.push(bottom)
+    let rows = cluster(edges, 4)
+    if rows.len() < 3 { return .None }
+
+    let periods = cols.len() - 2
+    let days = rows.len() - 2
+    let cells = Vec.new<ScanCell>()
+    for r in 0..days {
+        let row_top = rows[r + 1]
+        let row_bottom = rows[r + 2]
+        let c: u64 = 0
+        while c < periods {
+            let end = c
+            while end + 1 < periods && !has_divider(px, w, cols[end + 2], row_top, row_bottom) { end += 1 }
+            let a = cols[c + 1]
+            let b = cols[end + 2]
+            // Lines inside the box split it between subgroups.
+            let splits = Vec.new<i64>()
+            let span = greater(1, b - a - 10).to_f64()
+            for y in (row_top + 10)..(row_bottom - 9) {
+                let dark: i64 = 0
+                for x in (a + 5)..(b - 4) {
+                    if lesser(ink_at(px, w, x, y), ink_at(px, w, x, lesser(h - 1, y + 1))) < 705 { dark += 1 }
+                }
+                if dark.to_f64() / span > 0.74 { splits.push(y) }
+            }
+            let parts = [row_top].to_vec()
+            for y in cluster(splits, 3) { parts.push(y) }
+            parts.push(row_bottom)
+            let ys = cluster(parts, 4)
+            for s in 1..ys.len() {
+                let y = ys[s - 1]
+                if ys[s] - y >= 14 && has_ink(px, w, a, y, b, ys[s]) {
+                    cells.push(ScanCell { id: "cell_${r}_${c}_${s - 1}", dayRow: r, colStart: c, colEnd: end, x: a, y, w: b - a, h: ys[s] - y })
+                }
+            }
+            c = end + 1
+        }
+    }
+    .Some(ScanGrid { hdrTop: top, hdrBot: header, colBounds: cols, rowBounds: rows, numPeriods: periods, numDayRows: days, cells })
+}
+
+@export("scan_grid")
+pub fn scan_grid(px: [u8], width: u32, height: u32, mut output: [u8]) -> u32 {
+    let sized = width.to_u64() * height.to_u64() * 4 == px.len() && !px.is_empty()
+    let grid: Option<ScanGrid> = if sized { find_grid(px, width.to_i64(), height.to_i64()) } else { .None }
+    write_json(std.json.encode(grid), mut output)
+}
+
+@derive(std.Json)
+struct ScanWord {
+    text: str
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+@derive(std.Json)
+struct ScanCrop {
+    id: str
+    width: f64
+    height: f64
+    words: Vec<ScanWord>
+}
+
+@derive(std.Json)
+struct ScanInput {
+    grid: ScanGrid
+    crops: Vec<ScanCrop>
+    courses: Vec<str>
+}
+
+// A word in fractions of its cell, so the crop and the full image can be compared.
+struct CellWord { text: str, x: f64, y: f64, h: f64, nx: f64, ny: f64, cx: f64, cy: f64 }
+
+fn letter_byte(b: u8) -> bool { upper_byte(b) || lower_byte(b) }
+fn up(b: u8) -> u8 { if lower_byte(b) { b - 32 } else { b } }
+
+fn starts_word(s: str, at: u64) -> bool { word_byte(byte_at(s, at)) && (at == 0 || !word_byte(s.byte(at - 1))) }
+
+fn has_prefix(s: str, at: u64, upper: str) -> bool {
+    if at + upper.len() > s.len() { return false }
+    for i in 0..upper.len() { if up(s.byte(at + i)) != upper.byte(i) { return false } }
+    true
+}
+
+fn all_digits(s: str, from: u64, count: u64) -> bool {
+    if from + count > s.len() { return false }
+    for i in from..(from + count) { if !digit_byte(s.byte(i)) { return false } }
+    true
+}
+
+fn upper_text(s: str) -> str { std.text.ascii_upper_str(s) }
+
+fn joined(words: Vec<ScanWord>) -> str {
+    let parts = Vec.new<str>()
+    for word in words { parts.push(word.text.clone()) }
+    std.text.join(parts, " ")
+}
+
+fn number_fix(raw: str) -> str {
+    raw.replace("s", "5").replace("S", "5").replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1")
+        .replace("B", "8").replace("Z", "2")
+}
+
+// R235 and similar rooms are often read as @23S.
+fn room_number(token: str) -> Option<str> {
+    let rest = ""
+    let marked = false
+    for mark in ["@", "©", "®", "R", "r"] {
+        if token.starts_with(mark) { rest = token[mark.len()..token.len()].clone(); marked = true; break }
+    }
+    if !marked { return .None }
+    let plain = rest.replace("€", "6").replace("é", "6").replace("É", "6")
+    if plain.len() < 3 || plain.len() > 4 { return .None }
+    let out = std.bytes.Bytes.new()
+    for i in 0..plain.len() {
+        let b = plain.byte(i)
+        let fixed: u8 = match b {
+            46 => 0, 83 | 115 => 53, 69 | 101 => 54, 79 | 111 => 48, 73 | 108 => 49, 66 => 56, 90 | 122 => 50, 103 => 57,
+            // Allowed in a room name, but not a digit we can guess.
+            105 | 76 | 98 | 71 => 63,
+            _ => if digit_byte(b) { b } else { 255 }
+        }
+        if fixed == 255 { return .None }
+        if fixed != 0 { out.push_byte(fixed) }
+    }
+    .Some(out.to_str() ?? "")
+}
+
+fn room_token(token: str) -> str {
+    if upper_text(token) == "CCC" { return "ECE" }
+    if room_number(token) is .Some(digits) && digits.len() == 3 && all_digits(digits, 0, 3) { return "R$digits" }
+    token.clone()
+}
+
+fn course_digit(b: u8, loose: bool) -> bool {
+    if digit_byte(b) { return true }
+    match b {
+        115 | 83 | 79 | 73 | 108 | 66 | 90 => true,
+        111 | 105 | 76 | 98 | 122 => loose,
+        _ => false
+    }
+}
+
+fn three_course_digits(s: str, at: u64, loose: bool) -> bool {
+    course_digit(byte_at(s, at), loose) && course_digit(byte_at(s, at + 1), loose) && course_digit(byte_at(s, at + 2), loose)
+}
+
+// EEE 205, eee-20S or CSE109. .Some("") means a department was found with a number that cannot be read.
+fn department_course(text: str) -> Option<str> {
+    for i in 0..text.len() {
+        if !starts_word(text, i) { continue }
+        for dept in ["EEE", "CSE", "ME", "CE", "MATH", "PHY", "CHEM", "HUM", "IPE"] {
+            if !has_prefix(text, i, dept) { continue }
+            let at = skip_spaces(text, i + dept.len())
+            if byte_at(text, at) == 45 { at = skip_spaces(text, at + 1) }
+            if !three_course_digits(text, at, true) { continue }
+            let end = at + 3
+            if letter_byte(byte_at(text, end)) { end += 1 }
+            if word_byte(byte_at(text, end)) { continue }
+            let number = upper_text(number_fix(text[at..end].clone()))
+            if !all_digits(number, 0, 3) || (number.len() == 4 && !upper_byte(number.byte(3))) { return .Some("") }
+            return .Some("$dept $number")
+        }
+    }
+    .None
+}
+
+// "ccc 20s" is EEE 205 when only one known course has that number.
+fn guessed_course(text: str, courses: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        i += 1
+        if !starts_word(text, start) { continue }
+        let end = start
+        while letter_byte(byte_at(text, end)) { end += 1 }
+        let at = skip_spaces(text, end)
+        if end - start < 2 || end - start > 4 || at == end || !three_course_digits(text, at, false) ||
+            word_byte(byte_at(text, at + 3)) { continue }
+        i = at + 3
+        let prefix = upper_text(text[start..end].clone())
+        if prefix == "ECE" || prefix == "ROOM" { continue }
+        let number = number_fix(text[at..(at + 3)].clone())
+        let found = ""
+        let count = 0i32
+        for code in courses {
+            let split: u64 = 0
+            while letter_byte(byte_at(code, split)) { split += 1 }
+            let digits = skip_spaces(code, split)
+            if split > 0 && digits > split && code[digits..code.len()] == number { found = code.clone(); count += 1 }
+        }
+        if count == 1 { return .Some(found) }
+    }
+    .None
+}
+
+fn section_tag(text: str) -> str {
+    for i in 0..text.len() {
+        if !starts_word(text, i) || !all_digits(text, i, 3) { continue }
+        let at = skip_spaces(text, i + 3)
+        if byte_at(text, at) != 40 { continue }
+        let end = at + 1
+        while letter_byte(byte_at(text, end)) { end += 1 }
+        if end - at >= 2 && end - at <= 3 && byte_at(text, end) == 41 { return upper_text(text[(at + 1)..end].clone()) }
+    }
+    ""
+}
+
+// Reading order. The tolerance makes the order inexact, so a plain insertion sort keeps it predictable.
+fn reading_order(words: Vec<CellWord>, by_height: bool) -> Vec<CellWord> {
+    let out = Vec.new<CellWord>()
+    for word in words {
+        let at = out.len()
+        while at > 0 {
+            let other = out[at - 1]
+            let a = if by_height { word.y } else { word.ny }
+            let b = if by_height { other.y } else { other.ny }
+            let taller = if word.h > other.h { word.h } else { other.h }
+            let slack = if by_height { taller * 0.45 } else { 0.08 }
+            let ahead = if std.f64.abs(a - b) > slack { a < b } else if by_height { word.x < other.x } else { word.nx < other.nx }
+            if !ahead { break }
+            at -= 1
+        }
+        out.insert(at, word.clone()) catch { _ => {} }
+    }
+    out
+}
+
+struct CourseFound { course: str, tag: str, y: Option<f64> }
+
+fn plain_token(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() { if digit_byte(text.byte(i)) || letter_byte(text.byte(i)) { out.push_byte(text.byte(i)) } }
+    out.to_str() ?? ""
+}
+
+fn words_text(words: Vec<CellWord>) -> str {
+    let parts = Vec.new<str>()
+    for word in words { parts.push(word.text.clone()) }
+    std.text.join(parts, " ")
+}
+
+fn find_course(words: Vec<CellWord>, courses: Vec<str>) -> CourseFound {
+    let sorted = reading_order(words, true)
+    let text = words_text(sorted)
+    let course = department_course(text) ?? (guessed_course(text, courses) ?? "")
+    let y: Option<f64> = .None
+    if !course.is_empty() {
+        let number = course.split(" ")[1].clone()
+        for word in sorted {
+            if number_fix(plain_token(word.text)) == number { y = .Some(word.y + word.h / 2.0); break }
+        }
+    }
+    CourseFound { course, tag: section_tag(text), y }
+}
+
+// A1, B2 and C1/C2, where the 1 is often read as l or I.
+fn group_text(raw: str) -> str {
+    let text = raw.replace("\\", "/")
+    let out = std.bytes.Bytes.new()
+    let fixed = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b == 108 || b == 73) && i > 0 && !fixed && letter_byte(text.byte(i - 1)) &&
+            (byte_at(text, i + 1) == 47 || (starts_word(text, i - 1) && !word_byte(byte_at(text, i + 1)))) {
+            out.push_byte(49)
+            fixed = true
+        } else {
+            out.push_byte(b)
+            fixed = false
+        }
+    }
+    upper_text(out.to_str() ?? "")
+}
+
+fn group_at(s: str, at: u64) -> bool {
+    let a = byte_at(s, at)
+    let b = byte_at(s, at + 1)
+    a >= 65 && a <= 67 && (b == 49 || b == 50)
+}
+
+fn is_group(s: str) -> bool {
+    group_at(s, 0) && (s.len() == 2 || (s.len() == 5 && s.byte(2) == 47 && group_at(s, 3)))
+}
+
+fn cell_group(words: Vec<CellWord>) -> str {
+    for word in words {
+        let text = group_text(word.text)
+        if is_group(text) && word.nx < 0.45 && word.ny < 0.48 { return text }
+    }
+    ""
+}
+
+// A misread C1/C2 with the slash lost or read as a letter.
+fn broken_group(s: str) -> bool {
+    let a = byte_at(s, 0)
+    let one = byte_at(s, 1)
+    if a < 65 || a > 67 || !(one == 49 || one == 76 || one == 73) { return false }
+    if s.len() == 4 { return group_at(s, 2) }
+    let mark = byte_at(s, 2)
+    s.len() == 5 && (mark == 47 || mark == 76 || mark == 73) && group_at(s, 3)
+}
+
+fn cell_room(words: Vec<CellWord>, found: CourseFound, group: str, consultation: bool, course_y: f64) -> str {
+    let parts = found.course.split(" ")
+    let tokens = Vec.new<str>()
+    for word in reading_order(words, false) {
+        let text = word.text.trim()
+        let kept = std.bytes.Bytes.new()
+        for i in 0..text.len() {
+            let b = up(text.byte(i))
+            if upper_byte(b) || digit_byte(b) || b == 47 || b == 40 || b == 41 { kept.push_byte(b) }
+        }
+        let upper = kept.to_str() ?? ""
+        if upper.is_empty() || upper == parts[0] || number_fix(upper) == parts[1] { continue }
+        if !found.tag.is_empty() && upper == "(${found.tag})" { continue }
+        if has_prefix(text, 0, "CONSULT") { continue }
+        if !group.is_empty() && (group_text(text) == group || broken_group(upper)) { continue }
+        if consultation {
+            if word.cy < 0.55 && word.cx > 0.65 { tokens.push(room_token(text)) }
+            continue
+        }
+        // The room sits above the course code. The teacher's name is below it.
+        let named_room = room_number(text) is .Some(_) || upper_text(text) == "LAB"
+        if (word.cy < 0.45 && word.cy < course_y - 0.04) || (named_room && word.cy < 0.55) { tokens.push(room_token(text)) }
+    }
+    let line = std.text.join(tokens, " ")
+    let out = Vec.new<str>()
+    for part in line.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") { if !part.is_empty() { out.push(part.clone()) } }
+    std.text.join(out, " ")
+}
+
+fn consultation_room(text: str) -> str {
+    for i in 0..text.len() {
+        if !starts_word(text, i) { continue }
+        for dept in ["ECE", "ME", "CE"] {
+            if !has_prefix(text, i, dept) { continue }
+            let at = skip_spaces(text, i + dept.len())
+            if !all_digits(text, at, 3) { continue }
+            let end = at + 3
+            if letter_byte(byte_at(text, end)) { end += 1 }
+            if !word_byte(byte_at(text, end)) { return "$dept ${upper_text(text[at..end].clone())}" }
+        }
+    }
+    ""
+}
+
+fn mentions_consultation(text: str) -> bool {
+    for i in 0..text.len() { if starts_word(text, i) && has_prefix(text, i, "CONSULT") { return true } }
+    false
+}
+
+fn units(text: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let width = char_width(text.byte(at))
+        n += if width == 4 { 2 } else { 1 }
+        at += width
+    }
+    n
+}
+
+struct PeriodTime { start: str, end: str }
+
+struct ClockPair { hour: i32, minute: i32 }
+
+fn header_time(token: str) -> Option<ClockPair> {
+    let n = token.len()
+    if n < 3 || n > 5 || !all_digits(token, n - 2, 2) { return .None }
+    let mark = token.byte(n - 3)
+    let marked = mark == 58 || mark == 46
+    let digits = if marked { n - 3 } else { n - 2 }
+    if digits < 1 || digits > 2 || !all_digits(token, 0, digits) { return .None }
+    let hour = decimal_part(token, 0, digits)
+    let minute = decimal_part(token, n - 2, 2)
+    // 9:80 and 12:60 are misread 9:50 and 12:50.
+    if minute > 59 && minute % 10 == 0 { minute = 50 }
+    if hour < 1 || hour > (if marked { 23 } else { 12 }) || minute > 59 { return .None }
+    .Some(ClockPair { hour, minute })
+}
+
+fn center_in(word: ScanWord, left: f64, right: f64, top: f64, bottom: f64) -> bool {
+    let x = (word.x + word.w / 2.0) / 2.0
+    let y = (word.y + word.h / 2.0) / 2.0
+    x >= left && x <= right && y >= top && y <= bottom
+}
+
+// The full image is read at twice its size.
+fn period_times(words: Vec<ScanWord>, grid: ScanGrid) -> Vec<PeriodTime> {
+    let times = Vec.new<PeriodTime>()
+    for c in 0..grid.numPeriods {
+        let inside = Vec.new<ScanWord>()
+        for word in words {
+            if center_in(word, (grid.colBounds[c + 1] - 2).to_f64(), (grid.colBounds[c + 2] + 2).to_f64(), grid.hdrTop.to_f64(), grid.hdrBot.to_f64()) { inside.push(word.clone()) }
+        }
+        inside.sort_by { a, b => order_number(a.x, b.x) }
+        let clean = std.bytes.Bytes.new()
+        let text = joined(inside)
+        for i in 0..text.len() {
+            let b = text.byte(i)
+            clean.push_byte(if digit_byte(b) || b == 58 || b == 46 { b } else { 32 })
+        }
+        let first = ClockPair { hour: 0, minute: 0 }
+        let last = ClockPair { hour: 0, minute: 0 }
+        let count = 0i32
+        for token in (clean.to_str() ?? "").split(" ") {
+            let .Some(time) = header_time(token) else { continue }
+            let at = time.hour * 60 + time.minute
+            if count == 0 || at < first.hour * 60 + first.minute { first = time.clone() }
+            if count == 0 || at > last.hour * 60 + last.minute { last = time.clone() }
+            count += 1
+        }
+        if count == 0 {
+            let hour = 8 + c.to_i32()
+            first = ClockPair { hour: if hour > 12 { hour - 12 } else { hour }, minute: 0 }
+            last = ClockPair { hour: first.hour, minute: 50 }
+        } else if first.hour == last.hour && first.minute == last.minute {
+            if first.minute >= 40 { first = ClockPair { hour: last.hour, minute: 0 } }
+            else { last = ClockPair { hour: first.hour, minute: 50 } }
+        }
+        // Hours 1 to 7 are in the afternoon.
+        let start_hour = if first.hour <= 7 { first.hour + 12 } else { first.hour }
+        let end_hour = if last.hour <= 7 { last.hour + 12 } else { last.hour }
+        if end_hour < start_hour { end_hour += 12 }
+        times.push(PeriodTime {
+            start: "${two_digits(start_hour)}:${two_digits(first.minute)}", end: "${two_digits(end_hour)}:${two_digits(last.minute)}"
+        })
+    }
+    times
+}
+
+fn read_weekday(text: str) -> i64 {
+    let letters = std.bytes.Bytes.new()
+    for i in 0..text.len() { if letter_byte(text.byte(i)) { letters.push_byte(up(text.byte(i))) } }
+    let name = letters.to_str() ?? ""
+    if name.len() < 2 { return -1 }
+    match name[0..2] {
+        "SU" => 0, "MO" => 1, "TU" => 2, "WE" => 3, "TH" => 4, "FR" => 5, "SA" => 6, _ => -1
+    }
+}
+
+fn row_days(words: Vec<ScanWord>, crops: Vec<ScanCrop>, grid: ScanGrid) -> Vec<i64> {
+    let days = Vec.new<i64>()
+    let known: i64 = -1
+    for r in 0..grid.numDayRows {
+        let day: i64 = -1
+        for crop in crops { if crop.id == "day_$r" { day = read_weekday(joined(crop.words)); break } }
+        if day < 0 {
+            let inside = Vec.new<ScanWord>()
+            for word in words {
+                if center_in(word, grid.colBounds[0].to_f64(), grid.colBounds[1].to_f64(), grid.rowBounds[r + 1].to_f64(), grid.rowBounds[r + 2].to_f64()) { inside.push(word.clone()) }
+            }
+            day = read_weekday(joined(inside))
+        }
+        // The first day read fixes the others. The BUET week starts on Saturday.
+        if day >= 0 && known < 0 { known = (day - r.to_i64() + 7000) % 7 }
+        days.push(day)
+    }
+    if known < 0 { known = 6 }
+    for r in 0..days.len() { if days[r] < 0 { days[r] = (known + r.to_i64()) % 7 } }
+    days
+}
+
+fn found_term(text: str) -> Option<str> {
+    for i in 0..text.len() {
+        if !starts_word(text, i) || up(text.byte(i)) != 76 { continue }
+        let at = i + 1
+        if byte_at(text, at) == 45 || byte_at(text, at) == 32 { at += 1 }
+        let level = byte_at(text, at)
+        if level < 49 || level > 52 { continue }
+        at = skip_spaces(text, at + 1)
+        if byte_at(text, at) == 47 { at = skip_spaces(text, at + 1) }
+        if up(byte_at(text, at)) != 84 { continue }
+        at += 1
+        if byte_at(text, at) == 45 || byte_at(text, at) == 32 { at += 1 }
+        let term = byte_at(text, at)
+        if (term == 49 || term == 50) && !word_byte(byte_at(text, at + 1)) { return .Some("L${level - 48}T${term - 48}") }
+    }
+    .None
+}
+
+@derive(std.Json)
+struct ScanEntry {
+    id: str
+    course: str
+    day: i64
+    start: str
+    end: str
+    place: str
+    subgroup: str
+    isConsultation: bool
+    checked: bool
+}
+
+@derive(std.Json)
+struct ScanResult {
+    detectedSemester: Option<str>
+    periodCount: u64
+    dayRowCount: u64
+    groups: Vec<str>
+    entries: Vec<ScanEntry>
+}
+
+fn cell_words(words: Vec<ScanWord>, width: f64, height: f64) -> Vec<CellWord> {
+    let w = if width > 1.0 { width } else { 1.0 }
+    let h = if height > 1.0 { height } else { 1.0 }
+    let out = Vec.new<CellWord>()
+    for word in words {
+        out.push(CellWord {
+            text: word.text.clone(), x: word.x, y: word.y, h: word.h, nx: word.x / w, ny: word.y / h,
+            cx: (word.x + word.w / 2.0) / w, cy: (word.y + word.h / 2.0) / h
+        })
+    }
+    out
+}
+
+fn read_cell(cell: ScanCell, crop: Vec<CellWord>, crop_h: f64, full: Vec<CellWord>, courses: Vec<str>, day: i64, start: str, end: str) -> Option<ScanEntry> {
+    let found = find_course(if crop.is_empty() { full } else { crop }, courses)
+    if found.course.is_empty() && !crop.is_empty() && !full.is_empty() { found = find_course(full, courses) }
+    if found.course.is_empty() { return .None }
+    let text = "${words_text(crop)} ${words_text(full)}"
+    let consultation = mentions_consultation(text)
+    let group = cell_group(full)
+    if group.is_empty() { group = cell_group(crop) }
+    let height = if crop.is_empty() { cell.h.to_f64() } else { crop_h }
+    let course_y = if found.y is .Some(y) { y / (if height > 1.0 { height } else { 1.0 }) } else { 0.52 }
+
+    let place = cell_room(crop, found, group, consultation, course_y)
+    let other = cell_room(full, found, group, consultation, course_y)
+    let sure = other.len() == 4 && other.byte(0) == 82 && all_digits(other, 1, 3)
+    if place.is_empty() || (place.starts_with("@") && sure) ||
+        (units(other) > units(place) && !other.contains(",") && !other.contains("/")) {
+        if !other.is_empty() { place = other }
+    }
+    if place.is_empty() && consultation { place = consultation_room(text) }
+    let tags = if found.tag.is_empty() { group.clone() } else if group.is_empty() { found.tag.clone() } else { "${found.tag}, $group" }
+    if !tags.is_empty() { place = if place.is_empty() { tags } else { "$place ($tags)" } }
+    if consultation && !upper_text(place).contains("CONSULTATION") {
+        place = if place.is_empty() { "Consultation" } else { "Consultation · $place" }
+    }
+    .Some(ScanEntry {
+        id: cell.id.clone(), course: found.course, day, start: start.clone(), end: end.clone(), place, subgroup: group,
+        isConsultation: consultation, checked: !consultation
+    })
+}
+
+fn read_scan(input: [u8]) -> ScanResult fails { std.json.Bad } {
+    let data = std.json.decode_bytes<ScanInput>(input)?
+    let grid = data.grid
+    let words = Vec.new<ScanWord>()
+    for crop in data.crops { if crop.id == "full" { words = crop.words.clone(); break } }
+    let times = period_times(words, grid)
+    let days = row_days(words, data.crops, grid)
+    let entries = Vec.new<ScanEntry>()
+    let groups = Vec.new<str>()
+    for cell in grid.cells {
+        let crop = Vec.new<CellWord>()
+        let crop_h = 0.0
+        for item in data.crops {
+            if item.id == cell.id { crop = cell_words(item.words, item.width, item.height); crop_h = item.height; break }
+        }
+        let inside = Vec.new<ScanWord>()
+        let x = cell.x.to_f64()
+        let y = cell.y.to_f64()
+        for word in words {
+            if center_in(word, x, x + cell.w.to_f64(), y, y + cell.h.to_f64()) {
+                inside.push(ScanWord { text: word.text.clone(), x: word.x / 2.0 - x, y: word.y / 2.0 - y, w: word.w / 2.0, h: word.h / 2.0 })
+            }
+        }
+        let full = cell_words(inside, cell.w.to_f64(), cell.h.to_f64())
+        let entry = read_cell(cell, crop, crop_h, full, data.courses, days[cell.dayRow], times[cell.colStart].start, times[cell.colEnd].end)
+        if entry is .Some(found) {
+            for group in found.subgroup.split("/") {
+                if !group.is_empty() && !groups.contains(group) { groups.push(group.clone()) }
+            }
+            entries.push(found.clone())
+        }
+    }
+    groups.sort()
+    ScanResult { detectedSemester: found_term(joined(words)), periodCount: grid.numPeriods, dayRowCount: grid.numDayRows, groups, entries }
+}
+
+@export("read_scan")
+pub fn read_scan_json(input: [u8], mut output: [u8]) -> u32 {
+    let result = read_scan(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+test "misread rooms, groups and header times" {
+    assert room_token("@23S") == "R235"
+    assert room_token("ccc") == "ECE"
+    assert room_token("Rahim") == "Rahim"
+    assert group_text("Cl/C2") == "C1/C2"
+    assert (department_course("x EEE-20S (H)") ?? "") == "EEE 205"
+    assert (guessed_course("ccc 20s", ["EEE 205"].to_vec()) ?? "") == "EEE 205"
+    assert section_tag("EEE 206 (H)") == "H"
+    assert (found_term("L-2/T-2 routine") ?? "") == "L2T2"
+}

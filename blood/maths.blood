@@ -1,0 +1,290 @@
+namespace planner
+
+// Complex arithmetic, differential equations, statistics and probability.
+
+// "re,im" is a rectangular pair. "size<angle" is polar, in the chosen unit.
+fn typed_complex(value: str, unit: str) -> Complex fails { ExportProblem } {
+    let polar = value.contains("<")
+    let parts = value.split(if polar { "<" } else { "," })
+    if parts.len() != 2 { fail problem("Enter a complex number.") }
+    if !polar { return Complex { re: typed_number(parts[0], "Real part")?, im: typed_number(parts[1], "Imaginary part")? } }
+    let size = typed_number(parts[0], "Polar magnitude")?
+    if size < 0.0 { fail problem("Polar magnitude must be zero or positive.") }
+    let angle = typed_number(parts[1], "Polar angle")?
+    if unit == "deg" { angle = angle * std.f64.PI / 180.0 }
+    complex(size * std.f64.cos(angle), size * std.f64.sin(angle))
+}
+
+fn complex_power(a: Complex, b: Complex) -> Complex fails { ExportProblem } {
+    let r = c_abs(a)
+    if r == 0.0 {
+        if b.im == 0.0 && b.re > 0.0 { return complex(0.0, 0.0) }
+        fail problem("Zero cannot be raised to a zero, negative, or complex power.")
+    }
+    let angle = std.f64.atan2(a.im, a.re)
+    let size = if b.im == 0.0 { std.f64.pow(r, b.re) } else { std.f64.exp(b.re * std.f64.ln(r) - b.im * angle) }
+    let turn = if b.im == 0.0 { angle * b.re } else { b.im * std.f64.ln(r) + b.re * angle }
+    complex(size * std.f64.cos(turn), size * std.f64.sin(turn))
+}
+
+@derive(std.Json)
+struct ComplexAnswer { re: f64, im: f64, magnitude: f64, angleRad: Option<f64>, angleDeg: Option<f64>, angle: Option<f64>, conjugate: Complex }
+
+fn complex_answer(op: str, params: std.json.Value) -> ComplexAnswer fails { ExportProblem } {
+    let unit = given(params, "unit", "deg")
+    let z = typed_complex(read_text(params, "a"), unit)?
+    if op != "convert" {
+        let b = typed_complex(read_text(params, "b"), unit)?
+        z = match op {
+            "add" => c_add(z, b),
+            "subtract" => c_sub(z, b),
+            "multiply" => c_mul(z, b),
+            "divide" => {
+                // Scaling first keeps the squares inside the numeric range.
+                let size = std.f64.max(std.f64.abs(b.re), std.f64.abs(b.im))
+                if size == 0.0 { fail problem("Cannot divide by zero.") }
+                let (re, im) = (b.re / size, b.im / size)
+                let below = re * re + im * im
+                complex((z.re * re + z.im * im) / size / below, (z.im * re - z.re * im) / size / below)
+            },
+            "power" => complex_power(z, b)?,
+            _ => fail problem("Choose a valid complex number operation.")
+        }
+    }
+    let size = c_abs(z)
+    if !std.f64.is_finite(size) { fail problem("Complex result is outside the supported numeric range.") }
+    let answer = ComplexAnswer { re: clean_zero(z.re), im: clean_zero(z.im), magnitude: size, angleRad: .None, angleDeg: .None, angle: .None, conjugate: c_conj(z) }
+    if size > 0.0 {
+        let radians = clean_zero(std.f64.atan2(answer.im, answer.re))
+        let degrees = clean_zero(radians * 180.0 / std.f64.PI)
+        answer.angleRad = .Some(radians)
+        answer.angleDeg = .Some(degrees)
+        answer.angle = .Some(if unit == "deg" { degrees } else { radians })
+    }
+    answer
+}
+
+fn plain_integer(raw: str, min: i64, max: i64, label: str) -> i64 fails { ExportProblem } {
+    let x = typed_number(raw, label)?
+    if x != std.f64.floor(x) || x < min.to_f64() || x > max.to_f64() { fail problem("$label must be an integer between $min and $max.") }
+    x.to_i64()
+}
+
+@derive(std.Json)
+struct OdeSolution { order: i64, steps: i64, points: Vec<Vec<f64>>, derivativePoints: Option<Vec<Vec<f64>>>, finalX: f64, finalY: f64, finalDy: Option<f64> }
+
+fn slope_at(rule: Vec<ExprStep>, x: f64, y: f64, v: f64) -> f64 fails { ExportProblem } {
+    let value = expr_value(rule, [x, y, v, v, v].to_vec())
+    if !std.f64.is_finite(value) || std.f64.abs(value) > 1e100 { fail problem("ODE became undefined or diverged near x = ${number_words(significant(x, 6))}.") }
+    value
+}
+
+// Fourth-order Runge-Kutta. The second order equation is a pair: y' = v and v' = f(x, y, v).
+fn solve_ode(params: std.json.Value) -> OdeSolution fails { ExportProblem } {
+    let order = plain_integer(given(params, "order", "1"), 1, 2, "ODE order")?
+    let second = order == 2
+    let source = read_text(params, "expression").trim().clone()
+    if source.is_empty() { fail problem("Enter a differential equation right-hand side.") }
+    if source.len() > 2000 { fail problem("Use an expression of up to 2000 characters.") }
+    let names = if second { ["x".clone(), "y".clone(), "v".clone(), "yp".clone(), "dy".clone()].to_vec() } else { ["x".clone(), "y".clone()].to_vec() }
+    let rule = read_expression(source, names) catch {
+        ExportProblem { message } => fail problem("Invalid ODE expression ($message). ${if second { "Use x, y, and v (or yp) for y'." } else { "Use x and y with explicit * multiplication." }}")
+    }
+    let from = typed_number(read_text(params, "x0"), "Initial x0")?
+    let to = typed_number(read_text(params, "x1"), "Final x1")?
+    if to <= from { fail problem("Final x1 must be greater than initial x0.") }
+    let y = typed_number(read_text(params, "y0"), "Initial y(x0)")?
+    let v = if second { typed_number(given(params, "dy0", "0"), "Initial y'(x0)")? } else { 0.0 }
+    let steps = plain_integer(given(params, "steps", "100"), 1, 2000, "RK4 steps")?
+    let h = (to - from) / steps.to_f64()
+    let half = h / 2.0
+    let x = from
+    let points = [point(x, y)].to_vec()
+    let slopes = [point(x, v)].to_vec()
+    for i in 1i64..(steps + 1) {
+        let a1 = slope_at(rule, x, y, v)?
+        let k1 = if second { v } else { a1 }
+        let a2 = slope_at(rule, x + half, y + half * k1, v + half * a1)?
+        let k2 = if second { v + half * a1 } else { a2 }
+        let a3 = slope_at(rule, x + half, y + half * k2, v + half * a2)?
+        let k3 = if second { v + half * a2 } else { a3 }
+        let a4 = slope_at(rule, x + h, y + h * k3, v + h * a3)?
+        let k4 = if second { v + h * a3 } else { a4 }
+        y += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        if second { v += h / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4) }
+        x = if i == steps { to } else { from + i.to_f64() * h }
+        if !(std.f64.abs(y) <= 1e100 && std.f64.abs(v) <= 1e100) { fail problem("ODE solution diverged near x = ${number_words(significant(x, 6))}.") }
+        points.push(point(x, clean_zero(y)))
+        slopes.push(point(x, clean_zero(v)))
+    }
+    OdeSolution { order, steps, points, derivativePoints: if second { .Some(slopes) } else { .None }, finalX: to, finalY: clean_zero(y), finalDy: if second { .Some(clean_zero(v)) } else { .None } }
+}
+
+@derive(std.Json)
+struct Summary {
+    count: u64, sum: f64, mean: f64, median: f64, min: f64, max: f64, range: f64, q1: f64, q3: f64, iqr: f64,
+    populationVariance: f64, populationStdDev: f64, sampleVariance: Option<f64>, sampleStdDev: Option<f64>, standardError: Option<f64>
+}
+
+// The middle of the sorted values from `from` up to `to`.
+fn middle_value(sorted: Vec<f64>, from: u64, to: u64) -> f64 {
+    let half = (from + to) / 2
+    clean_zero(if (to - from) % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2.0 })
+}
+
+fn summary(params: std.json.Value) -> Summary fails { ExportProblem } {
+    let raw = read_text(params, "values")
+    if raw.len() > 48000 { fail problem("Data input is too long.") }
+    let words = split_words(raw)
+    let n = words.len()
+    if n == 0 || n > 5000 { fail problem("Enter between 1 and 5000 numeric values.") }
+    let values = Vec.new<f64>()
+    for i in 0..n { values.push(typed_number(words[i], "Value ${i + 1}")?) }
+    let count = n.to_f64()
+    let sum = sum_of(values)
+    // Differences from the first value keep large, close values exact.
+    let mean = values[0]
+    for x in values { mean += (x - values[0]) / count }
+    let squares: f64 = 0.0
+    for x in values { squares += (x - mean) * (x - mean) }
+    if !std.f64.is_finite(sum) || !std.f64.is_finite(squares) { fail problem("Values are outside the supported numeric range.") }
+    values.sort_by { a, b => order_number(a, b) }
+    let median = middle_value(values, 0, n)
+    let q1 = if n == 1 { median } else { middle_value(values, 0, n / 2) }
+    let q3 = if n == 1 { median } else { middle_value(values, (n + 1) / 2, n) }
+    let variance = squares / count
+    let result = Summary {
+        count: n, sum: clean_zero(sum), mean: clean_zero(mean), median, min: values[0], max: values[n - 1], range: clean_zero(values[n - 1] - values[0]),
+        q1, q3, iqr: clean_zero(q3 - q1), populationVariance: variance, populationStdDev: std.f64.sqrt(variance), sampleVariance: .None, sampleStdDev: .None, standardError: .None
+    }
+    if n > 1 {
+        let sample = squares / (count - 1.0)
+        result.sampleVariance = .Some(sample)
+        result.sampleStdDev = .Some(std.f64.sqrt(sample))
+        result.standardError = .Some(std.f64.sqrt(sample) / std.f64.sqrt(count))
+    }
+    result
+}
+
+fn below_normal(z: f64) -> f64 { 0.5 * std.f64.erfc(0.0 - z / std.f64.sqrt(2.0)) }
+
+@derive(std.Json)
+struct NormalAnswer { mean: f64, stddev: f64, x: f64, upper: Option<f64>, z: f64, pdf: f64, cdf: f64, upperTail: f64, twoTailed: f64, interval: Option<f64> }
+
+fn normal(params: std.json.Value) -> NormalAnswer fails { ExportProblem } {
+    let mean = typed_number(read_text(params, "mean"), "Mean")?
+    let spread = typed_number(read_text(params, "stddev"), "Standard deviation")?
+    if spread <= 0.0 { fail problem("Standard deviation must be positive.") }
+    let x = typed_number(read_text(params, "x"), "Value x")?
+    let z = clean_zero((x - mean) / spread)
+    let result = NormalAnswer {
+        mean, stddev: spread, x, upper: .None, z, pdf: std.f64.exp(-0.5 * z * z) / (spread * std.f64.sqrt(2.0 * std.f64.PI)),
+        cdf: below_normal(z), upperTail: below_normal(0.0 - z), twoTailed: std.f64.min(1.0, 2.0 * below_normal(0.0 - std.f64.abs(z))), interval: .None
+    }
+    if !read_text(params, "upper").trim().is_empty() {
+        let upper = typed_number(read_text(params, "upper"), "Upper bound b")?
+        if upper < x { fail problem("Upper bound b must be greater than or equal to x.") }
+        result.upper = .Some(upper)
+        result.interval = .Some(std.f64.max(0.0, below_normal((upper - mean) / spread) - result.cdf))
+    }
+    result
+}
+
+@derive(std.Json)
+struct CountAnswer {
+    n: Option<i64>, p: Option<f64>, lambda: Option<f64>, k: i64, pmf: f64, cdf: f64, less: f64, atLeast: f64, greater: f64, mean: f64, variance: f64, stddev: f64,
+    distribution: Vec<Vec<f64>>
+}
+
+// Binomial with n trials, or Poisson when n is absent. `chance` is then the rate.
+struct Counts { n: Option<i64>, chance: f64, factorials: Vec<f64> }
+
+fn count_chance(rule: Counts, i: i64) -> f64 {
+    let p = rule.chance
+    let logs = rule.factorials
+    let x = i.to_f64()
+    let .Some(n) = rule.n else { return std.f64.exp(0.0 - p + x * std.f64.ln(p) - logs[i.to_u64()]) }
+    if p == 0.0 { return if i == 0 { 1.0 } else { 0.0 } }
+    if p == 1.0 { return if i == n { 1.0 } else { 0.0 } }
+    std.f64.exp(logs[n.to_u64()] - logs[i.to_u64()] - logs[(n - i).to_u64()] + x * std.f64.ln(p) + (n - i).to_f64() * std.f64.ln(1.0 - p))
+}
+
+fn count_answer(rule: Counts, k: i64, last: i64, mean: f64, variance: f64) -> CountAnswer {
+    let pmf = count_chance(rule, k)
+    let less: f64 = 0.0
+    for i in 0i64..k { less += count_chance(rule, i) }
+    let greater: f64 = 0.0
+    for i in (k + 1)..(last + 1) { greater += count_chance(rule, i) }
+    let spread = std.f64.sqrt(variance)
+    let middle = std.f64.round(mean).to_i64()
+    let reach = std.f64.max(10.0, std.f64.ceil(5.0 * spread)).to_i64()
+    let start = std.num.max(0i64, middle - reach)
+    let stop = std.num.max(10i64, middle + reach)
+    if rule.n is .Some(n) {
+        stop = std.num.min(n, middle + reach)
+        if n <= 100 { start = 0; stop = n }
+    }
+    let step = std.num.max(1i64, (stop - start + 101) / 101)
+    let bars = Vec.new<Vec<f64>>()
+    let i = start
+    while i <= stop { bars.push(point(i.to_f64(), count_chance(rule, i))); i += step }
+    CountAnswer {
+        n: .None, p: .None, lambda: .None, k, pmf, cdf: std.f64.min(1.0, less + pmf), less, atLeast: std.f64.min(1.0, pmf + greater), greater,
+        mean: clean_zero(mean), variance: clean_zero(variance), stddev: spread, distribution: bars
+    }
+}
+
+// ln(i!) for every i up to `last`.
+fn log_factorials(last: i64) -> Vec<f64> {
+    let result = [0.0f64].to_vec()
+    for i in 1i64..(last + 1) { result.push(result[(i - 1).to_u64()] + std.f64.ln(i.to_f64())) }
+    result
+}
+
+fn binomial(params: std.json.Value) -> CountAnswer fails { ExportProblem } {
+    let n = plain_integer(read_text(params, "n"), 0, 10000, "Trials n")?
+    let p = typed_number(read_text(params, "p"), "Success probability p")?
+    if p < 0.0 || p > 1.0 { fail problem("Success probability p must be between 0 and 1.") }
+    let k = plain_integer(read_text(params, "k"), 0, n, "Success count k")?
+    let rule = Counts { n: .Some(n), chance: p, factorials: log_factorials(n) }
+    let mean = n.to_f64() * p
+    let result = count_answer(rule, k, n, mean, mean * (1.0 - p))
+    result.n = .Some(n)
+    result.p = .Some(p)
+    result
+}
+
+fn poisson(params: std.json.Value) -> CountAnswer fails { ExportProblem } {
+    let rate = typed_number(read_text(params, "lambda"), "Rate lambda")?
+    if rate <= 0.0 || rate > 10000.0 { fail problem("Rate lambda must be positive and at most 10000.") }
+    let k = plain_integer(read_text(params, "k"), 0, 10000, "Event count k")?
+    // Beyond this count the chances are too small to change the sum.
+    let last = std.num.max(k + 200, std.f64.ceil(rate + 12.0 * std.f64.sqrt(rate) + 20.0).to_i64())
+    let rule = Counts { n: .None, chance: rate, factorials: log_factorials(last) }
+    let result = count_answer(rule, k, last, rate, rate)
+    result.lambda = .Some(rate)
+    result
+}
+
+fn maths_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let op = read_text(root, "op")
+    match op {
+        "ode" => std.json.encode(solve_ode(params)?),
+        "stats" => std.json.encode(summary(params)?),
+        "normal" => std.json.encode(normal(params)?),
+        "binomial" => std.json.encode(binomial(params)?),
+        "poisson" => std.json.encode(poisson(params)?),
+        _ => std.json.encode(complex_answer(op, params)?)
+    }
+}
+
+@export("maths_tool")
+pub fn maths_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = maths_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

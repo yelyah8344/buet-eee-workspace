@@ -1,0 +1,928 @@
+namespace planner
+
+// The matrix calculator: 26 operations, each with worked steps.
+
+@derive(std.Json)
+struct WorkStep { text: str, rows: Vec<Vec<f64>>, width: Option<u64>, changed: Vec<u64> }
+
+// `on` is false where the working is not shown.
+struct Working { on: bool, steps: Vec<WorkStep> }
+
+fn unshown() -> Working { Working { on: false, steps: Vec.new<WorkStep>() } }
+
+fn show(mut log: Working, text: str, rows: Vec<Vec<f64>>) {
+    if log.on { log.steps.push(WorkStep { text: text.clone(), rows: rows.clone(), width: .None, changed: Vec.new<u64>() }) }
+}
+
+fn say(mut log: Working, text: str) { show(mut log, text, Vec.new<Vec<f64>>()) }
+
+// A simple fraction when the value is one apart from rounding, otherwise 7 digits. `matrixNumber` in engineering-ui.js does the same.
+fn simple_fraction(x: f64) -> Option<str> {
+    let size = std.f64.abs(x)
+    if x == std.f64.floor(x) || size >= 1e14 { return .None }
+    for d in 2i64..101 {
+        let n = std.f64.floor(x * d.to_f64() + 0.5)
+        if n != 0.0 && std.f64.abs(x - n / d.to_f64()) <= 1e-12 * std.f64.min(1.0, size) {
+            let whole = n / d.to_f64()
+            return .Some(if whole == std.f64.floor(whole) { number_words(whole) } else { "${number_words(n)}/$d" })
+        }
+    }
+    .None
+}
+
+fn fraction_words(x: f64) -> str {
+    if simple_fraction(x) is .Some(words) { return words }
+    number_words(if x == std.f64.floor(x) || std.f64.abs(x) >= 1e14 { x } else { significant(x, 7) })
+}
+
+fn listed(values: Vec<f64>) -> str {
+    let words = Vec.new<str>()
+    for v in values { words.push(fraction_words(v)) }
+    std.text.join(words, ", ")
+}
+
+fn column_words(values: Vec<f64>) -> str { "(${listed(values)})ᵀ" }
+
+fn places(list: Vec<u64>) -> str {
+    if list.is_empty() { return "none" }
+    let words = Vec.new<str>()
+    for i in list { words.push("${i + 1}") }
+    std.text.join(words, ", ")
+}
+
+fn products(a: Vec<f64>, b: Vec<f64>) -> str {
+    let words = Vec.new<str>()
+    for i in 0..a.len() { words.push("(${fraction_words(a[i])})(${fraction_words(b[i])})") }
+    std.text.join(words, " + ")
+}
+
+fn root_words(roots: Vec<Complex>) -> str {
+    let words = Vec.new<str>()
+    for z in roots { words.push("${fraction_words(z.re)}${if z.im == 0.0 { "" } else { "${if z.im < 0.0 { " − " } else { " + " }}${fraction_words(std.f64.abs(z.im))}i" }}") }
+    std.text.join(words, ", ")
+}
+
+// A polynomial in λ, or in the matrix A, where the constant multiplies I.
+fn powers_words(p: Vec<f64>, symbol: str) -> str {
+    let raised = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"].to_vec()
+    let out = ""
+    for i in 0..p.len() {
+        if p[i] == 0.0 { continue }
+        let power = p.len() - 1 - i
+        let sign = if out.is_empty() { if p[i] < 0.0 { "−" } else { "" } } else if p[i] < 0.0 { " − " } else { " + " }
+        let size = if power > 0 && std.f64.abs(p[i]) == 1.0 { "" } else { fraction_words(std.f64.abs(p[i])) }
+        let exponent = if power < 2 { "" } else if power < 10 { raised[power].clone() } else { "${raised[power / 10]}${raised[power % 10]}" }
+        out = "$out$sign$size${if power > 0 { "$symbol$exponent" } else if symbol == "A" { "I" } else { "" }}"
+    }
+    if out.is_empty() { "0" } else { out }
+}
+
+fn finite_entry(x: f64) -> f64 fails { ExportProblem } {
+    if !std.f64.is_finite(x) { fail problem("Result outside the numeric range. Try rescaling the matrix.") }
+    clean_zero(x)
+}
+
+fn dot(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..a.len() { sum += a[i] * b[i] }
+    sum
+}
+
+fn vector_length(v: Vec<f64>) -> f64 {
+    let size: f64 = 0.0
+    for x in v { size = std.f64.hypot(size, x) }
+    size
+}
+
+fn as_column(v: Vec<f64>) -> Vec<Vec<f64>> {
+    let rows = Vec.new<Vec<f64>>()
+    for x in v { rows.push([x].to_vec()) }
+    rows
+}
+
+fn flipped(a: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let result = Vec.new<Vec<f64>>()
+    if a.is_empty() { return result }
+    for j in 0..a[0].len() {
+        let row = Vec.new<f64>()
+        for line in a { row.push(line[j]) }
+        result.push(row)
+    }
+    result
+}
+
+fn diagonal_matrix(values: Vec<f64>) -> Vec<Vec<f64>> {
+    let result = mat_zeros(values.len(), values.len())
+    for i in 0..values.len() { result[i][i] = values[i] }
+    result
+}
+
+fn without(a: Vec<Vec<f64>>, row: u64, column: u64) -> Vec<Vec<f64>> {
+    let result = Vec.new<Vec<f64>>()
+    for i in 0..a.len() {
+        if i == row { continue }
+        let line = Vec.new<f64>()
+        for j in 0..a[i].len() { if j != column { line.push(a[i][j]) } }
+        result.push(line)
+    }
+    result
+}
+
+fn with_column(a: Vec<Vec<f64>>, column: u64, b: Vec<f64>) -> Vec<Vec<f64>> {
+    let result = a.clone()
+    for i in 0..a.len() { result[i][column] = b[i] }
+    result
+}
+
+fn product_of(a: Vec<Vec<f64>>, b: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { ExportProblem } {
+    if a[0].len() != b.len() { fail problem("Matrix multiplication requires columns of A (${a[0].len()}) to equal rows of B (${b.len()}).") }
+    let result = mat_mul(a, b)
+    for i in 0..result.len() {
+        for j in 0..result[i].len() {
+            if !std.f64.is_finite(result[i][j]) { fail problem("Matrix product is outside the supported numeric range.") }
+            result[i][j] = clean_zero(result[i][j])
+        }
+    }
+    result
+}
+
+fn square_size(a: Vec<Vec<f64>>, name: str) -> u64 fails { ExportProblem } {
+    if a.len() != a[0].len() { fail problem("$name requires a square matrix (got ${a.len()}x${a[0].len()}).") }
+    a.len()
+}
+
+fn determinant(a: Vec<Vec<f64>>, mut log: Working) -> f64 fails { ExportProblem } {
+    let n = square_size(a, "Determinant")?
+    let m = a.clone()
+    let sizes = Vec.new<f64>()
+    for i in 0..n {
+        sizes.push(largest_size(m[i]))
+        if sizes[i] == 0.0 { show(mut log, "Row ${i + 1} is zero, so det A = 0.", m); return 0.0 }
+    }
+    let det: f64 = 1.0
+    let swaps: u64 = 0
+    for i in 0..n {
+        let pivot = i
+        for r in (i + 1)..n { if std.f64.abs(m[r][i]) / sizes[r] > std.f64.abs(m[pivot][i]) / sizes[pivot] { pivot = r } }
+        if std.f64.abs(m[pivot][i]) <= 1e-13 * sizes[pivot] {
+            show(mut log, "No usable pivot in column ${i + 1}. Treat the determinant as zero at working precision.", m)
+            return 0.0
+        }
+        if pivot != i {
+            m.swap(i, pivot)
+            sizes.swap(i, pivot)
+            det = 0.0 - det
+            swaps += 1
+            show(mut log, "Swap R${i + 1} and R${pivot + 1}. Reverse the determinant sign.", m)
+        }
+        det = det * m[i][i]
+        for r in (i + 1)..n {
+            let factor = m[r][i] / m[i][i]
+            if factor == 0.0 { continue }
+            for c in i..n { m[r][c] = m[r][c] - factor * m[i][c] }
+            if log.on { show(mut log, "R${r + 1} ← R${r + 1} − (${fraction_words(factor)}) R${i + 1}. The determinant stays unchanged.", m) }
+        }
+    }
+    if !std.f64.is_finite(det) { fail problem("Determinant is outside the supported numeric range.") }
+    if log.on {
+        let factors = Vec.new<str>()
+        for i in 0..n { factors.push("(${fraction_words(m[i][i])})") }
+        show(mut log, "With $swaps row swaps, det A = (−1)^$swaps × ${std.text.join(factors, " × ")} = ${fraction_words(det)}", m)
+    }
+    clean_zero(det)
+}
+
+struct Reduction { rows: Vec<Vec<f64>>, pivots: Vec<u64>, free: Vec<u64>, width: u64 }
+
+fn row_step(mut log: Working, rows: Vec<Vec<f64>>, width: u64, text: str, changed: Vec<u64>) {
+    if log.on { log.steps.push(WorkStep { text: text.clone(), rows: rows.clone(), width: .Some(width), changed: changed.clone() }) }
+}
+
+fn subtract_row(mut rows: Vec<Vec<f64>>, i: u64, k: u64, column: u64, width: u64, mut log: Working) fails { ExportProblem } {
+    let factor = rows[i][column]
+    if factor == 0.0 { return }
+    for j in 0..rows[i].len() {
+        let term = finite_entry(factor * rows[k][j])?
+        let left = finite_entry(rows[i][j] - term)?
+        rows[i][j] = if j == column || std.f64.abs(left) <= 1e-12 * (std.f64.abs(rows[i][j]) + std.f64.abs(term)) { 0.0 } else { left }
+    }
+    if log.on {
+        let size = std.f64.abs(factor)
+        row_step(mut log, rows, width, "R${i + 1} ← R${i + 1}${if factor < 0.0 { " + " } else { " − " }}${if size == 1.0 { "" } else { "${fraction_words(size)} × " }}R${k + 1}", [i].to_vec())
+    }
+}
+
+// Row reduction of [a | right]. Only the columns of `a` give pivots.
+fn reduce_rows(a: Vec<Vec<f64>>, right: Vec<Vec<f64>>, full: bool, tolerance: f64, mut log: Working, text: str) -> Reduction fails { ExportProblem } {
+    let width = a[0].len()
+    let rows = a.clone()
+    for i in 0..right.len() { rows[i].append_copy(right[i]) }
+    let pivots = Vec.new<u64>()
+    let free = Vec.new<u64>()
+    row_step(mut log, rows, width, text, Vec.new<u64>())
+    for column in 0..width {
+        let k = pivots.len()
+        if k == rows.len() { free.push(column); continue }
+        let i = k
+        for r in (k + 1)..rows.len() { if std.f64.abs(rows[r][column]) > std.f64.abs(rows[i][column]) { i = r } }
+        if std.f64.abs(rows[i][column]) <= tolerance {
+            for r in k..rows.len() { rows[r][column] = 0.0 }
+            free.push(column)
+            continue
+        }
+        if i != k {
+            rows.swap(i, k)
+            row_step(mut log, rows, width, "R${i + 1} ↔ R${k + 1}", [i, k].to_vec())
+        }
+        let factor = rows[k][column]
+        if factor != 1.0 {
+            for j in 0..rows[k].len() { rows[k][j] = finite_entry(rows[k][j] / factor)? }
+            row_step(mut log, rows, width, "R${k + 1} ← R${k + 1} ÷ (${fraction_words(factor)})", [k].to_vec())
+        }
+        for r in (k + 1)..rows.len() { subtract_row(mut rows, r, k, column, width, mut log)? }
+        pivots.push(column)
+    }
+    if full {
+        let k = pivots.len()
+        while k > 0 {
+            k -= 1
+            for i in 0..k { subtract_row(mut rows, i, k, pivots[k], width, mut log)? }
+        }
+    }
+    let left = Vec.new<Vec<f64>>()
+    for row in rows { left.push(row.slice(0, width)) }
+    show(mut log, "Pivot columns: ${places(pivots)}. Free columns: ${places(free)}.", left)
+    Reduction { rows, pivots, free, width }
+}
+
+fn rank_of(a: Vec<Vec<f64>>) -> u64 fails { ExportProblem } {
+    let quiet = unshown()
+    reduce_rows(a, Vec.new<Vec<f64>>(), false, 0.0, mut quiet, "")?.pivots.len()
+}
+
+fn inverse_of(a: Vec<Vec<f64>>, mut log: Working, text: str) -> Vec<Vec<f64>> fails { ExportProblem } {
+    let n = square_size(a, "Matrix inverse")?
+    let work = reduce_rows(a, mat_eye(n), true, 0.0, mut log, text)?
+    if work.pivots.len() != n { fail problem("Matrix is singular and has no inverse.") }
+    let result = Vec.new<Vec<f64>>()
+    for row in work.rows { result.push(row.slice(n, 2 * n)) }
+    result
+}
+
+fn shown_inverse(a: Vec<Vec<f64>>, name: str, mut log: Working) -> Vec<Vec<f64>> fails { ExportProblem } {
+    let result = inverse_of(a, mut log, "Reduce [$name | I] to [I | $name⁻¹].")?
+    show(mut log, "Read $name⁻¹ from the right block.", result)
+    result
+}
+
+// Each free variable in turn is 1 and the others are 0.
+fn null_basis(work: Reduction, mut log: Working) -> Vec<Vec<f64>> {
+    let basis = Vec.new<Vec<f64>>()
+    for column in work.free {
+        let v = Vec.filled<f64>(work.width, 0.0)
+        v[column] = 1.0
+        for i in 0..work.pivots.len() { v[work.pivots[i]] = clean_zero(0.0 - work.rows[i][column]) }
+        show(mut log, "Set x${column + 1} = 1 and other free variables to 0. Solve the homogeneous pivot equations to get ${column_words(v)}", as_column(v))
+        basis.push(v)
+    }
+    basis
+}
+
+// Zeros below the pivots of [a | b] with something left on the right mean that there is no solution.
+fn impossible_row(work: Reduction) -> Option<u64> {
+    for i in work.pivots.len()..work.rows.len() { if work.rows[i][work.width] != 0.0 { return .Some(i) } }
+    .None
+}
+
+fn pivot_values(work: Reduction) -> Vec<f64> {
+    let x = Vec.filled<f64>(work.width, 0.0)
+    for i in 0..work.pivots.len() { x[work.pivots[i]] = work.rows[i][work.width] }
+    x
+}
+
+// Horner's rule with a matrix.
+fn matrix_polynomial(a: Vec<Vec<f64>>, coefficients: Vec<f64>, mut log: Working) -> Vec<Vec<f64>> fails { ExportProblem } {
+    let n = square_size(a, "Matrix polynomial")?
+    let value = mat_scale(mat_eye(n), coefficients[0])
+    if log.on { show(mut log, "Start Horner evaluation with Y = (${fraction_words(coefficients[0])})I.", value) }
+    for k in 1..coefficients.len() {
+        value = product_of(a, value)?
+        for i in 0..n { value[i][i] = finite_entry(value[i][i] + coefficients[k])? }
+        if log.on { show(mut log, "Y ← AY + (${fraction_words(coefficients[k])})I. Add the coefficient only on the diagonal.", value) }
+    }
+    value
+}
+
+fn trace_of(a: Vec<Vec<f64>>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..a.len() { sum += a[i][i] }
+    sum
+}
+
+struct Orthogonal { u: Vec<Vec<f64>>, q: Vec<Vec<f64>>, r: Vec<Vec<f64>> }
+
+// Thin QR by modified Gram-Schmidt. A second pass keeps the columns orthogonal.
+fn orthogonal_columns(a: Vec<Vec<f64>>, mut log: Working) -> Orthogonal fails { ExportProblem } {
+    let columns = flipped(a)
+    let q = Vec.new<Vec<f64>>()
+    let u = Vec.new<Vec<f64>>()
+    let r = mat_zeros(columns.len(), columns.len())
+    for j in 0..columns.len() {
+        let v = columns[j].clone()
+        for pass in 0..2 {
+            for i in 0..j {
+                let part = dot(q[i], v)
+                r[i][j] = r[i][j] + part
+                for k in 0..v.len() { v[k] = v[k] - part * q[i][k] }
+            }
+        }
+        let size = vector_length(v)
+        if size <= 1e-12 * vector_length(columns[j]) { fail problem("Column ${j + 1} is dependent. Use Bases to select independent columns first.") }
+        r[j][j] = size
+        if log.on {
+            let parts = ""
+            for i in 0..j { parts = "$parts − (${fraction_words(r[i][j])})q${i + 1}" }
+            show(mut log, "Column ${j + 1}: u = a${j + 1}$parts. Projection coefficients are qᵢᵀa${j + 1}. ‖u‖ = ${fraction_words(size)}", as_column(v))
+        }
+        let unit = Vec.new<f64>()
+        for x in v { unit.push(clean_zero(x / size)) }
+        u.push(v)
+        q.push(unit)
+        if log.on { show(mut log, "Append q${j + 1} = u / (${fraction_words(size)}) to Q.", flipped(q)) }
+    }
+    show(mut log, "Place the projection coefficients above the diagonal and the lengths on it to get R. Then QR reproduces the input columns.", r)
+    Orthogonal { u: flipped(u), q: flipped(q), r }
+}
+
+fn minor_words(rows: Vec<Vec<f64>>) -> str fails { ExportProblem } {
+    if rows.is_empty() { return "The empty determinant is 1. " }
+    if rows.len() == 1 { return "Use the remaining entry. " }
+    if rows.len() == 2 { return "Use ad − bc = ${products([rows[0][0]].to_vec(), [rows[1][1]].to_vec())} − ${products([rows[0][1]].to_vec(), [rows[1][0]].to_vec())}. " }
+    let out = "Expand along row 1: "
+    let quiet = unshown()
+    for j in 0..rows.len() {
+        let sign = if j % 2 == 1 { " − " } else if j > 0 { " + " } else { "" }
+        out = "$out$sign(${fraction_words(rows[0][j])})(${fraction_words(determinant(without(rows, 0, j), mut quiet)?)})"
+    }
+    "$out. "
+}
+
+fn typed_vector(params: std.json.Value, count: u64) -> Vec<f64> fails { ExportProblem } {
+    let words = split_words(read_text(params, "b"))
+    if words.len() != count { fail problem("Vector b must contain $count values to match the rows of A.") }
+    let result = Vec.new<f64>()
+    for i in 0..count { result.push(typed_number(words[i], "Vector b entry ${i + 1}")?) }
+    result
+}
+
+fn put_kind(mut out: std.json.ObjectBuilder, kind: str) { out.push("kind", text(kind)) }
+
+fn put_matrix(mut out: std.json.ObjectBuilder, value: Vec<Vec<f64>>) { put_kind(mut out, "matrix"); put_json(mut out, "value", value) }
+
+fn put_reduction(mut out: std.json.ObjectBuilder, work: Reduction, basis: Vec<Vec<f64>>) {
+    put_json(mut out, "rows", work.rows)
+    put_json(mut out, "pivots", work.pivots)
+    put_json(mut out, "free", work.free)
+    put_json(mut out, "width", work.width)
+    put_json(mut out, "basis", basis)
+}
+
+fn do_system(a: Vec<Vec<f64>>, b: Vec<f64>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let work = reduce_rows(a, as_column(b), true, 0.0, mut log, "Reduce [A | b], using pivots only in A.")?
+    put_kind(mut out, "system")
+    if impossible_row(work) is .Some(i) {
+        show(mut log, "Row ${i + 1} requires 0 = ${fraction_words(work.rows[i][work.width])}. No solution exists.", [work.rows[i].clone()].to_vec())
+        let quiet = unshown()
+        put_reduction(mut out, work, null_basis(work, mut quiet))
+        out.push("solution", text("none"))
+        out.push("value", std.json.Value.Null)
+        return
+    }
+    let x = pivot_values(work)
+    let many = !work.free.is_empty()
+    show(mut log, "${if many { "Set the free variables to 0. " } else { "" }}Read pivot variables from the last column: x = ${column_words(x)}", as_column(x))
+    let basis = null_basis(work, mut log)
+    if many { show(mut log, "Add any combination of these directions to the particular solution. Each parameter is independent.", flipped(basis)) }
+    put_reduction(mut out, work, basis)
+    out.push("solution", text(if many { "infinite" } else { "unique" }))
+    put_json(mut out, "value", x)
+}
+
+fn do_reduction(op: str, a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let work = reduce_rows(a, Vec.new<Vec<f64>>(), op != "ref", 0.0, mut log, if op == "ref" { "Create leading ones and clear entries below them." } else { "Create leading ones and clear entries below and above them." })?
+    let rank = work.pivots.len()
+    let columns = Vec.new<Vec<f64>>()
+    for row in a {
+        let line = Vec.new<f64>()
+        for j in work.pivots { line.push(row[j]) }
+        columns.push(line)
+    }
+    let quiet = unshown()
+    if op == "bases" {
+        show(mut log, "Use the nonzero reduced rows as a row basis.", work.rows.slice(0, rank))
+        show(mut log, "Use the pivot columns of the original A for a column basis.", if rank > 0 { columns.clone() } else { Vec.new<Vec<f64>>() })
+        null_basis(work, mut log)
+        say(mut log, "The null space has dimension ${work.width} − $rank = ${work.free.len()}.")
+    } else {
+        show(mut log, "${if op == "ref" { "REF has zeros below each pivot." } else { "RREF has a single 1 in each pivot column and zeros elsewhere." }} Count $rank nonzero rows.", work.rows)
+    }
+    put_kind(mut out, "reduction")
+    put_reduction(mut out, work, null_basis(work, mut quiet))
+    put_json(mut out, "columns", columns)
+}
+
+fn do_rank(a: Vec<Vec<f64>>, image: Option<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let (rows, columns) = (a.len(), a[0].len())
+    let rank = reduce_rows(a, Vec.new<Vec<f64>>(), false, 0.0, mut log, "Reduce A to count independent columns.")?.pivots.len()
+    say(mut log, "Rank = $rank. Nullity = $columns − $rank = ${columns - rank}.")
+    put_json(mut out, "nullity", columns - rank)
+    let .Some(value) = image else {
+        put_kind(mut out, "scalar")
+        put_json(mut out, "value", rank)
+        return
+    }
+    let (injective, onto) = (rank == columns, rank == rows)
+    show(mut log, "Compare rank with $columns columns and $rows rows. ${if injective { "Every column has a pivot, so one-to-one." } else { "Free variables prevent injectivity." }}${if onto { " Every row has a pivot, so onto." } else { " A missing row pivot prevents surjectivity." }}", as_column(value))
+    put_kind(mut out, "transform")
+    put_json(mut out, "value", value)
+    put_json(mut out, "rank", rank)
+    put_flag(mut out, "injective", injective)
+    put_flag(mut out, "onto", onto)
+}
+
+fn do_cramer(a: Vec<Vec<f64>>, b: Vec<f64>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let quiet = unshown()
+    let det = determinant(a, mut quiet)?
+    if det == 0.0 || rank_of(a)? < a.len() { fail problem("Cramer's rule needs a nonzero determinant. Use Solve Ax = b.") }
+    show(mut log, "${minor_words(a)?}det A = ${fraction_words(det)}. It is nonzero, so each variable is a determinant ratio.", a)
+    let determinants = Vec.new<f64>()
+    let value = Vec.new<f64>()
+    for j in 0..a.len() {
+        let replaced = with_column(a, j, b)
+        let d = determinant(replaced, mut quiet)?
+        determinants.push(d)
+        value.push(finite_entry(d / det)?)
+        show(mut log, "Replace column ${j + 1} by b. ${minor_words(replaced)?}det(A${j + 1}) = ${fraction_words(d)}", replaced)
+        say(mut log, "x${j + 1} = det(A${j + 1})/det(A) = (${fraction_words(d)})/(${fraction_words(det)}) = ${fraction_words(value[j])}")
+    }
+    put_kind(mut out, "cramer")
+    put(mut out, "det", det)
+    put_json(mut out, "determinants", determinants)
+    put_json(mut out, "value", value)
+}
+
+// Faddeev-LeVerrier for det(λI − A). The last B gives the inverse too.
+fn do_cayley(a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Characteristic polynomial")?
+    let b = mat_eye(n)
+    show(mut log, "Start with B0 = I. Find each coefficient of det(λI − A) from a trace.", b)
+    let coefficients = [1.0f64].to_vec()
+    for k in 1..(n + 1) {
+        let ab = product_of(a, b)?
+        let trace = trace_of(ab)
+        let c = finite_entry((0.0 - trace) / k.to_f64())?
+        show(mut log, "Multiply A by B${k - 1}. c$k = −tr(AB${k - 1})/$k = −(${fraction_words(trace)})/$k = ${fraction_words(c)}", ab)
+        coefficients.push(c)
+        if k < n {
+            for i in 0..n { ab[i][i] = finite_entry(ab[i][i] + c)? }
+            show(mut log, "B$k = AB${k - 1} + (${fraction_words(c)})I.", ab)
+            b = ab
+        }
+    }
+    let shown = powers_words(coefficients, "λ")
+    say(mut log, "Collect the coefficients in det(λI − A) = $shown. Substitute A for λ.")
+    let residual = matrix_polynomial(a, coefficients, mut log)?
+    let error: f64 = 0.0
+    for row in residual { error = std.f64.max(error, largest_size(row)) }
+    show(mut log, "Check p(A) = 0. Largest absolute residual ≈ ${fraction_words(error)}.", residual)
+    let last = coefficients[n]
+    put_kind(mut out, "characteristic")
+    put_json(mut out, "coefficients", coefficients)
+    out.push("polynomial", text(shown))
+    out.push("matrixPolynomial", text(powers_words(coefficients, "A")))
+    put_json(mut out, "residual", residual)
+    put(mut out, "residualSize", error)
+    if last == 0.0 || rank_of(a)? < n || error > std.f64.abs(last) * 1e-8 { out.push("inverse", std.json.Value.Null); return }
+    let inverse = b.clone()
+    for i in 0..n { for j in 0..n { inverse[i][j] = finite_entry((0.0 - b[i][j]) / last)? } }
+    let formula = "−(${powers_words(coefficients.slice(0, n), "A")}) / (${fraction_words(last)})"
+    show(mut log, "Factor A from the nonconstant terms. Divide by the negative constant to get A⁻¹ = $formula.", inverse)
+    put_json(mut out, "inverse", inverse)
+    out.push("inverseFormula", text(formula))
+}
+
+fn do_polynomial(a: Vec<Vec<f64>>, typed: str, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let words = space_words(typed)
+    if words.is_empty() || words.len() > 13 { fail problem("Enter 1 to 13 coefficients, highest power first.") }
+    let coefficients = Vec.new<f64>()
+    for word in words { coefficients.push(typed_number(word, "Coefficient")?) }
+    let value = matrix_polynomial(a, coefficients, mut log)?
+    let shown = powers_words(coefficients, "A")
+    show(mut log, "The final Y is p(A) = $shown.", value)
+    put_kind(mut out, "polynomial")
+    out.push("matrixPolynomial", text(shown))
+    put_json(mut out, "value", value)
+}
+
+fn do_power(a: Vec<Vec<f64>>, typed: str, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Matrix power")?
+    let exponent = typed_number(typed, "Exponent")?
+    if exponent != std.f64.floor(exponent) || std.f64.abs(exponent) > 100.0 { fail problem("Exponent must be an integer between -100 and 100.") }
+    let base = if exponent < 0.0 { shown_inverse(a, "A", mut log)? } else { a.clone() }
+    let left = std.f64.abs(exponent).to_i64()
+    let value = mat_eye(n)
+    let bits = if left == 0 { "0" } else { "" }
+    let rest = left
+    while rest > 0 { bits = "${rest % 2}$bits"; rest = rest / 2 }
+    show(mut log, "Start with Y = I and base ${if exponent < 0.0 { "A⁻¹" } else { "A" }}. Use the binary digits of $left ($bits) from right to left.", value)
+    while left > 0 {
+        if left % 2 == 1 {
+            value = product_of(value, base)?
+            show(mut log, "The current bit is 1. Multiply Y by the current base.", value)
+        }
+        if left > 1 {
+            base = product_of(base, base)?
+            show(mut log, "Square the base for the next binary digit.", base)
+        }
+        left = left / 2
+    }
+    show(mut log, "The accumulated product gives A^(${number_words(exponent)}).", value)
+    put_matrix(mut out, value)
+    put(mut out, "degree", exponent)
+}
+
+fn do_similarity(a: Vec<Vec<f64>>, typed: str, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Change of basis")?
+    let basis = read_matrix(typed, "Basis B", 12, 12)?
+    if square_size(basis, "Basis B")? != n { fail problem("A and B must be the same size.") }
+    let inverse = shown_inverse(basis, "B", mut log)?
+    let images = product_of(a, basis)?
+    show(mut log, "Apply A to each new basis vector to form AB.", images)
+    let value = product_of(inverse, images)?
+    show(mut log, "Multiply AB on the left by B⁻¹ to express each image in the new basis.", value)
+    put_matrix(mut out, value)
+}
+
+@derive(std.Json)
+struct Eigenspace { lambda: f64, count: u64, basis: Vec<Vec<f64>> }
+
+fn do_diagonal(a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Eigenvalues")?
+    let scale: f64 = 0.0
+    for row in a { scale = std.f64.max(scale, largest_size(row)) }
+    let close = scale * 1e-9
+    let groups = Vec.new<Eigenspace>()
+    show(mut log, "Solve det(λI − A) = 0 for the eigenvalues.", a)
+    for z in eigenvalues(a, mut log)? {
+        if std.f64.abs(z.im) > close { fail problem("Non-real eigenvalues. Use Eigenvalues for complex roots. Diagonalization here uses real vectors.") }
+        let known = false
+        for i in 0..groups.len() { if !known && std.f64.abs(groups[i].lambda - z.re) <= close { groups[i].count += 1; known = true } }
+        if known { continue }
+        let shifted = a.clone()
+        for i in 0..n { shifted[i][i] = shifted[i][i] - z.re }
+        let work = reduce_rows(shifted, Vec.new<Vec<f64>>(), true, close, mut log, "For λ = ${fraction_words(z.re)}, solve (A − λI)v = 0.")?
+        let basis = null_basis(work, mut log)
+        if basis.is_empty() { fail problem("Could not resolve this eigenspace numerically.") }
+        groups.push(Eigenspace { lambda: z.re, count: 1, basis })
+    }
+    let vectors = Vec.new<Vec<f64>>()
+    let values = Vec.new<f64>()
+    for group in groups {
+        if group.basis.len() > group.count { fail problem("Eigenvalues are too close to separate reliably.") }
+        for v in group.basis { vectors.push(v.clone()); values.push(group.lambda) }
+    }
+    put_kind(mut out, "diagonal")
+    put_json(mut out, "groups", groups)
+    if vectors.len() < n {
+        say(mut log, "Only ${vectors.len()} independent eigenvectors for $n columns. No diagonalization exists.")
+        return
+    }
+    let p = flipped(vectors)
+    let d = diagonal_matrix(values)
+    show(mut log, "Stack independent eigenvectors as columns of P.", p)
+    show(mut log, "Put their eigenvalues in the same order on D. Then AP = PD.", d)
+    let inverse = shown_inverse(p, "P", mut log)?
+    show(mut log, "Multiply AP = PD by P⁻¹ on the left to obtain P⁻¹AP = D.", d)
+    put_json(mut out, "p", p)
+    put_json(mut out, "d", d)
+    put_json(mut out, "inverse", inverse)
+}
+
+fn do_lu(a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "LU factorization")?
+    let p = mat_eye(n)
+    let l = mat_eye(n)
+    let u = a.clone()
+    show(mut log, "Start with U = A and P = L = I. Pivot on the largest magnitude in each remaining column.", a)
+    for k in 0..n {
+        let pivot = k
+        for i in (k + 1)..n { if std.f64.abs(u[i][k]) > std.f64.abs(u[pivot][k]) { pivot = i } }
+        if u[pivot][k] == 0.0 { continue }
+        if pivot != k {
+            p.swap(k, pivot)
+            u.swap(k, pivot)
+            for j in 0..k {
+                let held = l[k][j]
+                l[k][j] = l[pivot][j]
+                l[pivot][j] = held
+            }
+            show(mut log, "Swap rows ${k + 1} and ${pivot + 1} in U and P and swap the previous multipliers in L.", u)
+        }
+        for i in (k + 1)..n {
+            let factor = u[i][k] / u[k][k]
+            l[i][k] = factor
+            u[i][k] = 0.0
+            for j in (k + 1)..n { u[i][j] = finite_entry(u[i][j] - factor * u[k][j])? }
+            if factor != 0.0 { show(mut log, "L[${i + 1},${k + 1}] = U[${i + 1},${k + 1}] / U[${k + 1},${k + 1}] = ${fraction_words(factor)}. Subtract this multiple of R${k + 1} from R${i + 1}.", u) }
+        }
+    }
+    show(mut log, "Collect the row permutations in P.", p)
+    show(mut log, "Place the elimination multipliers below the unit diagonal of L.", l)
+    show(mut log, "The remaining upper triangular matrix is U, giving PA = LU.", u)
+    put_kind(mut out, "lu")
+    put_json(mut out, "p", p)
+    put_json(mut out, "l", l)
+    put_json(mut out, "u", u)
+}
+
+fn do_adjugate(a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Cofactors")?
+    let quiet = unshown()
+    let minors = mat_zeros(n, n)
+    let signed = mat_zeros(n, n)
+    for i in 0..n {
+        for j in 0..n {
+            let rest = without(a, i, j)
+            minors[i][j] = if n == 1 { 1.0 } else { determinant(rest, mut quiet)? }
+            signed[i][j] = clean_zero(if (i + j) % 2 == 1 { 0.0 - minors[i][j] } else { minors[i][j] })
+            show(mut log, "Delete row ${i + 1} and column ${j + 1}. ${minor_words(rest)?}Minor = ${fraction_words(minors[i][j])}. Apply (−1)^${i + j + 2} to obtain cofactor ${fraction_words(signed[i][j])}.", rest)
+        }
+    }
+    let value = flipped(signed)
+    show(mut log, "Assemble the signed cofactors in their original positions.", signed)
+    show(mut log, "Transpose the cofactor matrix to obtain adj(A).", value)
+    put_kind(mut out, "adjugate")
+    put_json(mut out, "minors", minors)
+    put_json(mut out, "signed", signed)
+    put_json(mut out, "value", value)
+    put(mut out, "det", determinant(a, mut quiet)?)
+}
+
+// Jacobi rotations make the symmetric part diagonal. The rest of A adds nothing to bᵀAb.
+fn do_quadratic(a: Vec<Vec<f64>>, b: Vec<f64>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let n = square_size(a, "Quadratic form")?
+    let symmetric = a.clone()
+    for i in 0..n { for j in 0..n { symmetric[i][j] = (a[i][j] + a[j][i]) / 2.0 } }
+    show(mut log, "The skew part contributes zero. Form S = (A + Aᵀ)/2.", symmetric)
+    let q = mat_eye(n)
+    let d = symmetric.clone()
+    let scale: f64 = 0.0
+    for row in d { scale = std.f64.max(scale, largest_size(row)) }
+    for round in 0..(100 * n * n) {
+        let p: u64 = 0
+        let r: u64 = 0
+        let most: f64 = 0.0
+        for i in 0..n { for j in (i + 1)..n { if std.f64.abs(d[i][j]) > most { most = std.f64.abs(d[i][j]); p = i; r = j } } }
+        if most <= 1e-14 * scale { break }
+        let angle = std.f64.atan2(2.0 * d[p][r], d[r][r] - d[p][p]) / 2.0
+        let c = std.f64.cos(angle)
+        let s = std.f64.sin(angle)
+        for i in 0..n {
+            let (x, y) = (q[i][p], q[i][r])
+            q[i][p] = c * x - s * y
+            q[i][r] = s * x + c * y
+            let (v, w) = (d[i][p], d[i][r])
+            d[i][p] = c * v - s * w
+            d[i][r] = s * v + c * w
+        }
+        for i in 0..n {
+            let (v, w) = (d[p][i], d[r][i])
+            d[p][i] = c * v - s * w
+            d[r][i] = s * v + c * w
+        }
+        d[p][r] = 0.0
+        d[r][p] = 0.0
+        if log.on { show(mut log, "Rotate axes ${p + 1} and ${r + 1} by θ = ½ atan2(2Dᵢⱼ, Dⱼⱼ − Dᵢᵢ) ≈ ${fraction_words(angle)} rad. D ← JᵀDJ zeros that pair.", d) }
+    }
+    let values = Vec.new<f64>()
+    let positive: u64 = 0
+    let negative: u64 = 0
+    let low = std.f64.INFINITY
+    let high = 0.0 - low
+    for i in 0..n {
+        let v = if std.f64.abs(d[i][i]) < 1e-12 * scale { 0.0 } else { d[i][i] }
+        if v > 0.0 { positive += 1 }
+        if v < 0.0 { negative += 1 }
+        low = std.f64.min(low, v)
+        high = std.f64.max(high, v)
+        values.push(v)
+    }
+    let kind = if positive > 0 && negative > 0 { "Indefinite" } else if positive + negative == 0 { "Zero form" }
+        else { "${if positive > 0 { "Positive" } else { "Negative" }} ${if positive + negative == n { "definite" } else { "semidefinite" }}" }
+    let settled = diagonal_matrix(values)
+    show(mut log, "Read the diagonal of QᵀSQ. $positive positive and $negative negative values give the classification ${std.text.lower(kind)}. Unit-sphere extrema are ${fraction_words(low)} and ${fraction_words(high)}.", settled)
+    let image = Vec.new<f64>()
+    for row in symmetric { image.push(dot(row, b)) }
+    let value = product_of([b.clone()].to_vec(), as_column(image))?[0][0]
+    show(mut log, "Compute Sb = ${column_words(image)}.", as_column(image))
+    say(mut log, "bᵀSb = ${products(b, image)} = ${fraction_words(value)}.")
+    put_kind(mut out, "quadratic")
+    put_json(mut out, "symmetric", symmetric)
+    put_json(mut out, "q", q)
+    put_json(mut out, "d", settled)
+    put(mut out, "value", value)
+    out.push("classification", text(kind))
+    put_json(mut out, "values", values)
+    put_json(mut out, "pos", positive)
+    put_json(mut out, "neg", negative)
+}
+
+fn do_least(a: Vec<Vec<f64>>, b: Vec<f64>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let work = reduce_rows(a, Vec.new<Vec<f64>>(), true, 0.0, mut log, "Find the pivot columns for an independent design matrix.")?
+    let x = Vec.filled<f64>(work.width, 0.0)
+    if !work.pivots.is_empty() {
+        let design = Vec.new<Vec<f64>>()
+        for row in a {
+            let line = Vec.new<f64>()
+            for j in work.pivots { line.push(row[j]) }
+            design.push(line)
+        }
+        show(mut log, "Take original columns ${places(work.pivots)} and factor them as QR.", design)
+        let parts = orthogonal_columns(design, mut log)?
+        let right = Vec.new<f64>()
+        for column in flipped(parts.q) { right.push(dot(column, b)) }
+        let fit = reduce_rows(parts.r, as_column(right), true, 0.0, mut log, "Solve Rw = Qᵀb = ${column_words(right)} for the independent coefficients.")?
+        if !fit.free.is_empty() { fail problem("Cannot resolve the least squares coefficients.") }
+        let weights = pivot_values(fit)
+        for i in 0..work.pivots.len() { x[work.pivots[i]] = weights[i] }
+    }
+    let projection = Vec.new<f64>()
+    let residual = Vec.new<f64>()
+    for i in 0..a.len() {
+        projection.push(finite_entry(dot(a[i], x))?)
+        residual.push(b[i] - projection[i])
+    }
+    let error = vector_length(residual)
+    let quiet = unshown()
+    let basis = null_basis(work, mut quiet)
+    show(mut log, "Set unused coefficients to zero. One minimizing x = ${column_words(x)}", as_column(x))
+    if !basis.is_empty() { show(mut log, "Adding any combination of these null vectors keeps Ax fixed.", flipped(basis)) }
+    show(mut log, "Project b onto the column space: Ax = ${column_words(projection)}", as_column(projection))
+    show(mut log, "Subtract Ax from b. The residual length is √(${products(residual, residual)}) ≈ ${fraction_words(error)}", as_column(residual))
+    put_kind(mut out, "least")
+    put_json(mut out, "x", x)
+    put_json(mut out, "projection", projection)
+    put_json(mut out, "residual", residual)
+    put(mut out, "residualSize", error)
+    put_json(mut out, "basis", basis)
+}
+
+fn do_geometry(a: Vec<Vec<f64>>, b: Vec<f64>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    if a[0].len() != 1 { fail problem("Use one column for vector A.") }
+    let v = flipped(a)[0].clone()
+    let length = vector_length(v)
+    let other = vector_length(b)
+    if length == 0.0 || other == 0.0 { fail problem("An angle needs two nonzero vectors.") }
+    let unit = Vec.new<f64>()
+    let direction = Vec.new<f64>()
+    for i in 0..v.len() { unit.push(v[i] / length); direction.push(b[i] / other) }
+    let cosine = clamp(dot(unit, direction), -1.0, 1.0)
+    let angle = std.f64.acos(cosine) * 180.0 / std.f64.PI
+    let projection = poly_scale(unit, dot(unit, b))
+    let difference = Vec.new<f64>()
+    for i in 0..v.len() { difference.push(v[i] - b[i]) }
+    let distance = vector_length(difference)
+    let along = dot(v, b)
+    say(mut log, "A · b = ${products(v, b)} = ${fraction_words(along)}")
+    say(mut log, "‖A‖ = √(${products(v, v)}) ≈ ${fraction_words(length)}\n‖b‖ = √(${products(b, b)}) ≈ ${fraction_words(other)}")
+    say(mut log, "θ = arccos((${fraction_words(along)})/(${fraction_words(length)} × ${fraction_words(other)})) ≈ ${fraction_words(angle)}°.")
+    show(mut log, "A − b = ${column_words(difference)}. Its length is ${fraction_words(distance)}.", as_column(difference))
+    show(mut log, "Project b onto A using ((A · b)/‖A‖²)A = ${column_words(projection)}", as_column(projection))
+    put_kind(mut out, "geometry")
+    put(mut out, "length", length)
+    put(mut out, "other", other)
+    put(mut out, "dot", along)
+    put(mut out, "distance", distance)
+    put(mut out, "angle", angle)
+    put_flag(mut out, "orthogonal", std.f64.abs(cosine) < 1e-12)
+    put_json(mut out, "projection", projection)
+}
+
+fn do_trace(a: Vec<Vec<f64>>, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    square_size(a, "Trace")?
+    show(mut log, "Add the main diagonal from top left to bottom right.", a)
+    let sum: f64 = 0.0
+    for i in 0..a.len() {
+        let before = sum
+        sum += a[i][i]
+        show(mut log, "Include A[${i + 1},${i + 1}]: ${fraction_words(before)} + (${fraction_words(a[i][i])}) = ${fraction_words(sum)}", [a[i].clone()].to_vec())
+    }
+    put_kind(mut out, "scalar")
+    put(mut out, "value", sum)
+}
+
+// Add, subtract, multiply and transpose work entry by entry.
+fn do_entries(op: str, a: Vec<Vec<f64>>, typed: str, mut log: Working, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let right = if op == "transpose" { a.clone() } else { read_matrix(typed, "Matrix B", 12, 12)? }
+    let value = if op == "multiply" { product_of(a, right)? } else if op == "transpose" { flipped(a) } else { a.clone() }
+    let columns = flipped(right)
+    if op == "add" || op == "subtract" {
+        if a.len() != right.len() || a[0].len() != right[0].len() { fail problem("Matrix addition requires A (${a.len()}x${a[0].len()}) and B (${right.len()}x${right[0].len()}) to have the same dimensions.") }
+        for i in 0..a.len() { for j in 0..a[0].len() { value[i][j] = clean_zero(if op == "add" { a[i][j] + right[i][j] } else { a[i][j] - right[i][j] }) } }
+    }
+    show(mut log, match op { "multiply" => "Pair each row of A with each column of B.", "transpose" => "Move row i to column i.", _ => "Combine entries at matching positions." }, a)
+    for i in 0..value.len() {
+        let lines = Vec.new<str>()
+        for j in 0..value[i].len() {
+            let formula = match op {
+                "multiply" => products(a[i], columns[j]),
+                "transpose" => "A[${j + 1},${i + 1}]",
+                _ => "${fraction_words(a[i][j])}${if op == "add" { " + " } else { " − " }}(${fraction_words(right[i][j])})"
+            }
+            lines.push("C[${i + 1},${j + 1}] = $formula = ${fraction_words(value[i][j])}")
+        }
+        show(mut log, std.text.join(lines, "\n"), value.slice(0, i + 1))
+    }
+    put_matrix(mut out, value)
+}
+
+fn matrix_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let op = read_text(root, "op")
+    let typed = read_text(params, "b")
+    let a = read_matrix(read_text(params, "a"), "Matrix A", 12, 12)?
+    let log = Working { on: true, steps: Vec.new<WorkStep>() }
+    let out = std.json.object()
+    match op {
+        "system" => do_system(a, typed_vector(params, a.len())?, mut log, mut out)?,
+        "ref" | "rref" | "bases" => do_reduction(op, a, mut log, mut out)?,
+        "inverse" => {
+            let value = inverse_of(a, mut log, "Append I to A. Apply every row operation to both blocks.")?
+            show(mut log, "The left block is I. The same operations turned I into A⁻¹ on the right.", value)
+            put_matrix(mut out, value)
+        },
+        "cramer" => { square_size(a, "Cramer's rule")?; do_cramer(a, typed_vector(params, a.len())?, mut log, mut out)? },
+        "rank" => do_rank(a, .None, mut log, mut out)?,
+        "transform" => {
+            let x = typed_vector(params, a[0].len())?
+            let image = Vec.new<f64>()
+            for i in 0..a.len() {
+                image.push(finite_entry(dot(a[i], x))?)
+                show(mut log, "T(b)[${i + 1}] = ${products(a[i], x)} = ${fraction_words(image[i])}", [a[i].clone()].to_vec())
+            }
+            do_rank(a, .Some(image), mut log, mut out)?
+        },
+        "similarity" => do_similarity(a, typed, mut log, mut out)?,
+        "cayley" => do_cayley(a, mut log, mut out)?,
+        "polynomial" => do_polynomial(a, typed, mut log, mut out)?,
+        "power" => do_power(a, typed, mut log, mut out)?,
+        "eigenvalues" => {
+            square_size(a, "Eigenvalues")?
+            show(mut log, "Solve det(λI − A) = 0 for the eigenvalues.", a)
+            let values = eigenvalues(a, mut log)?
+            say(mut log, "${if a.len() == 1 { "The single entry is the eigenvalue. " } else { "" }}The roots, including multiplicities, are ${root_words(values)}.")
+            put_kind(mut out, "eigenvalues")
+            put_json(mut out, "value", values)
+        },
+        "diagonal" => do_diagonal(a, mut log, mut out)?,
+        "quadratic" => { square_size(a, "Quadratic form")?; do_quadratic(a, typed_vector(params, a.len())?, mut log, mut out)? },
+        "lu" => do_lu(a, mut log, mut out)?,
+        "qr" => {
+            show(mut log, "Orthogonalize the columns from left to right using Gram-Schmidt.", a)
+            let parts = orthogonal_columns(a, mut log)?
+            put_kind(mut out, "qr")
+            put_json(mut out, "orthogonal", parts.u)
+            put_json(mut out, "q", parts.q)
+            put_json(mut out, "r", parts.r)
+        },
+        "least" => do_least(a, typed_vector(params, a.len())?, mut log, mut out)?,
+        "geometry" => do_geometry(a, typed_vector(params, a.len())?, mut log, mut out)?,
+        "determinant" => {
+            show(mut log, "Use scaled pivots to make A upper triangular. Each row swap changes the sign.", a)
+            put_kind(mut out, "scalar")
+            put(mut out, "value", determinant(a, mut log)?)
+        },
+        "adjugate" => do_adjugate(a, mut log, mut out)?,
+        "trace" => do_trace(a, mut log, mut out)?,
+        "add" | "subtract" | "multiply" | "transpose" => do_entries(op, a, typed, mut log, mut out)?,
+        _ => fail problem("Choose a valid matrix operation.")
+    }
+    put_json(mut out, "walkthrough", log.steps)
+    std.json.encode(out.finish())
+}
+
+@export("matrix_tool")
+pub fn matrix_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = matrix_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}
+
+test "matrix words" {
+    assert fraction_words(1.0 / 3.0) == "1/3" && fraction_words(-2.5) == "-5/2" && fraction_words(2.0000000000000004) == "2" && fraction_words(std.f64.PI) == "3.141593"
+    assert powers_words([1.0f64, -1.0, 0.0, 2.0].to_vec(), "A") == "A³ − A² + 2I"
+    assert (rank_of([[1.0f64, 2.0].to_vec(), [2.0f64, 4.0].to_vec()].to_vec()) ?? 0) == 1
+}

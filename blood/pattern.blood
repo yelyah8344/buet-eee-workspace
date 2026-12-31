@@ -1,0 +1,433 @@
+namespace planner
+
+// A small regular expression matcher for reading typed requests. It follows the browser's rules for the parts used here:
+// groups, names, classes, lazy and counted repeats, look-ahead and look-behind, and the flags i and s. Places are byte places.
+
+enum StepKind { Letter, Any, OneOf, Split, Jump, Save, Start, End, Edge, NoEdge, Look, Moved, Done }
+struct Step { kind: StepKind, a: u64, b: u64 }
+struct LetterSet { from: Vec<u32>, to: Vec<u32>, letters: bool, marks: bool, spaces: bool, solid: bool, other: bool }
+struct GroupName { name: str, index: u64 }
+struct Pattern { steps: Vec<Step>, sets: Vec<LetterSet>, names: Vec<GroupName>, slots: u64, fold: bool, lines: bool, guarded: bool }
+struct Trail { resume: bool, at: u64, pos: u64, old: i64 }
+struct Match { text: str, spans: Vec<i64>, names: Vec<GroupName> }
+
+fn step(kind: StepKind, a: u64, b: u64) -> Step { Step { kind: kind.clone(), a, b } }
+fn fold_scalar(c: u32) -> u32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+fn word_scalar(s: str, at: u64) -> bool { at < s.len() && (letter_byte(s.byte(at)) || digit_byte(s.byte(at)) || s.byte(at) == 95) }
+fn edge_at(s: str, at: u64) -> bool { (at > 0 && word_scalar(s, at - 1)) != word_scalar(s, at) }
+
+fn space_scalar(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+fn add_range(mut set: LetterSet, from: u32, to: u32) { set.from.push(from); set.to.push(to) }
+
+// \d \w \s \D \W \S and \p{L} \p{M} \p{N}. Returns false for a plain escaped character.
+fn add_kind(mut set: LetterSet, src: str, at: u64) -> bool {
+    match src.byte(at) {
+        100 => { add_range(mut set, 48, 57); true },
+        119 => { add_range(mut set, 48, 57); add_range(mut set, 65, 90); add_range(mut set, 97, 122); add_range(mut set, 95, 95); true },
+        68 => { add_range(mut set, 0, 47); add_range(mut set, 58, 0x10ffff); true },
+        87 => { add_range(mut set, 0, 47); add_range(mut set, 58, 64); add_range(mut set, 91, 94); add_range(mut set, 96, 96); add_range(mut set, 123, 0x10ffff); true },
+        115 => { set.spaces = true; true },
+        83 => { set.solid = true; true },
+        112 => {
+            let kind = src.byte(at + 2)
+            if kind == 76 { set.letters = true } else if kind == 77 { set.marks = true } else {
+                add_range(mut set, 48, 57)
+                // Bangla and other Indic digits sit at the same place in their blocks.
+                for block in 0..10 { let start = (0x0966 + block * 128).to_u32(); add_range(mut set, start, start + 9) }
+                add_range(mut set, 0x0660, 0x0669)
+                add_range(mut set, 0x06f0, 0x06f9)
+                add_range(mut set, 0x00b2, 0x00b3)
+                add_range(mut set, 0x00b9, 0x00b9)
+                add_range(mut set, 0x00bc, 0x00be)
+                add_range(mut set, 0x2070, 0x2079)
+                add_range(mut set, 0x2080, 0x2089)
+                add_range(mut set, 0x2150, 0x2189)
+            }
+            true
+        },
+        _ => false
+    }
+}
+
+fn escape_end(src: str, at: u64) -> u64 { if src.byte(at + 1) == 112 { at + 5 } else { at + 2 } }
+
+fn escaped_scalar(src: str, at: u64) -> u32 {
+    match src.byte(at) { 110 => 10, 114 => 13, 116 => 9, 118 => 11, 102 => 12, _ => std.text.scalar_at(src, at) }
+}
+
+fn set_end(src: str, at: u64) -> u64 {
+    let i = at + 1
+    while src.byte(i) != 93 { i = if src.byte(i) == 92 { escape_end(src, i) } else { i + 1 } }
+    i + 1
+}
+
+fn read_set(src: str, at: u64) -> LetterSet {
+    let end = set_end(src, at) - 1
+    let other = src.byte(at + 1) == 94
+    let set = LetterSet { from: Vec.new<u32>(), to: Vec.new<u32>(), letters: false, marks: false, spaces: false, solid: false, other }
+    let i = if other { at + 2 } else { at + 1 }
+    while i < end {
+        let first: u32 = 0
+        if src.byte(i) == 92 {
+            let next = escape_end(src, i)
+            if add_kind(mut set, src, i + 1) { i = next; continue }
+            first = escaped_scalar(src, i + 1)
+            i = next
+        } else { first = std.text.scalar_at(src, i); i += std.text.scalar_len(src.byte(i)) }
+        if i + 1 < end && src.byte(i) == 45 {
+            i += 1
+            if src.byte(i) == 92 { add_range(mut set, first, escaped_scalar(src, i + 1)); i = escape_end(src, i); continue }
+            add_range(mut set, first, std.text.scalar_at(src, i))
+            i += std.text.scalar_len(src.byte(i))
+        } else { add_range(mut set, first, first) }
+    }
+    set
+}
+
+fn set_has(set: LetterSet, c: u32) -> bool {
+    for i in 0..set.from.len() { if c >= set.from[i] && c <= set.to[i] { return true } }
+    if set.spaces && space_scalar(c) { return true }
+    if set.solid && !space_scalar(c) { return true }
+    if !set.letters && !set.marks { return false }
+    if c < 128 { return set.letters && letter_byte(c.to_u8()) }
+    let sign = std.text.decode_char(std.text.from_scalar(c), 0).c
+    if std.text.mark_kind(sign) is .Some(_) { set.marks } else { set.letters && std.text.is_alphabetic(sign) }
+}
+
+// Where the piece that starts here ends, before any repeat sign.
+fn piece_end(src: str, at: u64) -> u64 {
+    let b = src.byte(at)
+    if b == 92 { return escape_end(src, at) }
+    if b == 91 { return set_end(src, at) }
+    if b != 40 { return at + std.text.scalar_len(b) }
+    let depth: u64 = 0
+    let i = at
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == 92 { i = escape_end(src, i); continue }
+        if c == 91 { i = set_end(src, i); continue }
+        if c == 40 { depth += 1 }
+        if c == 41 { depth -= 1; if depth == 0 { return i + 1 } }
+        i += 1
+    }
+    i
+}
+
+// The number of the group that opens here, counting from 1.
+fn group_number(src: str, at: u64) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    while i <= at {
+        let c = src.byte(i)
+        if c == 92 { i = escape_end(src, i); continue }
+        if c == 91 { i = set_end(src, i); continue }
+        if c == 40 && (src.byte(i + 1) != 63 || (src.byte(i + 2) == 60 && src.byte(i + 3) != 61 && src.byte(i + 3) != 33)) { count += 1 }
+        i += 1
+    }
+    count
+}
+
+fn add_choices(mut out: Pattern, src: str, from: u64, to: u64) {
+    let i = from
+    while i < to && src.byte(i) != 124 { i = piece_end(src, i) }
+    if i >= to { add_pieces(mut out, src, from, to); return }
+    let split = out.steps.len()
+    out.steps.push(step(.Split, split + 1, 0))
+    add_pieces(mut out, src, from, i)
+    let jump = out.steps.len()
+    out.steps.push(step(.Jump, 0, 0))
+    out.steps[split].b = out.steps.len()
+    add_choices(mut out, src, i + 1, to)
+    out.steps[jump].a = out.steps.len()
+}
+
+fn add_piece(mut out: Pattern, src: str, at: u64, end: u64) {
+    match src.byte(at) {
+        46 => { out.steps.push(step(.Any, 0, 0)) },
+        94 => { out.steps.push(step(.Start, 0, 0)) },
+        36 => { out.steps.push(step(.End, 0, 0)) },
+        91 => { out.sets.push(read_set(src, at)); out.steps.push(step(.OneOf, out.sets.len() - 1, 0)) },
+        92 => {
+            let b = src.byte(at + 1)
+            if b == 98 || b == 66 { out.steps.push(step(if b == 98 { .Edge } else { .NoEdge }, 0, 0)); return }
+            let set = LetterSet { from: Vec.new<u32>(), to: Vec.new<u32>(), letters: false, marks: false, spaces: false, solid: false, other: false }
+            if add_kind(mut set, src, at + 1) { out.sets.push(set); out.steps.push(step(.OneOf, out.sets.len() - 1, 0)) }
+            else { out.steps.push(step(.Letter, escaped_scalar(src, at + 1).to_u64(), 0)) }
+        },
+        40 => {
+            if src.byte(at + 1) != 63 {
+                let slot = group_number(src, at) * 2
+                out.steps.push(step(.Save, slot, 0))
+                add_choices(mut out, src, at + 1, end - 1)
+                out.steps.push(step(.Save, slot + 1, 0))
+                return
+            }
+            let mark = src.byte(at + 2)
+            if mark == 58 { add_choices(mut out, src, at + 3, end - 1); return }
+            if mark == 60 && src.byte(at + 3) != 61 && src.byte(at + 3) != 33 {
+                let close = text_place(src, ">", at) ?? at
+                let index = group_number(src, at)
+                out.names.push(GroupName { name: src[(at + 3)..close].clone(), index })
+                out.steps.push(step(.Save, index * 2, 0))
+                add_choices(mut out, src, close + 1, end - 1)
+                out.steps.push(step(.Save, index * 2 + 1, 0))
+                return
+            }
+            // 0 ahead, 1 not ahead, 2 behind, 3 not behind
+            let behind = mark == 60
+            let sign = src.byte(if behind { at + 3 } else { at + 2 })
+            let look = out.steps.len()
+            out.steps.push(step(.Look, 0, (if behind { 2 } else { 0 }) + (if sign == 33 { 1 } else { 0 })))
+            add_choices(mut out, src, if behind { at + 4 } else { at + 3 }, end - 1)
+            out.steps.push(step(.Done, 0, 0))
+            out.steps[look].a = out.steps.len()
+        },
+        _ => {
+            let c = std.text.scalar_at(src, at)
+            out.steps.push(step(.Letter, (if out.fold { fold_scalar(c) } else { c }).to_u64(), 0))
+        }
+    }
+}
+
+fn add_pieces(mut out: Pattern, src: str, from: u64, to: u64) {
+    let i = from
+    while i < to {
+        let end = piece_end(src, i)
+        let least: u64 = 1
+        let most: u64 = 1
+        let next = end
+        if end < to {
+            let b = src.byte(end)
+            if b == 42 { least = 0; most = 0; next = end + 1 }
+            if b == 43 { most = 0; next = end + 1 }
+            if b == 63 { least = 0; next = end + 1 }
+            if b == 123 {
+                next = (text_place(src, "}", end) ?? end) + 1
+                let inside = src[(end + 1)..(next - 1)].clone()
+                let counts = inside.split(",")
+                least = (decimal_number(counts[0]) ?? 0.0).to_u64()
+                most = if counts.len() == 1 { least } else { (decimal_number(counts[1]) ?? 0.0).to_u64() }
+            }
+        }
+        let lazy = next > end && next < to && src.byte(next) == 63
+        for _ in 0..least { add_piece(mut out, src, i, end) }
+        if most == 0 {
+            // A repeat without an upper limit. Our own patterns always take at least one letter in the piece;
+            // a guarded one may not, so there each round has to move on or the repeat ends.
+            let split = out.steps.len()
+            out.steps.push(step(.Split, 0, 0))
+            let guard = out.guarded && src.byte(i) == 40
+            let slot = out.slots
+            if guard { out.slots += 1; out.steps.push(step(.Save, slot, 0)) }
+            add_piece(mut out, src, i, end)
+            if guard { out.steps.push(step(.Moved, slot, 0)) }
+            out.steps.push(step(.Jump, split, 0))
+            point_split(mut out, split, lazy)
+        } else {
+            let splits = Vec.new<u64>()
+            for _ in least..most {
+                splits.push(out.steps.len())
+                out.steps.push(step(.Split, 0, 0))
+                add_piece(mut out, src, i, end)
+            }
+            for split in splits { point_split(mut out, split, lazy) }
+        }
+        i = if lazy { next + 1 } else { next }
+    }
+}
+
+fn point_split(mut out: Pattern, split: u64, lazy: bool) {
+    let after = out.steps.len()
+    out.steps[split].a = if lazy { after } else { split + 1 }
+    out.steps[split].b = if lazy { split + 1 } else { after }
+}
+
+fn pattern(src: str, flags: str) -> Pattern {
+    let out = Pattern { steps: Vec.new<Step>(), sets: Vec.new<LetterSet>(), names: Vec.new<GroupName>(), slots: 0, fold: flags.contains("i"), lines: flags.contains("s"), guarded: flags.contains("u") }
+    out.slots = if src.is_empty() { 2 } else { group_number(src, src.len() - 1) * 2 + 2 }
+    add_choices(mut out, src, 0, src.len())
+    out.steps.push(step(.Done, 0, 0))
+    out
+}
+
+// Runs the steps from one place. Returns where the match ends, or -1. With `exact` set it must end there.
+fn run_steps(p: Pattern, s: str, first: u64, from: u64, exact: i64, mut spans: Vec<i64>) -> i64 {
+    let trail = Vec.new<Trail>()
+    let (at, pos) = (first, from)
+    loop {
+        let now = p.steps[at]
+        let good = true
+        match now.kind {
+            .Done => { if exact < 0 || pos.to_i64() == exact { return pos.to_i64() }; good = false },
+            .Jump => { at = now.a },
+            .Split => { trail.push(Trail { resume: true, at: now.b, pos, old: 0 }); at = now.a },
+            .Save => { trail.push(Trail { resume: false, at: now.a, pos: 0, old: spans[now.a] }); spans[now.a] = pos.to_i64(); at += 1 },
+            .Start => { good = pos == 0; at += 1 },
+            .End => { good = pos == s.len(); at += 1 },
+            .Edge => { good = edge_at(s, pos); at += 1 },
+            .NoEdge => { good = !edge_at(s, pos); at += 1 },
+            .Moved => { good = spans[now.a] != pos.to_i64(); at += 1 },
+            .Look => {
+                let found = false
+                if now.b < 2 { found = run_steps(p, s, at + 1, pos, -1, mut spans) >= 0 } else {
+                    let back = pos + 1
+                    while back > 0 && !found { back -= 1; if back < s.len() && s.byte(back) >= 128 && s.byte(back) < 192 { continue }; found = run_steps(p, s, at + 1, back, pos.to_i64(), mut spans) >= 0 }
+                }
+                good = found == (now.b % 2 == 0)
+                at = now.a
+            },
+            _ => {
+                if pos >= s.len() { good = false } else {
+                    let c = if s.byte(pos) < 128 { s.byte(pos).to_u32() } else { std.text.scalar_at(s, pos) }
+                    good = match now.kind {
+                        .Letter => c.to_u64() == now.a || (p.fold && fold_scalar(c).to_u64() == now.a),
+                        .Any => p.lines || (c != 10 && c != 13 && c != 0x2028 && c != 0x2029),
+                        _ => {
+                            let set = p.sets[now.a]
+                            let has_it = set_has(set, c) || (p.fold && c < 128 && letter_byte(c.to_u8()) && (set_has(set, fold_scalar(c)) || set_has(set, std.text.ascii_upper(c.to_u8()).to_u32())))
+                            has_it != set.other
+                        }
+                    }
+                    pos += std.text.scalar_len(s.byte(pos))
+                    at += 1
+                }
+            }
+        }
+        while !good {
+            let last = trail.pop() catch { _ => return -1 }
+            if last.resume { at = last.at; pos = last.pos; good = true } else { spans[last.at] = last.old }
+        }
+    }
+}
+
+fn match_from(p: Pattern, s: str, from: u64) -> Option<Vec<i64>> {
+    let start = from
+    while start <= s.len() {
+        let spans = Vec.new<i64>()
+        for _ in 0..p.slots { spans.push(-1) }
+        let end = run_steps(p, s, 0, start, -1, mut spans)
+        if end >= 0 { spans[0] = start.to_i64(); spans[1] = end; return .Some(spans) }
+        start += if start < s.len() { std.text.scalar_len(s.byte(start)) } else { 1 }
+    }
+    .None
+}
+
+fn every_match(s: str, src: str, flags: str) -> Vec<Match> {
+    let p = pattern(src, flags)
+    let out = Vec.new<Match>()
+    let from: u64 = 0
+    while from <= s.len() {
+        let .Some(spans) = match_from(p, s, from) else { break }
+        let (start, end) = (spans[0].to_u64(), spans[1].to_u64())
+        from = if end > start { end } else if end < s.len() { end + std.text.scalar_len(s.byte(end)) } else { end + 1 }
+        out.push(Match { text: s.clone(), spans, names: p.names.clone() })
+    }
+    out
+}
+
+// What is wrong with a pattern someone typed, or nothing. The rest of this file expects a sound pattern.
+fn pattern_fault(src: str) -> str {
+    let (i, depth, repeats) = (0u64, 0u64, false)
+    while i < src.len() {
+        let b = src.byte(i)
+        let next = byte_at(src, i + 1)
+        if b == 92 {
+            if i + 1 >= src.len() { return "\\ at end of pattern" }
+            if next == 112 || next == 80 || next == 120 || next == 117 || next == 99 || next == 107 || digit_byte(next) { return "\\${src[(i + 1)..(i + 2)]} is not supported" }
+            repeats = next != 98 && next != 66
+            i += 1 + std.text.scalar_len(next)
+        } else if b == 91 {
+            i += 1
+            while i < src.len() && src.byte(i) != 93 { i += if src.byte(i) == 92 { 2 } else { 1 } }
+            if i >= src.len() { return "Unterminated character class" }
+            repeats = true
+            i += 1
+        } else if b == 40 {
+            i += 1
+            if next == 63 {
+                let mark = byte_at(src, i + 1)
+                let sign = byte_at(src, i + 2)
+                if mark == 58 || mark == 61 || mark == 33 { i += 2 }
+                else if mark == 60 && (sign == 61 || sign == 33) { i += 3 }
+                else if mark == 60 && (text_place(src, ">", i) ?? 0) > i + 2 { i = (text_place(src, ">", i) ?? i) + 1 }
+                else { return "Invalid group" }
+            }
+            depth += 1
+            repeats = false
+        } else if b == 41 {
+            if depth == 0 { return "Unmatched ')'" }
+            depth -= 1
+            repeats = true
+            i += 1
+        } else if b == 42 || b == 43 || b == 63 || b == 123 {
+            if !repeats { return "Nothing to repeat" }
+            i += 1
+            if b == 123 {
+                let close = text_place(src, "\u{7d}", i) ?? i
+                let counts = src[i..close].clone().split(",")
+                let least = whole_words(counts[0])
+                let most = if counts.len() == 1 { least } else if counts[1].is_empty() { 1000 } else { whole_words(counts[1]) }
+                if counts.len() > 2 || most == 0 || most > 1000 || least > most || (least == 0 && counts[0] != "0") { return "Invalid repeat count" }
+                i = close + 1
+            }
+            if byte_at(src, i) == 63 { i += 1 }
+            repeats = false
+        } else {
+            repeats = b != 124 && b != 94 && b != 36
+            i += std.text.scalar_len(b)
+        }
+    }
+    if depth > 0 { "Unterminated group" } else { "" }
+}
+// A whole number of at most four digits, or 0.
+fn whole_words(s: str) -> u64 {
+    if s.is_empty() || s.len() > 4 { return 0 }
+    let n: u64 = 0
+    for i in 0..s.len() { if !digit_byte(s.byte(i)) { return 0 }; n = n * 10 + (s.byte(i) - 48).to_u64() }
+    n
+}
+
+fn first_match(s: str, src: str, flags: str) -> Option<Match> {
+    let p = pattern(src, flags)
+    let .Some(spans) = match_from(p, s, 0) else { return .None }
+    .Some(Match { text: s.clone(), spans, names: p.names.clone() })
+}
+
+fn like(s: str, src: str) -> bool { match_from(pattern(src, ""), s, 0) is .Some(_) }
+fn like_any_case(s: str, src: str) -> bool { match_from(pattern(src, "i"), s, 0) is .Some(_) }
+
+fn start_of(m: Match) -> u64 { m.spans[0].to_u64() }
+fn end_of(m: Match) -> u64 { m.spans[1].to_u64() }
+fn part_at(m: Match, i: u64) -> str { if m.spans[i * 2] < 0 || m.spans[i * 2 + 1] < 0 { "" } else { m.text[m.spans[i * 2].to_u64()..m.spans[i * 2 + 1].to_u64()].clone() } }
+fn part(m: Match, name: str) -> str { for g in m.names { if g.name == name { return part_at(m, g.index) } }; "" }
+
+// Puts a new text in place of each match, one for each match in order.
+fn put_in_place(s: str, matches: Vec<Match>, texts: Vec<str>) -> str {
+    let out = ""
+    let last: u64 = 0
+    for i in 0..matches.len() {
+        out = "$out${s[last..start_of(matches[i])]}${texts[i]}"
+        last = end_of(matches[i])
+    }
+    "$out${after_text(s, last)}"
+}
+
+// Replaces every match. $1 to $3 in the new text stand for groups.
+fn swap(s: str, src: str, flags: str, with: str) -> str {
+    let found = every_match(s, src, flags)
+    let texts = Vec.new<str>()
+    for m in found {
+        let words = with.clone()
+        for i in 1..4 { let sign = "\u{24}$i"; if words.contains(sign) { words = words.replace(sign, part_at(m, i)) } }
+        texts.push(words)
+    }
+    if found.is_empty() { s.clone() } else { put_in_place(s, found, texts) }
+}
+
+fn swap_first(s: str, src: str, flags: str, with: str) -> str {
+    let .Some(m) = first_match(s, src, flags) else { return s.clone() }
+    "${s[0..start_of(m)]}$with${after_text(s, end_of(m))}"
+}

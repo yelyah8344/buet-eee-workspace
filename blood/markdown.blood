@@ -1,0 +1,185 @@
+namespace planner
+
+// Small, safe Markdown for lessons and notes. The text is escaped first, so only these tags can appear.
+// Code and equations are set aside as numbered marks between two zero characters, then put back.
+
+fn escape_html(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+fn set_aside(mut kept: Vec<str>, html: str) -> str {
+    kept.push(html.clone())
+    "\u{0}${kept.len() - 1}\u{0}"
+}
+
+fn put_back(s: str, kept: Vec<str>) -> str {
+    let parts = s.split("\u{0}")
+    let out = Vec.new<str>()
+    for i in 0..parts.len() {
+        if i % 2 == 0 { out.push(parts[i].clone()); continue }
+        let index = (std.num.parse_i64(parts[i].clone()) ?? -1)
+        if index >= 0 && index < kept.len().to_i64() { out.push(kept[index.to_u64()].clone()) }
+    }
+    std.text.join(out, "")
+}
+
+fn hold_blocks(s: str, mut kept: Vec<str>) -> str {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    while text_place(s, "```", from) is .Some(at) {
+        let start = at + 3
+        while start < s.len() && (letter_byte(s.byte(start)) || digit_byte(s.byte(start))) { start += 1 }
+        let kind = std.text.lower(s[at + 3..start].clone())
+        if start < s.len() && s.byte(start) == 10 { start += 1 }
+        let .Some(end) = text_place(s, "```", start) else { break }
+        let code = s[start..end].clone()
+        if code.ends_with("\n") { code = code[0..code.len() - 1].clone() }
+        let block = if kind == "calc" || kind == "circuit" || kind == "plot" { " data-notebook-block=\"$kind\"" } else { "" }
+        out.push(s[from..at].clone())
+        out.push(set_aside(mut kept, "<pre><code$block>$code</code></pre>"))
+        from = end + 3
+    }
+    out.push(after_text(s, from))
+    std.text.join(out, "")
+}
+
+// Where the equation that opens at `at` ends, or `at` when none opens there.
+fn equation_end(s: str, at: u64) -> u64 {
+    let n = s.len()
+    if at + 1 >= n { return at }
+    let (a, b) = (s.byte(at), s.byte(at + 1))
+    let close = if a == 36 && b == 36 { "\u{24}\u{24}" } else if a == 92 && b == 91 { "\\]" } else if a == 92 && b == 40 { "\\)" } else { "" }
+    if !close.is_empty() && text_place(s, close, std.num.min(at + 3, n)) is .Some(end) { return end + 2 }
+    if a != 36 || b == 36 || b == 10 { return at }
+    let end = at + 1
+    while end < n && s.byte(end) != 36 && s.byte(end) != 10 { end += 1 }
+    if end < n && s.byte(end) == 36 { end + 1 } else { at }
+}
+
+fn hold_equations(s: str, mut kept: Vec<str>) -> str {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = if s.byte(at) == 36 || s.byte(at) == 92 { equation_end(s, at) } else { at }
+        if end == at { at += 1; continue }
+        out.push(s[from..at].clone())
+        let html = put_back(s[at..end].clone(), kept)
+        out.push(set_aside(mut kept, html))
+        from = end
+        at = end
+    }
+    out.push(after_text(s, from))
+    std.text.join(out, "")
+}
+
+fn hold_code(s: str, mut kept: Vec<str>) -> str {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = at + 1
+        if s.byte(at) == 96 { while end < s.len() && s.byte(end) != 96 && s.byte(end) != 10 { end += 1 } }
+        if s.byte(at) != 96 || end == at + 1 || end >= s.len() || s.byte(end) != 96 { at += 1; continue }
+        out.push(s[from..at].clone())
+        let html = "<code>${put_back(s[at + 1..end].clone(), kept)}</code>"
+        out.push(set_aside(mut kept, html))
+        from = end + 1
+        at = from
+    }
+    out.push(after_text(s, from))
+    std.text.join(out, "")
+}
+
+fn star_at(s: str, at: u64) -> bool { at < s.len() && s.byte(at) == 42 }
+
+fn past_stars(s: str, at: u64) -> u64 {
+    let end = at
+    while end < s.len() && s.byte(end) != 42 { end += 1 }
+    end
+}
+
+// **bold** first, then *slanted* where the stars do not touch a word from outside.
+fn styled(s: str) -> str {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = if star_at(s, at) && star_at(s, at + 1) { past_stars(s, at + 2) } else { 0 }
+        if end <= at + 2 || !star_at(s, end) || !star_at(s, end + 1) { at += 1; continue }
+        out.push("${s[from..at].clone()}<strong>${s[at + 2..end].clone()}</strong>")
+        at = end + 2
+        from = at
+    }
+    out.push(after_text(s, from))
+    slanted(std.text.join(out, ""))
+}
+
+fn slanted(s: str) -> str {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let free = at == 0 || (at > from && !star_at(s, at - 1) && !word_scalar(s, at - 1))
+        let end = if star_at(s, at) && free { past_stars(s, at + 1) } else { 0 }
+        if end <= at + 1 || !star_at(s, end) || word_scalar(s, end + 1) { at += 1; continue }
+        out.push("${s[from..at].clone()}<em>${s[at + 1..end].clone()}</em>")
+        at = end + 1
+        from = at
+    }
+    out.push(after_text(s, from))
+    std.text.join(out, "")
+}
+
+// The words after a mark and at least one space, such as "- item". Nothing when no space follows.
+fn marked_words(line: str, at: u64) -> Option<str> {
+    let rest = after_text(line, at)
+    let words = trim_wide(rest)
+    if words.is_empty() || rest.starts_with(words) { .None } else { .Some(words) }
+}
+
+fn markdown_html(source: str) -> str {
+    let kept = Vec.new<str>()
+    let s = hold_code(hold_equations(hold_blocks(escape_html(source), mut kept), mut kept), mut kept)
+    let out = Vec.new<str>()
+    let list = ""
+    for row in s.split("\n") {
+        let bare = trim_wide(row)
+        let line = if bare.is_empty() { "" } else { row[0..(text_place(row, bare, 0) ?? 0) + bare.len()].clone() }
+        let item: Option<str> = .None
+        let kind = ""
+        let marks: u64 = 0
+        if bare.starts_with("-") || bare.starts_with("*") || bare.starts_with("•") {
+            item = marked_words(bare, char_width(bare.byte(0)))
+            kind = "ul"
+        } else {
+            while marks < bare.len() && digit_byte(bare.byte(marks)) { marks += 1 }
+            if marks > 0 && marks < bare.len() && (bare.byte(marks) == 46 || bare.byte(marks) == 41) { item = marked_words(bare, marks + 1); kind = "ol" }
+        }
+        if item is .Some(words) {
+            if list != kind {
+                if !list.is_empty() { out.push("</$list>") }
+                out.push("<$kind>")
+                list = kind.clone()
+            }
+            out.push("<li>${styled(words)}</li>")
+            continue
+        }
+        if !list.is_empty() { out.push("</$list>"); list = "" }
+        if bare.is_empty() { continue }
+        marks = 0
+        while marks < line.len() && line.byte(marks) == 35 { marks += 1 }
+        let heading: Option<str> = .None
+        if marks >= 1 && marks <= 4 { heading = marked_words(line, marks) }
+        if heading is .Some(words) {
+            let level = std.num.min(marks + 3, 6)
+            out.push("<h$level>${styled(words)}</h$level>")
+        } else if line.starts_with("&gt;") {
+            let rest = after_text(line, 4)
+            if !rest.is_empty() && trim_wide(rest[0..char_width(rest.byte(0))].clone()).is_empty() { rest = after_text(rest, char_width(rest.byte(0))) }
+            out.push("<blockquote>${styled(rest)}</blockquote>")
+        } else { out.push("<p>${styled(line)}</p>") }
+    }
+    if !list.is_empty() { out.push("</$list>") }
+    put_back(std.text.join(out, "").replace("</p><p>", "<br>"), kept)
+}

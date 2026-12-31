@@ -1,0 +1,298 @@
+namespace planner
+
+// Numeric Lab functions for text: formats, conversions and searches.
+
+const TEXT_FUNCTIONS: str = " sprintf num2str str2double str2num strcat strsplit strrep upper lower strcmp strcmpi error assert int2str strjoin strtrim strfind regexprep contains startsWith endsWith dec2bin bin2dec dec2hex hex2dec "
+
+// A number the way the browser's Number() reads it.
+fn loose_number(v: Val) -> f64 {
+    match v {
+        .Num(x) => x, .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Chars(s) => { let t = trim_wide(s); if t.is_empty() { 0.0 } else { decimal_number(t) ?? std.f64.NAN } },
+        _ => std.f64.NAN
+    }
+}
+fn low_bits(x: f64) -> u64 { if !std.f64.is_finite(x) { return 0 }; let t = std.f64.trunc(x); (t - 4294967296.0 * std.f64.floor(t / 4294967296.0)).to_u64() }
+fn based(value: u64, base: u64) -> str {
+    if value == 0 { return "0" }
+    let (out, left) = ("", value)
+    while left > 0 { let d = left % base; out = "${"0123456789ABCDEF"[d..(d + 1)]}$out"; left /= base }
+    out
+}
+
+struct Spec { stop: u64, flags: str, width: u64, digits: Option<u64>, kind: str }
+fn format_spec(s: str, at: u64) -> Option<Spec> {
+    let i = at + 1
+    while i < s.len() && "-+ 0".contains(std.text.from_scalar(std.text.scalar_at(s, i))) { i += 1; if s.byte(i - 1) >= 128 { return .None } }
+    let flags = s[(at + 1)..i].clone()
+    let from = i
+    while digit_byte(byte_at(s, i)) { i += 1 }
+    let width = std.f64.min(4096.0, std.num.parse_f64("0${s[from..i]}") ?? 0.0).to_u64()
+    let digits: Option<u64> = .None
+    if byte_at(s, i) == 46 && digit_byte(byte_at(s, i + 1)) {
+        let start = i + 1
+        i += 1
+        while digit_byte(byte_at(s, i)) { i += 1 }
+        digits = .Some(std.f64.min(100.0, std.num.parse_f64(s[start..i].clone()) ?? 0.0).to_u64())
+    }
+    let b = byte_at(s, i)
+    if b == 0 || b >= 128 { return .None }
+    let kind = s[i..(i + 1)].clone()
+    if !"%dfsgeEicuxX".contains(kind) { return .None }
+    .Some(Spec { stop: i + 1, flags, width, digits, kind })
+}
+
+fn spec_words(spec: Spec, v: Val) -> str {
+    let x = loose_number(v)
+    let digits = spec.digits ?? 6
+    let finite = std.f64.is_finite(x)
+    let words = match spec.kind {
+        "s" => words_of(v),
+        "c" => if v is .Chars(s) { s.clone() } else { std.text.from_scalar(low_bits(x).to_u32()) },
+        "f" => if !finite || std.f64.abs(x) >= 1e21 { number_words(x) } else { std.text.fmt_f64_fixed(x, digits) },
+        "g" => if finite && x != 0.0 { number_words(significant(x, std.num.max(digits, 1))) } else { number_words(x) },
+        "x" => std.text.lower(based(low_bits(x), 16)), "X" => based(low_bits(x), 16), "u" => number_words(low_bits(x).to_f64()),
+        "d" => number_words(std.f64.trunc(x)), "i" => number_words(std.f64.trunc(x)),
+        _ => if finite { exponent_words(x, digits) } else { number_words(x) }
+    }
+    if spec.kind == "E" { words = std.text.upper(words) }
+    if (spec.flags.contains("+") || spec.flags.contains(" ")) && x >= 0.0 && spec.kind != "s" { words = "${if spec.flags.contains("+") { "+" } else { " " }}$words" }
+    if spec.flags.contains("-") { return pad_right(words, spec.width) }
+    if spec.flags.contains("0") {
+        let lead = byte_at(words, 0)
+        if lead == 43 || lead == 45 || lead == 32 { return "${words[0..1]}${pad_left(words[1..words.len()].clone(), std.num.max(spec.width, 1) - 1, "0")}" }
+        return pad_left(words, spec.width, "0")
+    }
+    pad_left(words, spec.width, " ")
+}
+
+fn escaped_format(s: str) -> str {
+    let out = std.text.Builder.new()
+    let (from, i) = (0u64, 0u64)
+    while i + 1 < s.len() {
+        let next = s.byte(i + 1)
+        if s.byte(i) == 92 && (next == 110 || next == 114 || next == 116 || next == 92) {
+            out.push_str(s[from..i])
+            out.push_str(match next { 110 => "\n", 114 => "\r", 116 => "\t", _ => "\\" })
+            i += 2
+            from = i
+        } else { i += 1 }
+    }
+    out.push_str(s[from..s.len()])
+    out.finish()
+}
+
+fn formatted_once(pattern: str, values: Vec<Val>, from: u64) -> str {
+    let out = std.text.Builder.new()
+    let (last, at, next) = (0u64, 0u64, from)
+    while text_place(pattern, "%", at) is .Some(i) {
+        let .Some(spec) = format_spec(pattern, i) else { at = i + 1; continue }
+        out.push_str(pattern[last..i])
+        last = spec.stop
+        at = last
+        if spec.kind == "%" { out.push_str("%"); continue }
+        if next < values.len() { out.push_str(spec_words(spec, values[next])) }
+        next += 1
+    }
+    out.push_str(pattern[last..pattern.len()])
+    out.finish()
+}
+fn formatted_text(pattern: Val, args: Vec<Val>) -> str {
+    let raw = words_of(pattern)
+    let values = no_values()
+    for v in args { if is_words(v) { values.push(v.clone()) } else { values.append_move(flat(v)) } }
+    let (specs, at) = (0u64, 0u64)
+    while text_place(raw, "%", at) is .Some(i) { if format_spec(raw, i) is .Some(spec) { at = spec.stop; if spec.kind != "%" { specs += 1 } } else { at = i + 1 } }
+    let clean = escaped_format(raw)
+    if specs == 0 || values.len() <= specs { return formatted_once(clean, values, 0) }
+    let out = ""
+    let i: u64 = 0
+    while i < values.len() && out.len() < OUTPUT_LIMIT { out.push(formatted_once(clean, values.slice(i, std.num.min(i + specs, values.len())), 0)); i += specs }
+    out
+}
+
+fn trimmed_number(s: str) -> str {
+    let e = text_place(s, "e", 0) ?? s.len()
+    let head = s[0..e].clone()
+    if head.contains(".") { while head.ends_with("0") { head = head[0..(head.len() - 1)].clone() }; if head.ends_with(".") { head = head[0..(head.len() - 1)].clone() } }
+    "$head${s[e..s.len()]}"
+}
+fn entry_text(x: Val, form: Val) -> str fails { ExportProblem } {
+    if is_words(form) { return formatted_once(escaped_format(words_of(form)), [x.clone()].to_vec(), 0) }
+    if x is .Com(re, im) { return "${entry_text(.Num(re), form)?}${if im < 0.0 { "-" } else { "+" }}${entry_text(.Num(std.f64.abs(im)), form)?}i" }
+    if as_z(x) is .None { return words_of(x) }
+    let v = real_of(x)?
+    if form is .Nothing || !std.f64.is_finite(v) { return trimmed_number(real_words(v, false, false)) }
+    let digits = real_of(form)?
+    if !is_whole(digits) || digits < 1.0 || digits > 100.0 { fail problem("Precision must be an integer from 1 to 100") }
+    let words = trimmed_number(precise(v, digits.to_u64()))
+    let n = words.len()
+    if n > 3 && words.byte(n - 3) == 101 { "${words[0..(n - 1)]}0${words[(n - 1)..n]}" } else { words }
+}
+
+fn mat_text(v: Val, digits: Val, long: bool) -> str fails { ExportProblem } {
+    let keep = std.f64.max(1.0, std.f64.min(17.0, real_or(digits, 10.0)?)).to_u64()
+    let lines = Vec.new<str>()
+    for row in grid_rows(v) {
+        let cells = Vec.new<str>()
+        for x in row { cells.push(if x is .Num(a) { if std.f64.is_finite(a) && a != 0.0 { number_words(significant(a, keep)) } else if a == 0.0 { "0" } else { lab_shown(x, long, false, false) } } else { lab_shown(x, long, false, false) }) }
+        lines.push(std.text.join(cells, " "))
+    }
+    let words = std.text.join(lines, "; ")
+    if plain_array(v) { "[$words]" } else { words }
+}
+
+fn split_by(s: str, sep: str) -> Vec<str> { if sep.is_empty() { listed_words(letters(s)) } else { s.split(sep) } }
+fn word_cells(words: Vec<str>) -> Val { let out = no_values(); for w in words { out.push(.Chars(w.clone())) }; table(Kind.Cell, 1, words.len(), out) }
+fn same_kind_of_text(v: Val, s: str) -> Val { if v is .Words(_) { .Words(s.clone()) } else { .Chars(s.clone()) } }
+fn bare_words(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for m in every_match(s, r"\S+", "g") { out.push(part_at(m, 0)) }
+    out
+}
+
+fn found_places(v: Val, needle: str) -> Val {
+    let (s, out) = (words_of(v), no_values())
+    let at: u64 = 0
+    while !needle.is_empty() {
+        let .Some(i) = text_place(s, needle, at) else { break }
+        out.push(whole(letter_count(s[0..i].clone()) + 1))
+        at = i + char_width(s.byte(i))
+    }
+    row_of(out)
+}
+fn pattern_replaced(v: Val, args: Vec<Val>, given: u64) -> Val fails { ExportProblem } {
+    let (once, any_case) = (false, false)
+    for i in 3..given { let o = std.text.lower(words_of(args[i])); once = once || o == "once"; any_case = any_case || o == "ignorecase" }
+    let (s, with) = (words_of(v), words_of(args[2]))
+    let src = words_of(args[1])
+    let fault = pattern_fault(src)
+    if !fault.is_empty() { fail problem("Invalid regular expression: $fault") }
+    let groups = if src.is_empty() { 0 } else { group_number(src, src.len() - 1) }
+    let found = every_match(s, src, if any_case { "ui" } else { "u" })
+    if once && found.len() > 1 { found = found.slice(0, 1) }
+    let texts = Vec.new<str>()
+    for m in found {
+        let words = std.text.Builder.new()
+        let i: u64 = 0
+        while i < with.len() {
+            let next = byte_at(with, i + 1)
+            if with.byte(i) == 36 && next >= 49 && next <= 57 && (next - 48).to_u64() <= groups { words.push_str(part_at(m, (next - 48).to_u64())); i += 2 }
+            else if with.byte(i) == 36 && next == 38 { words.push_str(part_at(m, 0)); i += 2 }
+            else if with.byte(i) == 36 && next == 36 { words.push_str("\u{24}"); i += 2 }
+            else { let step = char_width(with.byte(i)); words.push_str(with[i..(i + step)]); i += step }
+        }
+        texts.push(words.finish())
+    }
+    same_kind_of_text(v, put_in_place(s, found, texts))
+}
+
+// Runs a text function on one text, or on each text in a cell array.
+fn on_each(v: Val, f: (Val) -> Val fails E) -> Val fails E {
+    if !is_cell(v) { return f(v)? }
+    let out = no_values()
+    for x in entries(v) { out.push(f(x)?) }
+    table(Kind.Cell, rows_in(v), cols_in(v), out)
+}
+
+fn encoded(v: Val, base: u64, least: Val) -> Val fails { ExportProblem } {
+    let width = real_or(least, 0.0)?
+    if !is_whole(width) || width < 0.0 || width > 1024.0 { fail problem("Invalid minimum width") }
+    let (words, longest) = (Vec.new<str>(), width.to_u64())
+    for x in flat(v) {
+        let value = if x is .Num(a) { a } else { std.f64.NAN }
+        if !safe_whole(value) { fail problem("Expected integers") }
+        let bits: u64 = if v is .Table(g) { if typed_kind(g.kind) { type_bits(g.kind) } else { least_bits(value) } } else { least_bits(value) }
+        let whole_bits = if value < 0.0 { std.u64.wrapping_sub(0, std.f64.abs(value).to_u64()) } else { value.to_u64() }
+        let s = based(if value < 0.0 && bits < 64 { whole_bits & ((1u64 << bits) - 1) } else { whole_bits }, base)
+        longest = std.num.max(longest, s.len())
+        words.push(s)
+    }
+    check_counts(words.len(), longest)?
+    if words.len() <= 1 { return .Chars(pad_left(if words.is_empty() { "" } else { words[0].clone() }, longest, "0")) }
+    let out = no_values()
+    for s in words { out.append_move(letters(pad_left(s, longest, "0"))) }
+    table(Kind.Letters, words.len(), longest, out)
+}
+fn least_bits(x: f64) -> u64 { if x >= -128.0 { 8 } else if x >= -32768.0 { 16 } else if x >= -2147483648.0 { 32 } else { 64 } }
+fn type_bits(k: Kind) -> u64 { match k { Kind.Int8 => 8, Kind.Uint8 => 8, Kind.Int16 => 16, Kind.Uint16 => 16, Kind.Int32 => 32, Kind.Uint32 => 32, _ => 53 } }
+
+fn decoded(v: Val, base: u64) -> Val fails { ExportProblem } {
+    let words = Vec.new<str>()
+    if is_table(v, Kind.Letters) { for row in grid_rows(v) { words.push(joined_words(row)) } } else if is_cell(v) { words = listed_words(flat(v)) } else { words.push(words_of(v)) }
+    let out = no_values()
+    for w in words {
+        let s = trim_wide(w)
+        if !like_any_case(s, if base == 2 { "^(?:0b)?[01]+$" } else { r"^(?:0x)?[\da-f]+$" }) { fail problem("Invalid base-$base digits") }
+        let lead = std.text.lower(s)
+        let from: u64 = if lead.starts_with(if base == 2 { "0b" } else { "0x" }) { 2 } else { 0 }
+        let x = 0.0f64
+        for i in from..lead.len() { let b = lead.byte(i); x = x * base.to_f64() + (if b >= 97 { b - 87 } else { b - 48 }).to_f64() }
+        out.push(.Num(x))
+    }
+    column_of(out)
+}
+
+fn text_function(name: str, args: Vec<Val>, given: u64) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    let b: view Val = args[1]
+    match name {
+        "sprintf" => .Chars(formatted_text(a, args.slice(1, std.num.max(given, 1)))),
+        "error" => fail problem(formatted_text(a, args.slice(1, std.num.max(given, 1)))),
+        "assert" => { if !truth(a) { fail problem(if given < 2 { "Assertion failed" } else { formatted_text(b, args.slice(2, given)) }) }; .Nothing },
+        "num2str" => {
+            if a is .Chars(_) { return a.to_owned() }
+            let lines = Vec.new<str>()
+            for row in grid_rows(a) { let cells = Vec.new<str>(); for x in row { cells.push(entry_text(x, b)?) }; lines.push(trim_wide(std.text.join(cells, if is_words(b) { "" } else { "  " }))) }
+            .Chars(std.text.join(lines, "\n"))
+        },
+        "int2str" => {
+            let lines = Vec.new<str>()
+            for row in grid_rows(a) { let cells = Vec.new<str>(); for x in row { let v = loose_number(x); cells.push(if std.f64.is_finite(v) { number_words(clean_zero(away_round(v))) } else { real_words(v, false, false) }) }; lines.push(std.text.join(cells, "  ")) }
+            .Chars(std.text.join(lines, "\n"))
+        },
+        "str2double" => {
+            let s = trim_wide(words_of(a))
+            if like_any_case(s, r"^[+-]?inf$") { return .Num(if s.starts_with("-") { 0.0 - std.f64.INFINITY } else { std.f64.INFINITY }) }
+            .Num(if like_any_case(s, r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$") { decimal_number(s) ?? std.f64.NAN } else { std.f64.NAN })
+        },
+        "str2num" => {
+            let s = trim_wide(words_of(a))
+            if s.starts_with("[") { s = s[1..s.len()].clone() }
+            if s.ends_with("]") { s = s[0..(s.len() - 1)].clone() }
+            if !like(s, r"^[\d\s.,;+eE-]+$") { return empty_array() }
+            let (rows, width, out) = (s.split(";"), 0u64, no_values())
+            for r in 0..rows.len() {
+                let cells: u64 = 0
+                for w in bare_words(rows[r].replace(",", " ")) { let .Some(x) = decimal_number(w) else { return empty_array() }; out.push(.Num(x)); cells += 1 }
+                if cells == 0 { out.push(.Num(0.0)); cells = 1 }
+                if r == 0 { width = cells } else if cells != width { return empty_array() }
+            }
+            array_of(rows.len(), width, out)
+        },
+        "strcat" => { let out = ""; for i in 0..given { out.push(if args[i] is .Chars(s) { std.text.trim_end(s) } else { words_of(args[i]) }) }; .Chars(out) },
+        "strsplit" => word_cells(if b is .Nothing { let words = bare_words(words_of(a)); if words.is_empty() { [""].to_vec() } else { words } } else { split_by(words_of(a), words_of(b)) }),
+        "strrep" => .Chars(std.text.join(split_by(words_of(a), words_of(b)), words_of(args[2]))),
+        "upper" => same_kind_of_text(a, std.text.upper(words_of(a))), "lower" => same_kind_of_text(a, std.text.lower(words_of(a))),
+        "strcmp" => .Bool(words_of(a) == words_of(b)), "strcmpi" => .Bool(std.text.lower(words_of(a)) == std.text.lower(words_of(b))),
+        "strjoin" => .Chars(std.text.join(listed_words(flat(a)), if b is .Nothing { " " } else { words_of(b) })),
+        "strtrim" => if is_cell(a) { on_each(a, { x => .Chars(trim_wide(words_of(x))) }) } else { same_kind_of_text(a, trim_wide(words_of(a))) },
+        "strfind" => on_each(a, { x => found_places(x, words_of(b)) }),
+        "regexprep" => on_each(a, { x => pattern_replaced(x, args, given)? })?,
+        "dec2bin" => encoded(a, 2, b)?, "dec2hex" => encoded(a, 16, b)?, "bin2dec" => decoded(a, 2)?, "hex2dec" => decoded(a, 16)?,
+        _ => {
+            let any_case = !(args[2] is .Nothing) && std.text.lower(words_of(args[2])) == "ignorecase" && truth(args[3])
+            let wanted = Vec.new<str>()
+            for x in if is_cell(b) { flat(b) } else { [b.to_owned()].to_vec() } { let w = words_of(x); wanted.push(if any_case { std.text.lower(w) } else { w }) }
+            let out = no_values()
+            for x in if is_cell(a) { entries(a) } else { [a.to_owned()].to_vec() } {
+                let s = words_of(x)
+                if any_case { s = std.text.lower(s) }
+                let found = false
+                for w in wanted { found = found || (if name == "contains" { s.contains(w) } else if name == "startsWith" { s.starts_with(w) } else { s.ends_with(w) }) }
+                out.push(.Bool(found))
+            }
+            if is_cell(a) { array_of(rows_in(a), cols_in(a), out) } else { out[0].clone() }
+        }
+    }
+}

@@ -1,0 +1,286 @@
+namespace planner
+
+// The student's own AI app: the undo record, undoing one change, and the small copy that leaves the device.
+
+fn planner_lists() -> Vec<str> { ["routine", "events", "assignments", "marks", "changes"].to_vec() }
+
+// The planner may rewrite a record with its fields in another order.
+fn ordered(value: std.json.Value) -> str {
+    match value {
+        .Object { keys, values } => {
+            let names = Vec.new<str>()
+            for i in 0..keys.len() { names.push(keys[i].clone()) }
+            names.sort()
+            let parts = Vec.new<str>()
+            for name in names { parts.push("${text(name).encode()}:${ordered(value.get(name) ?? std.json.Value.Null)}") }
+            "{${std.text.join(parts, ",")}}"
+        }
+        .List { items } => {
+            let parts = Vec.new<str>()
+            for i in 0..items.len() { parts.push(ordered(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        _ => value.encode()
+    }
+}
+
+// One-day changes share their class's id, so the date is part of theirs.
+fn record_key(field: str, row: std.json.Value) -> str {
+    let id = read_text(row, "id")
+    if field == "changes" { "${read_text(row, "sem")}|$id|${read_text(row, "originalDate")}" } else { id }
+}
+
+@derive(std.Json)
+struct RecordChange {
+    field: str
+    id: str
+    before: std.json.Value
+    after: std.json.Value
+}
+
+fn value_list(row: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if row.get_view(key) is .Some(found) { list_items(found) } else { Vec.new<std.json.Value>() }
+}
+
+fn list_items(value: std.json.Value) -> Vec<std.json.Value> {
+    let result = Vec.new<std.json.Value>()
+    if value is .List { items } { for i in 0..items.len() { result.push(items[i].clone()) } }
+    result
+}
+
+fn value_at(row: std.json.Value, key: str) -> std.json.Value { row.get(key) ?? std.json.Value.Null }
+
+fn last_with(rows: Vec<std.json.Value>, field: str, id: str) -> std.json.Value {
+    let found = std.json.Value.Null
+    for row in rows { if record_key(field, row) == id { found = row.clone() } }
+    found
+}
+
+fn changed_records(before: std.json.Value, after: std.json.Value) -> Vec<RecordChange> {
+    let out = Vec.new<RecordChange>()
+    for field in planner_lists() {
+        let old = value_list(before, field)
+        let now = value_list(after, field)
+        let seen = Set.new<str>()
+        for rows in [old.clone(), now.clone()] {
+            for row in rows {
+                let id = record_key(field, row)
+                if seen.contains(id) { continue }
+                let _ = seen.insert(id.clone())
+                let a = last_with(old, field, id)
+                let b = last_with(now, field, id)
+                if ordered(a) != ordered(b) { out.push(RecordChange { field: field.clone(), id, before: a, after: b }) }
+            }
+        }
+    }
+    let sem = read_text(before, "sem")
+    let a = value_at(value_at(before, "termDates"), sem)
+    let b = value_at(value_at(after, "termDates"), sem)
+    if ordered(a) != ordered(b) { out.push(RecordChange { field: "termDates", id: sem, before: a, after: b }) }
+    out
+}
+
+@export("record_changes")
+pub fn record_changes(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Value.parse_bytes(input) ?? std.json.Value.Null
+    write_json(std.json.encode(changed_records(value_at(root, "before"), value_at(root, "after"))), mut output)
+}
+
+// None when a record was edited again after the change.
+fn reverted(mut draft: std.json.Value, undo: Vec<std.json.Value>) -> bool {
+    for step in undo {
+        let field = read_text(step, "field")
+        let id = read_text(step, "id")
+        let before = value_at(step, "before")
+        let after = ordered(value_at(step, "after"))
+        if field == "termDates" {
+            let dates = value_at(draft, "termDates")
+            if ordered(value_at(dates, id)) != after { return false }
+            let kept = std.json.object()
+            if dates is .Object { keys, values } {
+                for i in 0..keys.len() { if keys[i] != id { kept.push(keys[i], values[i].clone()) } }
+            }
+            if !before.is_null() { kept.push(id, before) }
+            put_field(mut draft, "termDates", kept.finish())
+            continue
+        }
+        let rows = value_list(draft, field)
+        let at = rows.len()
+        for i in 0..rows.len() { if record_key(field, rows[i]) == id { at = i; break } }
+        if ordered(if at < rows.len() { rows[at].clone() } else { std.json.Value.Null }) != after { return false }
+        if at == rows.len() { rows.push(before) }
+        else if before.is_null() { let _ = rows.remove(at) catch { _ => std.json.Value.Null } }
+        else { rows[at] = before }
+        put_field(mut draft, field, std.json.Value.parse(std.json.encode(rows)) ?? std.json.Value.Null)
+    }
+    true
+}
+
+@export("undo_changes")
+pub fn undo_changes(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Value.parse_bytes(input) ?? std.json.Value.Null
+    let draft = value_at(root, "draft")
+    if !reverted(mut draft, value_list(root, "undo")) { return write_json("null", mut output) }
+    write_json(draft.encode(), mut output)
+}
+
+// Control characters become spaces and e-mail addresses are hidden.
+fn safe_words(value: str, limit: u64) -> str {
+    let plain = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 194 && byte_at(value, i + 1) >= 128 && byte_at(value, i + 1) < 160 { plain.push_byte(32); i += 2; continue }
+        plain.push_byte(if b < 32 || b == 127 { 32 } else { b })
+        i += 1
+    }
+    let words = Vec.new<str>()
+    for spaced in (plain.to_str() ?? "").split(" ") {
+        let nbsp = Vec.new<str>()
+        for word in spaced.split("\u{a0}") {
+            let parts = word.split("@")
+            let out = ""
+            let at: u64 = 0
+            while at < parts.len() {
+                if at > 0 { out = "$out@" }
+                if at + 1 < parts.len() && !parts[at].is_empty() && !parts[at + 1].is_empty() { out = "$out[email]"; at += 2 }
+                else { out = "$out${parts[at]}"; at += 1 }
+            }
+            nbsp.push(out)
+        }
+        words.push(std.text.join(nbsp, "\u{a0}"))
+    }
+    let safe = std.text.join(words, " ")
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < safe.len() {
+        let width = char_width(safe.byte(at))
+        used += if width == 4 { 2 } else { 1 }
+        if used > limit { return safe[0..at].clone() }
+        at += width
+    }
+    safe
+}
+
+fn plain_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 100 { return false }
+    for i in 0..id.len() { if !word_byte(id.byte(i)) && id.byte(i) != 45 { return false } }
+    true
+}
+
+fn shared_slot(key: str) -> bool {
+    let parts = key.split("::")
+    if parts.len() != 3 || parts[0].is_empty() || parts[0].len() > 32 || !plain_id(parts[2]) { return false }
+    for i in 0..parts[0].len() {
+        let b = parts[0].byte(i)
+        if !word_byte(b) && b != 32 && b != 46 && b != 45 { return false }
+    }
+    parts[1] == "ct" || parts[1] == "lab" || parts[1] == "asgn" || parts[1] == "sess"
+}
+
+fn push_words(mut out: std.json.ObjectBuilder, row: std.json.Value, key: str, limit: u64) {
+    out.push(key, text(safe_words(read_text(row, key), limit)))
+}
+
+fn true_flag(row: std.json.Value, key: str) -> bool { if row.get_view(key) is .Some(flag) { flag.as_bool() ?? false } else { false } }
+
+fn timed_row(row: std.json.Value) -> bool {
+    plain_id(read_text(row, "id")) && valid_clock(read_text(row, "start")) && valid_clock(read_text(row, "end"))
+}
+
+fn row_values(rows: Vec<std.json.Value>) -> std.json.Value { std.json.Value.parse(std.json.encode(rows)) ?? std.json.Value.Null }
+
+// Only these fields leave the device, and the server refuses any other.
+fn shared_copy(data: std.json.Value) -> std.json.Value {
+    let sem = read_text(data, "sem")
+    let courses = Vec.new<std.json.Value>()
+    for row in value_list(data, "courses") {
+        let out = std.json.object()
+        push_words(mut out, row, "code", 32)
+        push_words(mut out, row, "name", 200)
+        for key in ["ctCount", "labCount"] { out.push(key, std.json.Value.from_i64(read_int(row, key) ?? 0)) }
+        courses.push(out.finish())
+    }
+    let routine = Vec.new<std.json.Value>()
+    for row in value_list(data, "routine") {
+        let date = read_text(row, "date")
+        if !timed_row(row) || read_int(row, "day") is .None || !(date.is_empty() || date_shaped(date)) { continue }
+        let out = std.json.object()
+        out.push("id", value_at(row, "id"))
+        push_words(mut out, row, "course", 32)
+        out.push("day", value_at(row, "day"))
+        for key in ["start", "end"] { out.push(key, value_at(row, key)) }
+        push_words(mut out, row, "place", 120)
+        out.push("extra", std.json.Value.Bool { value: true_flag(row, "extra") })
+        if !date.is_empty() { out.push("date", text(date)) }
+        routine.push(out.finish())
+    }
+    let changes = Vec.new<std.json.Value>()
+    for row in value_list(data, "changes") {
+        let cancelled = true_flag(row, "cancelled")
+        if read_text(row, "sem") != sem || !plain_id(read_text(row, "id")) || !date_shaped(read_text(row, "originalDate")) ||
+            !(cancelled || (timed_row(row) && date_shaped(read_text(row, "date")))) { continue }
+        let out = std.json.object()
+        for key in ["sem", "id", "originalDate"] { out.push(key, value_at(row, key)) }
+        if cancelled { out.push("cancelled", std.json.Value.Bool { value: true }) }
+        else {
+            for key in ["date", "start", "end"] { out.push(key, value_at(row, key)) }
+            push_words(mut out, row, "place", 120)
+        }
+        changes.push(out.finish())
+    }
+    let dates = std.json.object()
+    for key in ["classes", "classes1", "classes2", "break"] {
+        if has(value_at(data, "dates"), key) { dates.push(key, value_at(value_at(data, "dates"), key)) }
+    }
+    let events = Vec.new<std.json.Value>()
+    for row in value_list(data, "events") {
+        if !plain_id(read_text(row, "id")) || !date_shaped(read_text(row, "date")) { continue }
+        let kind = read_text(row, "type")
+        let time = read_text(row, "time")
+        let out = std.json.object()
+        out.push("id", value_at(row, "id"))
+        push_words(mut out, row, "course", 32)
+        out.push("type", text(if ["ct", "lab", "exam", "assignment"].to_vec().contains(kind) { kind } else { "other" }))
+        push_words(mut out, row, "title", 160)
+        out.push("date", value_at(row, "date"))
+        out.push("time", text(if valid_clock(time) { time } else { "" }))
+        push_words(mut out, row, "place", 120)
+        if shared_slot(read_text(row, "slotKey")) { out.push("slotKey", value_at(row, "slotKey")) }
+        events.push(out.finish())
+    }
+    let assignments = Vec.new<std.json.Value>()
+    for row in value_list(data, "assignments") {
+        if !plain_id(read_text(row, "id")) { continue }
+        let date = read_text(row, "date")
+        let out = std.json.object()
+        out.push("id", value_at(row, "id"))
+        push_words(mut out, row, "course", 32)
+        push_words(mut out, row, "title", 160)
+        out.push("date", text(if date_shaped(date) { date } else { "" }))
+        out.push("done", std.json.Value.Bool { value: true_flag(row, "done") })
+        assignments.push(out.finish())
+    }
+    let copy = std.json.object()
+    copy.push("sem", text(sem))
+    copy.push("courses", row_values(courses))
+    copy.push("routine", row_values(routine))
+    copy.push("changes", row_values(changes))
+    copy.push("classDates", dates.finish())
+    copy.push("events", row_values(events))
+    copy.push("assignments", row_values(assignments))
+    copy.finish()
+}
+
+@export("ai_copy")
+pub fn ai_copy(input: [u8], mut output: [u8]) -> u32 {
+    write_json(shared_copy(std.json.Value.parse_bytes(input) ?? std.json.Value.Null).encode(), mut output)
+}
+
+test "the shared copy hides addresses and control characters" {
+    assert safe_words("mail a@b.com now", 200) == "mail [email] now"
+    assert safe_words("a@b@c@@d", 200) == "[email]@c@@d"
+    assert safe_words("x\ty", 2) == "x "
+    assert shared_slot("EEE 205::asgn::a-1")
+    assert !shared_slot("EEE 205::note::a")
+}

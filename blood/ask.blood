@@ -1,0 +1,481 @@
+namespace planner
+
+// Reads a typed maths question, such as "integrate x^2 from 0 to 1", for the Math solver.
+
+fn letter_at(s: str, at: u64) -> bool { at < s.len() && small_letter(s.byte(at)) }
+fn word_start(s: str, at: u64) -> bool { at == 0 || !name_byte(s.byte(at - 1)) }
+fn word_end(s: str, at: u64) -> bool { at >= s.len() || !name_byte(s.byte(at)) }
+fn after_text(s: str, at: u64) -> str { if at < s.len() { s[at..s.len()].clone() } else { "" } }
+
+fn text_place(s: str, part: str, from: u64) -> Option<u64> {
+    try { .Some(std.text.find_from(s, part, from)?) } catch { _ => .None }
+}
+
+// Where a whole word begins, looking from `from`.
+fn word_from(s: str, word: str, from: u64) -> Option<u64> {
+    let at = from
+    while at + word.len() <= s.len() {
+        if s.matches_at(at, word) && word_start(s, at) && word_end(s, at + word.len()) { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+fn swap_word(s: str, word: str, with: str) -> str {
+    let out = s.clone()
+    let from: u64 = 0
+    while word_from(out, word, from) is .Some(at) {
+        out = "${out[0..at]}$with${after_text(out, at + word.len())}"
+        from = at + with.len()
+    }
+    out
+}
+
+// The end of a match. A ~ in the pattern stands for any spaces.
+fn loose_end(s: str, from: u64, pattern: str) -> Option<u64> {
+    let at = from
+    for i in 0..pattern.len() {
+        if pattern.byte(i) == 126 { while byte_at(s, at) == 32 { at += 1 } }
+        else if at < s.len() && s.byte(at) == pattern.byte(i) { at += 1 }
+        else { return .None }
+    }
+    .Some(at)
+}
+
+fn swap_loose(s: str, pattern: str, with: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < s.len() {
+        if loose_end(s, at, pattern) is .Some(end) { for i in 0..with.len() { out.push_byte(with.byte(i)) }; at = end }
+        else { out.push_byte(s.byte(at)); at += 1 }
+    }
+    out.to_str() ?? s.clone()
+}
+
+// Signs as people type or paste them.
+fn plain_maths(source: str) -> str {
+    let out = std.text.lower(source)
+    for pair in [("−", "-"), ("–", "-"), ("×", "*"), ("·", "*"), ("÷", "/"), ("**", "^"), ("²", "^2"), ("³", "^3"), ("π", " pi "), ("√", " sqrt ")] { out = out.replace(pair.0, pair.1) }
+    out
+}
+
+fn clean_question(question: str) -> str {
+    let s = plain_maths(question)
+    for pair in [("′", "'"), ("’", "'"), ("‘", "'"), ("″", "''"), ("\"", "''"), ("∫", " integrate ")] { s = s.replace(pair.0, pair.1) }
+    s = swap_word(swap_word(s, "degrees", "°"), "degree", "°")
+    s = std.text.join(spaced(s), " ")
+    s = swap_loose(swap_loose(s, "d^2~y~/~dx^2", "y''"), "dy~/~dx", "y'")
+    // y(x) and y'(x) are y and y'.
+    let from: u64 = 0
+    while text_place(s, "(x)", from) is .Some(at) {
+        let y = at
+        while y > 0 && s.byte(y - 1) == 39 { y -= 1 }
+        if y > 0 && s.byte(y - 1) == 121 && word_start(s, y - 1) { s = "${s[0..at]}${after_text(s, at + 3)}" } else { from = at + 3 }
+    }
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == 63 || s.byte(end - 1) == 46 || s.byte(end - 1) == 61 || s.byte(end - 1) == 32) { end -= 1 }
+    s = s[0..end].trim().clone()
+    let again = true
+    while again {
+        again = false
+        for words in ["what is ", "what's ", "find ", "calculate ", "compute ", "evaluate ", "the ", "value of "] {
+            if s.starts_with(words) { s = after_text(s, words.len()).trim().clone(); again = true }
+        }
+    }
+    s
+}
+
+struct Amount { tree: Tree, value: f64 }
+
+fn read_amount(source: str) -> Amount fails { ExportProblem } {
+    let tree = parse_with(source, "")?
+    let value = tree_value(tree, "", Vec.new<f64>())?
+    Amount { tree, value }
+}
+
+// A question without its range, or without its point.
+struct Bounded { body: str, from: Option<Amount>, to: Option<Amount>, over: str }
+
+fn open_end(s: str, at: u64) -> str {
+    let end = at
+    while end > 0 && (s.byte(end - 1) == 32 || s.byte(end - 1) == 44) { end -= 1 }
+    s[0..end].clone()
+}
+
+fn read_bounds(body: str) -> Bounded fails { ExportProblem } {
+    for at in 0..body.len() {
+        if !word_start(body, at) { continue }
+        let after = if body.matches_at(at, "from ") { at + 5 } else if body.matches_at(at, "between ") { at + 8 } else { continue }
+        for split in (after + 1)..body.len() {
+            let skip: u64 = if body.matches_at(split, " to ") { 4 } else if body.matches_at(split, " and ") { 5 } else { 0 }
+            if skip == 0 || split + skip >= body.len() { continue }
+            let start = at
+            let over = ""
+            if at >= 6 && body.matches_at(at - 6, "for ") && letter_at(body, at - 2) && body.byte(at - 1) == 32 && word_start(body, at - 6) {
+                start = at - 6
+                over = body[(at - 2)..(at - 1)].clone()
+            }
+            let from = read_amount(body[after..split].clone())?
+            let to = read_amount(after_text(body, split + skip))?
+            if !(to.value > from.value) { fail problem("The range should go from a smaller number to a larger one.") }
+            return Bounded { body: open_end(body, start), from: .Some(from), to: .Some(to), over }
+        }
+    }
+    Bounded { body: body.clone(), from: .None, to: .None, over: "" }
+}
+
+struct Pointed { body: str, there: str, at: Option<Amount> }
+
+fn read_point(body: str) -> Pointed fails { ExportProblem } {
+    for at in 1..std.num.max(body.len(), 1) {
+        if body.byte(at - 1) != 32 && body.byte(at - 1) != 44 { continue }
+        for word in ["at ", "when ", "where ", "for ", "if "] {
+            if !body.matches_at(at, word) { continue }
+            let rest = after_text(body, at + word.len())
+            if word_from(rest, "from", 0) is .Some(_) || word_from(rest, "between", 0) is .Some(_) { continue }
+            let there = ""
+            if letter_at(rest, 0) { if loose_end(rest, 1, "~=~") is .Some(value) { there = rest[0..1].clone(); rest = after_text(rest, value) } }
+            if rest.is_empty() || rest.contains("=") { continue }
+            return Pointed { body: open_end(body, at), there, at: .Some(read_amount(rest)?) }
+        }
+    }
+    Pointed { body: body.clone(), there: "", at: .None }
+}
+
+// What follows one of the words at the start, without "of".
+fn after_word(source: str, words: Vec<str>) -> Option<str> {
+    for word in words {
+        if source.starts_with(word) && word_end(source, word.len()) { return .Some(without_of(after_text(source, word.len()))) }
+    }
+    .None
+}
+
+fn without_of(rest: str) -> str { (if rest.starts_with(" of") && word_end(rest, 3) { after_text(rest, 3) } else { rest.clone() }).trim().clone() }
+
+// The letter a question is about. Each name is a letter the question gives, or a form ending in it such as d/dt.
+fn letter_of(tree: Tree, typed: str, names: Vec<str>) -> str fails { ExportProblem } {
+    let used = letters_in(tree)
+    let first = ""
+    for name in names {
+        if name.is_empty() { continue }
+        let letter = name[(name.len() - 1)..name.len()].clone()
+        if letter == "e" { fail problem("Here e is the number 2.718. Use another letter, such as x.") }
+        if !used.is_empty() && letter != used[0] { fail problem("There is no $letter in ${typed.trim()}. Did you mean ${name[0..(name.len() - 1)]}${used[0]}?") }
+        if first.is_empty() { first = letter } else if letter != first { fail problem("Use one letter, such as x.") }
+    }
+    if !used.is_empty() { used[0].clone() } else if first.is_empty() { "x" } else { first }
+}
+
+struct Question { kind: str, letter: str, tree: Tree, left: Tree, right: Tree, from: Option<Amount>, to: Option<Amount>, at: Option<Amount>, tex: str }
+
+fn question_of(kind: str, letter: str, tree: Tree, tex: str) -> Question {
+    Question { kind: kind.clone(), letter: letter.clone(), tree: tree.clone(), left: tree.clone(), right: t_num(0.0), from: .None, to: .None, at: .None, tex: tex.clone() }
+}
+
+fn read_question(cleaned: str) -> Question fails { ExportProblem } {
+    let s = cleaned.clone()
+    let (about, by) = ("", "")
+    let end = s.len()
+    if end > 6 && letter_at(s, end - 1) && s.matches_at(end - 6, " for ") { about = s[(end - 1)..end].clone(); s = s[0..(end - 6)].trim().clone() }
+    for words in [" with respect to ", " wrt "] {
+        if text_place(s, words, 0) is .Some(at) {
+            let letter = at + words.len()
+            if by.is_empty() && letter_at(s, letter) && word_end(s, letter + 1) { by = s[letter..(letter + 1)].clone(); s = "${s[0..at]}${after_text(s, letter + 1)}" }
+        }
+    }
+
+    if after_word(s, ["integrate", "integral", "int"].to_vec()) is .Some(rest) {
+        let r = read_bounds(rest)?
+        let size = r.body.len()
+        let marked_end = size >= 2 && letter_at(r.body, size - 1) && r.body.byte(size - 2) == 100
+        let typed = if marked_end { r.body[0..(size - 2)].trim().clone() } else { r.body.clone() }
+        let tree = parse_free(typed)?
+        let letter = letter_of(tree, typed, [if marked_end { after_text(r.body, size - 2) } else { "" }, r.over.clone(), about, by].to_vec())?
+        let q = question_of("integral", letter, tree, "")
+        let limits = " "
+        if r.from is .Some(a) { if r.to is .Some(b) { limits = "_{${tree_tex(a.tree)}}^{${tree_tex(b.tree)}} " } }
+        q.tex = "\\int$limits${if tree_level(tree) < 2 { tex_round(tree) } else { tree_tex(tree) }} \\, d$letter"
+        q.from = r.from
+        q.to = r.to
+        return q
+    }
+
+    let over = ""
+    let slope = after_word(s, ["derivative", "differentiate", "diff"].to_vec())
+    if loose_end(s, 0, "d~/~d") is .Some(at) {
+        if letter_at(s, at) && word_end(s, at + 1) { over = "d/d${s[at..(at + 1)]}"; slope = .Some(without_of(after_text(s, at + 1))) }
+    }
+    if slope is .Some(rest) {
+        let p = read_point(rest)?
+        let tree = parse_free(p.body)?
+        let letter = letter_of(tree, p.body, [over, p.there.clone(), about, by].to_vec())?
+        let point = if p.at is .Some(a) { "\\;\\text{at}\\; $letter = ${tree_tex(a.tree)}" } else { "" }
+        let q = question_of("derivative", letter, tree, "\\frac{d}{d$letter}${tex_round(tree)}$point")
+        q.at = p.at
+        return q
+    }
+
+    let plot = after_word(s, ["plot", "graph", "draw", "sketch"].to_vec())
+    let shown_part = plot ?? s.clone()
+    let (named, name_letter, curve) = (false, "", shown_part.clone())
+    if loose_end(shown_part, 0, "y~=~") is .Some(at) { named = true; curve = after_text(shown_part, at) }
+    else if shown_part.starts_with("f(") && letter_at(shown_part, 2) {
+        if loose_end(shown_part, 3, ")~=~") is .Some(at) { named = true; name_letter = shown_part[2..3].clone(); curve = after_text(shown_part, at) }
+    }
+    if plot is .Some(_) || named {
+        let r = read_bounds(curve)?
+        let p = read_point(r.body)?
+        let tree = parse_free(p.body)?
+        // y = 4 - y is an equation, not a curve.
+        let circular = named && name_letter.is_empty() && has_letter(tree, "y")
+        if circular && plot is .Some(_) { fail problem("Write y once, such as y = x^2.") }
+        if !circular {
+            let letter = letter_of(tree, p.body, [name_letter, r.over.clone(), p.there.clone(), about, by].to_vec())?
+            let q = question_of("function", letter, tree, "f\\left($letter\\right) = ${tree_tex(tree)}")
+            q.from = r.from
+            q.to = r.to
+            q.at = p.at
+            return q
+        }
+    }
+
+    let asked = false
+    let solve_for = ""
+    let equation = s.clone()
+    for word in ["solve", "roots", "root", "zeros", "zeroes", "zero"] {
+        if asked || !s.starts_with(word) || !word_end(s, word.len()) { continue }
+        asked = true
+        let rest = after_text(s, word.len())
+        if rest.starts_with(" for") && word_end(rest, 4) {
+            equation = after_text(rest, 4).trim().clone()
+            if byte_at(rest, 4) == 32 && letter_at(rest, 5) {
+                let mark = loose_end(rest, 6, "~:~")
+                if mark is .None { mark = loose_end(rest, 6, "~,~") }
+                if mark is .Some(at) { solve_for = rest[5..6].clone(); equation = after_text(rest, at) }
+                else if byte_at(rest, 6) == 32 {
+                    let at: u64 = if rest.matches_at(7, "in ") { 10 } else { 7 }
+                    let b = byte_at(rest, at)
+                    if name_byte(b) || b == 46 || b == 40 { solve_for = rest[5..6].clone(); equation = after_text(rest, at) }
+                }
+            }
+        } else { equation = without_of(rest) }
+    }
+    let p = if asked { Pointed { body: s.clone(), there: "", at: .None } } else { read_point(s)? }
+    if asked || p.body.contains("=") {
+        let r = read_bounds(equation)?
+        let sides = r.body.split("=")
+        if sides.len() > 2 { fail problem("Write the equation with one = sign.") }
+        let left = parse_free(sides[0].clone())?
+        let right = if sides.len() > 1 { parse_free(sides[1].clone())? } else { t_num(0.0) }
+        let whole = if zero_tree(right) { left.clone() } else { t_two("-", left, right) }
+        let letters = letters_in(whole)
+        if letters.is_empty() { fail problem("There is no unknown to solve for. Use a letter such as x.") }
+        if letters.len() > 1 { fail problem("Use one unknown letter, such as x.") }
+        let letter = letter_of(whole, r.body, [solve_for, r.over.clone(), about, by].to_vec())?
+        let q = question_of("solve", letter, whole, "${tree_tex(left)} = ${tree_tex(right)}")
+        q.left = left
+        q.right = right
+        q.from = r.from
+        q.to = r.to
+        return q
+    }
+    let r = read_bounds(p.body)?
+    let tree = parse_free(r.body)?
+    let letter = letter_of(tree, r.body, [r.over.clone(), p.there.clone(), about, by].to_vec())?
+    let words = tree_tex(tree)
+    if letters_in(tree).is_empty() { return question_of("value", letter, tree, words) }
+    if p.at is .Some(a) { words = "$words,\\quad $letter = ${tree_tex(a.tree)}" }
+    let q = question_of("function", letter, tree, words)
+    q.from = r.from
+    q.to = r.to
+    q.at = p.at
+    q
+}
+
+fn put_amount(mut out: std.json.ObjectBuilder, key: str, amount: Option<Amount>) {
+    if amount is .Some(a) {
+        let row = std.json.object()
+        put(mut row, "value", a.value)
+        row.push("tex", text(tree_tex(a.tree)))
+        out.push(key, row.finish())
+    }
+}
+
+// `text` is for the calculations, with the unknown written as x. `tex` is for the page.
+fn put_tree(mut out: std.json.ObjectBuilder, key: str, tree: Tree, letter: str) {
+    let row = std.json.object()
+    row.push("text", text(tree_text(tree, letter)))
+    row.push("tex", text(tree_tex(tree)))
+    out.push(key, row.finish())
+}
+
+fn put_question(q: Question, mut out: std.json.ObjectBuilder) {
+    out.push("kind", text(q.kind))
+    out.push("letter", text(q.letter))
+    out.push("tex", text(q.tex))
+    put_tree(mut out, "tree", q.tree, q.letter)
+    if q.kind == "solve" { put_tree(mut out, "left", q.left, q.letter); put_tree(mut out, "right", q.right, q.letter) }
+    let curve = q.kind == "function" && q.at is .None
+    if curve || q.kind == "derivative" { put_tree(mut out, "slope", derivative(q.tree, q.letter), q.letter) }
+    if curve || q.kind == "integral" { if antiderivative(q.tree, q.letter) is .Some(whole) { put_tree(mut out, "whole", whole, q.letter) } }
+    put_amount(mut out, "from", q.from)
+    put_amount(mut out, "to", q.to)
+    put_amount(mut out, "at", q.at)
+}
+
+// ── Differential equations ──
+
+// The tree with p = 0.
+fn without_p(tree: Tree) -> Tree {
+    if tree.op == "letter" && tree.name == "p" { return t_num(0.0) }
+    if tree.parts.is_empty() { return tree.clone() }
+    let a = without_p(tree.parts[0])
+    if tree.op == "neg" { return t_minus(a) }
+    if tree.op == "call" { return t_call(tree.name, a) }
+    let b = without_p(tree.parts[1])
+    match tree.op { "+" => t_plus(a, b), "-" => t_plus(a, t_minus(b)), "*" => t_times(a, b), "/" => t_over(a, b), _ => t_power(a, b) }
+}
+
+fn with_primes(tree: Tree, second: bool) -> Tree {
+    let out = tree.clone()
+    if tree.op == "letter" { out.name = match tree.name { "p" => if second { "y''" } else { "y'" }, "v" => "y'", _ => tree.name.clone() } }
+    for i in 0..tree.parts.len() { out.parts[i] = with_primes(tree.parts[i], second) }
+    out
+}
+
+fn read_ode(question: str, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let r = read_bounds(question)?
+    if !r.over.is_empty() && r.over != "x" { fail problem("Use x here, such as y' = -y, y(0) = 1 for x from 0 to 5.") }
+    let body = if r.body.starts_with("solve ") { after_text(r.body, 6) } else { r.body.clone() }
+    let parts = Vec.new<str>()
+    for part in swap_word(swap_word(body, "with", ","), "and", ",").replace(";", ",").split(",") { if !part.trim().is_empty() { parts.push(part.trim().clone()) } }
+    let equation = parts[0].clone()
+    let sides = equation.split("=")
+    if sides.len() != 2 { fail problem("Write the equation with one = sign, such as y' = -y.") }
+    if equation.contains("y'''") { fail problem("Only first and second order equations work here.") }
+    let second = equation.contains("y''")
+    let (x, y, dy): (Option<Amount>, Option<Amount>, Option<Amount>) = (.None, .None, .None)
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let prime = part.starts_with("y'")
+        let read = false
+        if loose_end(part, 0, if prime { "y'~(" } else { "y~(" }) is .Some(from) {
+            for close in (from + 1)..part.len() {
+                if read { continue }
+                if loose_end(part, close, ")~=~") is .Some(value) {
+                    if value >= part.len() { continue }
+                    let at = read_amount(part[from..close].clone())?
+                    if x is .Some(before) { if before.value != at.value { fail problem("Give every starting value at the same x.") } }
+                    x = .Some(at)
+                    let start = read_amount(after_text(part, value))?
+                    if prime { dy = .Some(start) } else { y = .Some(start) }
+                    read = true
+                }
+            }
+        }
+        if !read { fail problem("Write starting values like y(0) = 1.") }
+    }
+    let .Some(y0) = y else { fail problem("Add a starting value, such as y(0) = 1.") }
+    let .Some(x0) = x else { fail problem("Add a starting value, such as y(0) = 1.") }
+    if second && dy is .None { fail problem("Add a starting slope, such as y'(0) = 0.") }
+    if r.from is .Some(from) { if from.value != x0.value { fail problem("Start the range where the starting value is given.") } }
+    // The top derivative is p, and y' is v in a second order equation. With F = left - right linear in p, p = -F(0) / slope.
+    let trees = Vec.new<Tree>()
+    for side in sides {
+        let words = if second { side.replace("y''", " p ").replace("y'", " v ") } else { side.replace("y'", " p ") }
+        trees.push(parse_with(words, if second { "xyvp" } else { "xyp" })?)
+    }
+    let whole = t_two("-", trees[0], trees[1])
+    let slope = derivative(whole, "p")
+    if zero_tree(slope) || has_letter(slope, "p") { fail problem("I can't solve this for ${if second { "y''" } else { "y'" }}.") }
+    let at = tree_tex(x0.tree)
+    let tex = "${tree_tex(with_primes(trees[0], second))} = ${tree_tex(with_primes(trees[1], second))},\\quad y($at) = ${tree_tex(y0.tree)}"
+    let dy0: f64 = 0.0
+    if dy is .Some(start) { dy0 = start.value; if second { tex = "$tex,\\quad y'($at) = ${tree_tex(start.tree)}" } }
+    out.push("kind", text("ode"))
+    out.push("order", std.json.Value.from_f64(if second { 2.0 } else { 1.0 }))
+    out.push("expression", text(tree_text(t_minus(t_over(without_p(whole), slope)), "x")))
+    put(mut out, "x0", x0.value)
+    put(mut out, "x1", if r.to is .Some(to) { to.value } else { x0.value + 10.0 })
+    put(mut out, "y0", y0.value)
+    put(mut out, "dy0", dy0)
+    put_flag(mut out, "ranged", r.to is .Some(_))
+    out.push("tex", text(tex))
+}
+
+// ── The words for a result ──
+
+fn stretch_words(from: f64, to: f64) -> str { "from ${shown(from)} to ${shown(to)}" }
+
+// `lines` go above the list of solutions and `note` goes below. `typed` says whether the question gave a range.
+fn put_explained(s: Solutions, letter: str, typed: bool, mut out: std.json.ObjectBuilder) {
+    let searched = ""
+    if s.from is .Some(from) { if s.to is .Some(to) { searched = " ${stretch_words(from, to)}" } }
+    let lines = Vec.new<str>()
+    let endless = "is a solution. There are infinitely many."
+    let note = ""
+    if s.found.all {
+        lines.push("Every $letter${if !s.complete && typed { searched.clone() } else { "" }} $endless")
+        note = if s.complete { "Both sides are always equal where they are defined." }
+            else { "Both sides were equal at every point checked where they are defined. This is a check, not a proof." }
+    } else {
+        for part in s.found.spans { lines.push("Every $letter ${stretch_words(part[0], part[1])} $endless") }
+        let none = s.found.roots.is_empty() && lines.is_empty()
+        if none { lines.push("${if s.complete { "There is no real solution" } else { "No solution found" }}$searched.") }
+        for part in s.found.unclear { lines.push("The two sides are too close to tell apart ${stretch_words(part[0], part[1])}.") }
+        if s.complete { note = if none { "" } else { "These are all the real solutions$searched." } }
+        else {
+            note = if s.found.many { "There are too many solutions to list. These are some of them. Try a smaller range." }
+                else if none { "Searched$searched. The search can miss a solution." }
+                else { "These are the solutions found by searching$searched. There may be others." }
+            if s.found.cut && !s.found.many { note = "$note This equation is hard to search, so try a smaller range." }
+            if !typed { note = "$note Add \"from 0 to 100\" to look somewhere else." }
+        }
+    }
+    put_json(mut out, "lines", lines)
+    out.push("note", text(note))
+}
+
+// With bounds, looks between them. Without, uses the range in the question or looks everywhere.
+fn put_solutions(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let q = read_question(clean_question(read_text(params, "question")))?
+    let bounds: Option<(f64, f64)> = .None
+    if q.from is .Some(from) { if q.to is .Some(to) { bounds = .Some((from.value, to.value)) } }
+    if has(params, "from") { bounds = .Some((plain_or_suffixed(read_text(params, "from"), "Lower bound")?, plain_or_suffixed(read_text(params, "to"), "Upper bound")?)) }
+    let result = solve_tree(q.tree, q.letter, bounds)?
+    put_json(mut out, "roots", result.found.roots)
+    put_json(mut out, "spans", result.found.spans)
+    put_json(mut out, "unclear", result.found.unclear)
+    put_flag(mut out, "all", result.found.all)
+    put_flag(mut out, "many", result.found.many)
+    put_flag(mut out, "complete", result.complete)
+    if result.from is .Some(from) { put(mut out, "from", from) }
+    if result.to is .Some(to) { put(mut out, "to", to) }
+    put_explained(result, q.letter, q.from is .Some(_), mut out)
+}
+
+fn ask_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    let out = std.json.object()
+    match read_text(root, "op") {
+        "topics" => { return course_topics() }
+        "course" => course_solution(params, mut out)?,
+        "solutions" => put_solutions(params, mut out)?,
+        _ => {
+            let question = clean_question(read_text(params, "question"))
+            if question.is_empty() { fail problem("Type a maths question, or pick an example below.") }
+            if question.contains("y'") { read_ode(question, mut out)? } else { put_question(read_question(question)?, mut out) }
+        }
+    }
+    out.finish().encode()
+}
+
+@export("ask_tool")
+pub fn ask_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = ask_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

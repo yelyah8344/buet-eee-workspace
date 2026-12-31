@@ -1,0 +1,501 @@
+namespace planner
+
+// Values of the Numeric Lab language: numbers, text, matrices, cells, structs and function handles.
+// Tables keep their entries row by row. Selections and sums walk them column by column.
+
+@derive(Eq, Copy)
+enum Kind { Array, Cell, Structs, Int8, Int16, Int32, Uint8, Uint16, Uint32, Single, Logical, Letters }
+
+struct Grid { kind: Kind, m: u64, n: u64, data: Vec<Val> }
+struct Record { names: Vec<str>, values: Vec<Val> }
+struct Handle { name: str, params: Vec<str>, body: Vec<Node>, scope: Record }
+struct Transfer { num: Vec<f64>, den: Vec<f64> }
+
+enum Val { Nothing, Num(f64), Bool(bool), Com(f64, f64), Chars(str), Words(str), All, Table(Grid), Struct(Record), Fn(Box<Handle>), Tf(Transfer), Multi(Vec<Val>) }
+
+// A number that may be complex. `c` says it is, even when the imaginary part is zero.
+@derive(Copy)
+struct Z { re: f64, im: f64, c: bool }
+
+// The page's clock, for tic and toc.
+extern service PageClock { fn read() -> f64 = "page_clock" }
+
+const LAB_CELLS: f64 = 1000000.0
+
+fn table(kind: Kind, m: u64, n: u64, move data: Vec<Val>) -> Val { .Table(Grid { kind, m, n, data }) }
+
+// A 1 by 1 array is its only entry.
+fn array_of(m: u64, n: u64, move data: Vec<Val>) -> Val {
+    if m == 1 && n == 1 { return data[0].clone() }
+    table(Kind.Array, m, if m == 0 { 0 } else { n }, data)
+}
+fn no_values() -> Vec<Val> { Vec.new<Val>() }
+fn empty_array() -> Val { table(Kind.Array, 0, 0, no_values()) }
+fn row_of(move data: Vec<Val>) -> Val { let n = data.len(); array_of(1, n, data) }
+fn column_of(move data: Vec<Val>) -> Val { let m = data.len(); array_of(m, 1, data) }
+fn nums(values: Vec<f64>) -> Vec<Val> { let out = no_values(); for x in values { out.push(.Num(x)) }; out }
+fn num_row(values: Vec<f64>) -> Val { row_of(nums(values)) }
+fn num_column(values: Vec<f64>) -> Val { column_of(nums(values)) }
+fn whole(n: u64) -> Val { .Num(n.to_f64()) }
+
+fn letters(s: str) -> Vec<Val> {
+    let out = no_values()
+    let at: u64 = 0
+    while at < s.len() { let next = at + char_width(s.byte(at)); out.push(.Chars(s[at..next].clone())); at = next }
+    out
+}
+fn letter_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { let b = s.byte(i); if b < 128 || b >= 192 { n += 1 } }
+    n
+}
+
+fn is_table(v: Val, kind: Kind) -> bool { if v is .Table(g) { g.kind == kind } else { false } }
+fn is_cell(v: Val) -> bool { is_table(v, Kind.Cell) }
+fn is_typed(v: Val) -> bool { if v is .Table(g) { typed_kind(g.kind) } else { false } }
+fn typed_kind(k: Kind) -> bool { k != Kind.Array && k != Kind.Cell && k != Kind.Structs }
+fn plain_array(v: Val) -> bool { if v is .Table(g) { g.kind == Kind.Array || g.kind == Kind.Structs } else { false } }
+fn is_words(v: Val) -> bool { v is .Chars(_) || v is .Words(_) }
+fn is_absent(v: Val) -> bool { v is .Nothing }
+
+fn rows_in(v: Val) -> u64 { if v is .Table(g) { g.m } else { 1 } }
+fn cols_in(v: Val) -> u64 { match v { .Table(g) => g.n, .Chars(s) => letter_count(s), _ => 1 } }
+fn count_in(v: Val) -> u64 { rows_in(v) * cols_in(v) }
+fn vector_shape(v: Val) -> bool { rows_in(v) == 1 || cols_in(v) == 1 }
+
+// Entries row by row.
+fn entries(v: Val) -> Vec<Val> { match v { .Table(g) => g.data.clone(), .Chars(s) => letters(s), _ => [v.clone()].to_vec() } }
+
+// Entries column by column.
+fn flat(v: Val) -> Vec<Val> {
+    if v is .Table(g) {
+        if g.m <= 1 || g.n <= 1 { return g.data.clone() }
+        let out = Vec.with_capacity<Val>(g.data.len())
+        for c in 0..g.n { for r in 0..g.m { out.push(g.data[r * g.n + c].clone()) } }
+        return out
+    }
+    entries(v)
+}
+
+// The other way round: a column by column list as a table's row by row entries.
+fn by_rows(values: Vec<Val>, m: u64, n: u64, fill: Val) -> Vec<Val> {
+    let out = Vec.with_capacity<Val>(m * n)
+    for r in 0..m { for c in 0..n { let i = r + c * m; out.push(if i < values.len() { values[i].clone() } else { fill.clone() }) } }
+    out
+}
+fn reshaped(values: Vec<Val>, m: u64, n: u64) -> Val { array_of(m, n, by_rows(values, m, n, .Num(0.0))) }
+
+fn scalar(v: Val) -> Val fails { ExportProblem } {
+    match v {
+        .Table(g) => if g.kind != Kind.Cell && g.data.len() == 1 { return g.data[0].clone() },
+        .Chars(_) => {}, .Words(_) => {}, .Nothing => {},
+        _ => return v.clone()
+    }
+    fail problem("Expected a numeric scalar")
+}
+
+fn real_scalar(v: Val) -> f64 fails { ExportProblem } {
+    match scalar(v)? { .Num(x) => x, .Bool(b) => if b { 1.0 } else { 0.0 }, _ => fail problem("Expected real values") }
+}
+
+fn check_size(m: f64, n: f64) fails { ExportProblem } {
+    if std.f64.floor(m) != m || std.f64.floor(n) != n || !(m >= 0.0) || !(n >= 0.0) || m * n > LAB_CELLS || m + n > LAB_CELLS { fail problem("Invalid or too large array size") }
+}
+fn check_counts(m: u64, n: u64) fails { ExportProblem } { check_size(m.to_f64(), n.to_f64())? }
+
+fn is_whole(x: f64) -> bool { std.f64.is_finite(x) && std.f64.floor(x) == x }
+fn safe_whole(x: f64) -> bool { is_whole(x) && std.f64.abs(x) <= 9007199254740991.0 }
+fn away_round(x: f64) -> f64 { let r = std.f64.floor(std.f64.abs(x) + 0.5); if std.f64.abs(x) + 0.5 == std.f64.abs(x) || is_whole(x) { x } else if x < 0.0 { 0.0 - r } else { r } }
+
+fn z(x: f64) -> Z { Z { re: x, im: 0.0, c: false } }
+fn zc(re: f64, im: f64) -> Z { Z { re, im, c: true } }
+fn from_z(x: Z) -> Val { if x.c { .Com(x.re, x.im) } else { .Num(x.re) } }
+
+fn as_z(v: Val) -> Option<Z> {
+    match v {
+        .Num(x) => .Some(z(x)), .Bool(b) => .Some(z(if b { 1.0 } else { 0.0 })), .Com(re, im) => .Some(zc(re, im)),
+        .Chars(s) => if s.is_empty() { .None } else { .Some(z(std.text.scalar_at(s, 0).to_f64())) },
+        _ => .None
+    }
+}
+fn number_of(v: Val, name: str) -> Z fails { ExportProblem } {
+    if as_z(v) is .Some(x) { return x }
+    fail problem("Unexpected type of argument in function $name")
+}
+fn real_of(v: Val) -> f64 fails { ExportProblem } {
+    let x = number_of(v, "number")?
+    if x.c { fail problem("Expected real values") }
+    x.re
+}
+fn reals(v: Val) -> Vec<f64> fails { ExportProblem } { let out = Vec.new<f64>(); for x in flat(v) { out.push(real_of(x)?) }; out }
+fn zs_of(v: Val, name: str) -> Vec<Z> fails { ExportProblem } { let out = Vec.new<Z>(); for x in flat(v) { out.push(number_of(x, name)?) }; out }
+fn z_vals(values: Vec<Z>) -> Vec<Val> { let out = no_values(); for x in values { out.push(from_z(x)) }; out }
+
+fn true_entry(v: Val) -> bool {
+    match v { .Num(x) => x != 0.0 && x == x, .Bool(b) => b, .Com(re, im) => re != 0.0 || im != 0.0, .Chars(s) => !s.is_empty(), .Nothing => false, _ => true }
+}
+fn truth(v: Val) -> bool {
+    match v {
+        .Table(g) => { for x in g.data { if !true_entry(x) { return false } }; !g.data.is_empty() },
+        _ => true_entry(v)
+    }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    if a == b { return true }
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) { return false }
+    std.f64.abs(a - b) <= std.f64.max(1e-12 * std.f64.max(std.f64.abs(a), std.f64.abs(b)), 1e-15)
+}
+fn z_equal(a: Z, b: Z) -> bool { near(a.re, b.re) && near(a.im, b.im) }
+
+fn same_value(a: Val, b: Val) -> bool fails { ExportProblem } {
+    if is_words(a) || is_words(b) { return words_of(a) == words_of(b) }
+    z_equal(number_of(a, "equal")?, number_of(b, "equal")?)
+}
+
+fn words_of(v: Val) -> str { match v { .Chars(s) => s.clone(), .Words(s) => s.clone(), _ => lab_shown(v, false, false, false) } }
+
+fn all_logical(data: Vec<Val>) -> bool { for x in data { if !(x is .Bool(_)) { return false } }; !data.is_empty() }
+
+fn kind_name(k: Kind) -> str {
+    match k {
+        Kind.Int8 => "int8", Kind.Int16 => "int16", Kind.Int32 => "int32", Kind.Uint8 => "uint8", Kind.Uint16 => "uint16", Kind.Uint32 => "uint32",
+        Kind.Single => "single", Kind.Logical => "logical", Kind.Letters => "char", Kind.Cell => "cell", _ => "double"
+    }
+}
+fn named_kind(name: str) -> Kind {
+    match name {
+        "int8" => Kind.Int8, "int16" => Kind.Int16, "int32" => Kind.Int32, "uint8" => Kind.Uint8, "uint16" => Kind.Uint16, "uint32" => Kind.Uint32,
+        "single" => Kind.Single, "logical" => Kind.Logical, "char" => Kind.Letters, _ => Kind.Array
+    }
+}
+fn class_of(v: Val) -> str {
+    match v {
+        .Table(g) => if g.kind == Kind.Structs { "struct" } else if g.kind == Kind.Array && all_logical(g.data) { "logical" } else { kind_name(g.kind) },
+        .Chars(_) => "char", .Bool(_) => "logical", .Struct(_) => "struct", .Words(_) => "string", .Fn(_) => "function_handle", .Tf(_) => "tf", _ => "double"
+    }
+}
+
+fn whole_limits(k: Kind) -> (f64, f64) {
+    match k {
+        Kind.Int8 => (-128.0, 127.0), Kind.Int16 => (-32768.0, 32767.0), Kind.Int32 => (-2147483648.0, 2147483647.0),
+        Kind.Uint8 => (0.0, 255.0), Kind.Uint32 => (0.0, 4294967295.0), _ => (0.0, 65535.0)
+    }
+}
+
+fn cast_entry(k: Kind, v: Val) -> Val fails { ExportProblem } {
+    let x = number_of(v, "number")?
+    if k == Kind.Array { return from_z(x) }
+    if k == Kind.Single { return from_z(Z { re: x.re.to_f32().to_f64(), im: x.im.to_f32().to_f64(), c: x.c }) }
+    if k == Kind.Logical {
+        if x.c || x.re != x.re { fail problem("Cannot convert complex values or NaN to logical") }
+        return .Bool(x.re != 0.0)
+    }
+    if x.c { fail problem("Expected real values") }
+    let (low, high) = whole_limits(k)
+    let value = if x.re != x.re { 0.0 } else { std.f64.min(high, std.f64.max(low, away_round(x.re))) }
+    if k == Kind.Letters { .Chars(std.text.from_scalar(value.to_u32())) } else { .Num(clean_zero(value)) }
+}
+
+fn cast(k: Kind, v: Val) -> Val fails { ExportProblem } {
+    if k == Kind.Letters && is_words(v) { return .Chars(words_of(v)) }
+    let data = no_values()
+    for x in entries(v) { data.push(cast_entry(k, x)?) }
+    let (m, n) = (rows_in(v), cols_in(v))
+    if k == Kind.Letters && m <= 1 { return .Chars(joined_words(data)) }
+    if k == Kind.Array || (k == Kind.Logical && !data.is_empty()) { array_of(m, n, data) } else { table(k, m, n, data) }
+}
+
+fn joined_words(data: Vec<Val>) -> str { let out = std.text.Builder.new(); for x in data { out.push_str(words_of(x)) }; out.finish() }
+
+// The result of picking or moving entries keeps the class of where they came from.
+fn alike(v: Val, m: u64, n: u64, move data: Vec<Val>) -> Val fails { ExportProblem } {
+    match v {
+        .Table(g) => if g.kind == Kind.Cell { table(Kind.Cell, m, n, data) } else if typed_kind(g.kind) { cast(g.kind, array_of(m, n, data))? }
+            else if g.kind == Kind.Structs && data.len() != 1 { table(Kind.Structs, m, n, data) } else { array_of(m, n, data) },
+        .Chars(_) => if m <= 1 { .Chars(joined_words(data)) } else { array_of(m, n, data) },
+        _ => array_of(m, n, data)
+    }
+}
+
+fn flip_table(v: Val, conjugate: bool) -> Val fails { ExportProblem } {
+    let (m, n, data) = (rows_in(v), cols_in(v), entries(v))
+    let out = Vec.with_capacity<Val>(data.len())
+    for c in 0..n { for r in 0..m {
+        let x = data[r * n + c].clone()
+        if conjugate { let y = number_of(x, "conj")?; out.push(from_z(Z { re: y.re, im: -y.im, c: y.c })) } else { out.push(x) }
+    } }
+    array_of(n, m, out)
+}
+
+fn joined_tables(blocks: Vec<Val>, down: bool) -> Val fails { ExportProblem } {
+    if blocks.is_empty() { return empty_array() }
+    let (m, n, data) = (rows_in(blocks[0]), cols_in(blocks[0]), entries(blocks[0]))
+    for i in 1..blocks.len() {
+        let (p, q, more) = (rows_in(blocks[i]), cols_in(blocks[i]), entries(blocks[i]))
+        if more.is_empty() { continue }
+        if data.is_empty() { m = p; n = q; data = more; continue }
+        if down && n == q { data.append_cloned(more); m += p }
+        else if !down && m == p {
+            let out = Vec.with_capacity<Val>(data.len() + more.len())
+            for r in 0..m { for c in 0..n { out.push(data[r * n + c].clone()) }; for c in 0..q { out.push(more[r * q + c].clone()) } }
+            data = out
+            n += q
+        } else { fail problem("Dimensions of arrays being concatenated are inconsistent") }
+    }
+    array_of(m, n, data)
+}
+
+fn number_range(a: f64, step: f64, b: f64) -> Val fails { ExportProblem } {
+    if !std.f64.is_finite(a) || !std.f64.is_finite(step) || !std.f64.is_finite(b) || step == 0.0 { return row_of(no_values()) }
+    let count = std.f64.max(0.0, std.f64.floor((b - a) / step + 1e-12) + 1.0)
+    check_size(1.0, count)?
+    let out = no_values()
+    for k in 0..count.to_u64() { out.push(.Num(a + k.to_f64() * step)) }
+    row_of(out)
+}
+
+fn positions(value: Val, size: u64, grow: bool) -> Vec<u64> fails { ExportProblem } {
+    let out = Vec.new<u64>()
+    if value is .All { for i in 0..size { out.push(i) }; return out }
+    let values = flat(value)
+    if all_logical(values) {
+        for i in 0..values.len() { if true_entry(values[i]) { if i >= size { fail problem("Logical index is out of bounds") }; out.push(i) } }
+        return out
+    }
+    for v in values {
+        let x = if v is .Num(x) { x } else { 0.0 }
+        if !safe_whole(x) || x < 1.0 || (!grow && x > size.to_f64()) { fail problem("Indices must be positive integers or logical values within array bounds") }
+        out.push(x.to_u64() - 1)
+    }
+    out
+}
+
+fn picked(v: Val, args: Vec<Val>, braces: bool) -> Val fails { ExportProblem } {
+    let (m, n) = (rows_in(v), cols_in(v))
+    if args.is_empty() || args.len() > 2 { fail problem("Use one or two indices") }
+    let data = entries(v)
+    let out = no_values()
+    let (rows, cols) = (0u64, 0u64)
+    if args.len() == 2 {
+        let (ri, ci) = (positions(args[0], m, false)?, positions(args[1], n, false)?)
+        for r in ri { for c in ci { out.push(data[r * n + c].clone()) } }
+        rows = ri.len(); cols = if rows == 0 { 0 } else { ci.len() }
+    } else {
+        let chosen = positions(args[0], m * n, false)?
+        for i in chosen { out.push(data[(i % m) * n + i / m].clone()) }
+        let (im, jn, k) = (rows_in(args[0]), cols_in(args[0]), chosen.len())
+        let listed = im == 1 || jn == 1
+        let picks = entries(args[0])
+        let mask = picks.is_empty() || all_logical(picks)
+        if args[0] is .All || (n == 1 && listed) || (mask && m != 1) { rows = k; cols = if k == 0 { 0 } else { 1 } }
+        else if (m == 1 && listed) || mask { rows = 1; cols = k }
+        else { rows = im; cols = jn; out = by_rows(out, im, jn, .Num(0.0)) }
+    }
+    if is_cell(v) {
+        if !braces { return table(Kind.Cell, rows, cols, out) }
+        if out.len() == 1 { return out[0].clone() }
+        return .Multi(flat(table(Kind.Cell, rows, cols, out)))
+    }
+    if braces { fail problem("Brace indexing requires a cell array") }
+    if v is .Chars(_) { return .Chars(joined_words(flat(table(Kind.Array, 1, out.len(), out)))) }
+    alike(v, rows, cols, out)?
+}
+
+fn has_place(list: Vec<u64>, i: u64) -> bool { for x in list { if x == i { return true } }; false }
+fn furthest(list: Vec<u64>, start: u64) -> u64 { let top = start; for x in list { if x + 1 > top { top = x + 1 } }; top }
+
+fn replaced(v: Val, args: Vec<Val>, value: Val, braces: bool) -> Val fails { ExportProblem } {
+    let deletion = plain_array(value) && count_in(value) == 0
+    let (m, n) = (rows_in(v), cols_in(v))
+    if args.is_empty() || args.len() > 2 { fail problem("Use one or two indices") }
+    let two = args.len() == 2
+    let ri = positions(args[0], if two { m } else { m * n }, !deletion)?
+    let ci = if two { positions(args[1], n, !deletion)? } else { Vec.new<u64>() }
+    let cell = braces || is_cell(v)
+    let fill: Val = if cell { empty_array() } else if v is .Chars(_) { .Chars(" ") } else { .Num(0.0) }
+    let data = entries(v)
+    let out = no_values()
+    let (rows, cols) = (0u64, 0u64)
+    if deletion && !braces {
+        if !two {
+            let all = flat(v)
+            let gone = Vec.filled<bool>(all.len(), false)
+            for i in ri { gone[i] = true }
+            for i in 0..all.len() { if !gone[i] { out.push(all[i].clone()) } }
+            if n == 1 && m != 1 { rows = out.len(); cols = 1 } else { rows = 1; cols = out.len() }
+        } else if args[1] is .All {
+            for r in 0..m { if !has_place(ri, r) { rows += 1; for c in 0..n { out.push(data[r * n + c].clone()) } } }
+            cols = n
+        } else if args[0] is .All {
+            for r in 0..m { for c in 0..n { if !has_place(ci, c) { out.push(data[r * n + c].clone()) } } }
+            rows = m
+            for c in 0..n { if !has_place(ci, c) { cols += 1 } }
+        } else { fail problem("Deletion requires a full row or column") }
+        if rows == 0 { cols = 0 }
+    } else {
+        if cell && !braces && !is_cell(value) { fail problem("Cell assignment with parentheses requires a cell array") }
+        let values = if braces { [value.clone()].to_vec() } else { flat(value) }
+        let count = if two { ri.len() * ci.len() } else { ri.len() }
+        if values.len() != 1 && values.len() != count { fail problem("Assignment sizes do not match") }
+        if two {
+            rows = furthest(ri, m); cols = furthest(ci, n)
+            check_counts(rows, cols)?
+            if rows == m && cols == n { out = data } else {
+                for r in 0..rows { for c in 0..cols { out.push(if r < m && c < n { data[r * n + c].clone() } else { fill.clone() }) } }
+            }
+            for j in 0..ci.len() { for i in 0..ri.len() { out[ri[i] * cols + ci[j]] = values[if values.len() == 1 { 0 } else { i + j * ri.len() }].clone() } }
+        } else {
+            let size = furthest(ri, m * n)
+            rows = if n == 1 && m != 1 { size } else if m == 0 { 1 } else { m }
+            cols = if rows == 0 { 0 } else { (size + rows - 1) / rows }
+            check_counts(rows, cols)?
+            if rows == m && cols == n { out = data } else { out = by_rows(flat(v), rows, cols, fill) }
+            for k in 0..ri.len() { let i = ri[k]; out[(i % rows) * cols + i / rows] = values[if values.len() == 1 { 0 } else { k }].clone() }
+        }
+    }
+    if cell { return table(Kind.Cell, rows, cols, out) }
+    if v is .Chars(_) { return .Chars(joined_words(flat(table(Kind.Array, rows, cols, out)))) }
+    alike(v, rows, cols, out)?
+}
+
+// Joins two tables entry by entry. A single row, column or value is repeated.
+fn paired(a: Val, b: Val, op: str) -> Val fails { ExportProblem } {
+    let (am, an, bm, bn) = (rows_in(a), cols_in(a), rows_in(b), cols_in(b))
+    if (am != bm && am != 1 && bm != 1) || (an != bn && an != 1 && bn != 1) { fail problem("Array sizes are incompatible") }
+    if am == 1 && an == 1 && bm == 1 && bn == 1 { return pair_value(entries(a)[0], entries(b)[0], op)? }
+    let (m, n) = (if am == 1 { bm } else { am }, if an == 1 { bn } else { an })
+    let (x, y) = (entries(a), entries(b))
+    let out = Vec.with_capacity<Val>(m * n)
+    for r in 0..m { for c in 0..n {
+        out.push(pair_value(x[(if am == 1 { 0 } else { r }) * an + (if an == 1 { 0 } else { c })], y[(if bm == 1 { 0 } else { r }) * bn + (if bn == 1 { 0 } else { c })], op)?)
+    } }
+    array_of(m, n, out)
+}
+
+// How a number, matrix, cell or struct is written in the Command Window.
+
+fn pad_left(s: str, width: u64, with: str) -> str {
+    let have = letter_count(s)
+    if have >= width { s.clone() } else { "${with.repeat(width - have)}$s" }
+}
+fn pad_right(s: str, width: u64) -> str { let have = letter_count(s); if have >= width { s.clone() } else { "$s${" ".repeat(width - have)}" } }
+
+fn sci_power(x: f64, digits: u64) -> i64 {
+    let s = std.text.fmt_f64_sci(x, digits - 1)
+    let at = text_place(s, "e", 0) ?? s.len()
+    std.num.parse_i64(s[std.num.min(at + 1, s.len())..s.len()].clone().replace("+", "")) ?? 0
+}
+// Like the browser's toPrecision.
+fn precise(x: f64, digits: u64) -> str {
+    if x == 0.0 { return std.text.fmt_f64_fixed(0.0, digits - 1) }
+    let power = sci_power(x, digits)
+    if power < -6 || power >= digits.to_i64() { return exponent_words(x, digits - 1) }
+    std.text.fmt_f64_fixed(x, (digits.to_i64() - 1 - power).to_u64())
+}
+
+fn real_words(x: f64, long: bool, fixed: bool) -> str {
+    if !std.f64.is_finite(x) { return if x != x { "NaN" } else if x < 0.0 { "-Inf" } else { "Inf" } }
+    let size = std.f64.abs(x)
+    if (size >= 1e5 || (size > 0.0 && size < 1e-4)) && (fixed || !safe_whole(x)) { return std.text.fmt_f64_sci(x, if long { 14 } else { 4 }) }
+    if !fixed && is_whole(x) { return number_words(x) }
+    if long { return precise(x, 15) }
+    std.text.fmt_f64_fixed(if x == 0.0 { 0.0 } else { x }, 4)
+}
+
+fn aligned(cells: Vec<str>, n: u64) -> str {
+    let widths = Vec.filled<u64>(n, 0)
+    for i in 0..cells.len() { let w = letter_count(cells[i]); if w > widths[i % n] { widths[i % n] = w } }
+    let out = std.text.Builder.new()
+    for i in 0..cells.len() {
+        if i % n == 0 && i > 0 { out.push_str("\n") }
+        out.push_str("    ")
+        out.push_str(pad_left(cells[i], widths[i % n], " "))
+    }
+    out.finish()
+}
+
+fn polynomial_words(p: Vec<f64>, long: bool) -> str {
+    let out = ""
+    for i in 0..p.len() {
+        let (c, power) = (p[i], p.len() - i - 1)
+        if c == 0.0 { continue }
+        let size = std.f64.abs(c)
+        let term = if power == 0 { real_words(size, long, false) } else { "${if size == 1.0 { "" } else { real_words(size, long, false) }}s${if power > 1 { "^$power" } else { "" }}" }
+        out = if out.is_empty() { "${if c < 0.0 { "-" } else { "" }}$term" } else { "$out${if c < 0.0 { " - " } else { " + " }}$term" }
+    }
+    if out.is_empty() { "0" } else { out }
+}
+
+fn lab_cell(x: Val, long: bool) -> str {
+    let s = lab_shown(x, long, false, false)
+    if is_words(x) { return "\u{7b}$s\u{7d}" }
+    let class = class_of(x)
+    if count_in(x) == 0 && class == "double" { return "\u{7b}[]\u{7d}" }
+    let plain = !(x is .Multi(_)) && (class == "double" || class == "logical" || class == "single" || class.contains("int"))
+    if plain && !s.contains("\n") && count_in(x) == 1 { return "\u{7b}[$s]\u{7d}" }
+    "\u{7b}${rows_in(x)}×${cols_in(x)} $class\u{7d}"
+}
+
+fn complex_words(re: f64, im: f64, long: bool) -> str { "${real_words(re, long, true)}${if im < 0.0 { " - " } else { " + " }}${real_words(std.f64.abs(im), long, true)}i" }
+
+fn lab_shown(v: Val, long: bool, raw: bool, fixed: bool) -> str {
+    match v {
+        .Nothing => "", .All => ":",
+        .Num(x) => real_words(x, long, fixed),
+        .Bool(b) => if b { "1" } else { "0" },
+        .Com(re, im) => if im != 0.0 { complex_words(re, im, long) } else { real_words(re, long, fixed) },
+        .Chars(s) => if raw { s.clone() } else { "'${s.replace("'", "''")}'" },
+        .Words(s) => if raw { s.clone() } else { "\"${s.replace("\"", "\"\"")}\"" },
+        .Tf(t) => {
+            let (num, den) = (polynomial_words(t.num, long), polynomial_words(t.den, long))
+            let width = std.num.max(num.len(), den.len())
+            "  ${" ".repeat((width - num.len()) / 2)}$num\n  ${"-".repeat(width)}\n  ${" ".repeat((width - den.len()) / 2)}$den\n\n  Continuous-time transfer function."
+        },
+        .Struct(r) => {
+            if r.names.is_empty() { return "  struct with no fields." }
+            let lines = Vec.new<str>()
+            for i in 0..r.names.len() {
+                let s = lab_shown(r.values[i], long, false, false)
+                lines.push("    ${r.names[i]}: ${if s.contains("\n") { "[${rows_in(r.values[i])}×${cols_in(r.values[i])} ${class_of(r.values[i])}]" } else { s }}")
+            }
+            "  struct with fields:\n\n${std.text.join(lines, "\n")}"
+        },
+        .Fn(h) => { let name = h.view().name.clone(); "@${if name.is_empty() { "(...)" } else { name }}" },
+        .Multi(list) => { let lines = Vec.new<str>(); for x in list { lines.push(lab_shown(x, long, raw, fixed)) }; std.text.join(lines, "\n") },
+        .Table(g) => grid_words(g, long, raw)
+    }
+}
+
+fn grid_words(g: Grid, long: bool, raw: bool) -> str {
+    if g.kind == Kind.Cell {
+        let cells = Vec.new<str>()
+        for x in g.data { cells.push(lab_cell(x, long)) }
+        return "  ${g.m}×${g.n} cell array${if cells.is_empty() { "" } else { "\n${aligned(cells, g.n)}" }}"
+    }
+    if g.kind == Kind.Letters {
+        let lines = Vec.new<str>()
+        for r in 0..g.m { lines.push(lab_shown(.Chars(joined_words(g.data.slice(r * g.n, (r + 1) * g.n))), long, raw, false)) }
+        return std.text.join(lines, "\n")
+    }
+    if g.data.is_empty() { return "[]" }
+    if typed_kind(g.kind) && g.data.len() == 1 { return lab_shown(g.data[0], long, raw, false) }
+    let (integers, top) = (true, 0.0f64)
+    for x in g.data {
+        match x {
+            .Num(a) => { if std.f64.is_finite(a) { top = std.f64.max(top, std.f64.abs(a)); integers = integers && std.f64.floor(a) == a } },
+            .Bool(b) => if b { top = std.f64.max(top, 1.0) },
+            .Com(re, im) => { integers = false; let size = std.f64.max(std.f64.abs(re), std.f64.abs(im)); if std.f64.is_finite(size) { top = std.f64.max(top, size) } },
+            _ => {}
+        }
+    }
+    let power = if !integers && top > 0.0 && (top >= 1e3 || top < 1e-2) { std.f64.floor(std.f64.log10(top)) } else { 0.0 }
+    let scale = std.f64.pow(10.0, power)
+    let cells = Vec.new<str>()
+    for x in g.data {
+        let y: Val = if power == 0.0 { x.clone() } else { match x { .Num(a) => .Num(a / scale), .Bool(b) => .Num(if b { 1.0 / scale } else { 0.0 }), .Com(re, im) => .Com(re / scale, im / scale), _ => x.clone() } }
+        cells.push(lab_shown(y, long, raw, !integers))
+    }
+    let head = if power == 0.0 { "" } else { "   1.0e${if power < 0.0 { "-" } else { "+" }}${pad_left(number_words(std.f64.abs(power)), 2, "0")} *\n\n" }
+    "$head${aligned(cells, g.n)}"
+}

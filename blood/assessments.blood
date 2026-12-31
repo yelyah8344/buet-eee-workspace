@@ -1,0 +1,224 @@
+namespace planner
+
+// Merge descending recorded scores with the same proposed score on every remaining CT.
+fn projected(scores: Vec<f64>, count: i32, remaining: i32, proposed: f64) -> f64 {
+    let used = 0
+    let total = 0.0
+    for i in 0..count {
+        if i - used < remaining && (used >= scores.len().to_i32() || scores[used.to_u64()] < proposed) {
+            total += proposed
+        } else {
+            total += scores[used.to_u64()]
+            used += 1
+        }
+    }
+    total / count.to_f64() * 100.0
+}
+
+fn ct_target(scores: Vec<f64>, count: i32, remaining: i32, target: f64, total: f64, mut result: [f64]) -> i32 {
+    let threshold = target - 0.000000001
+    result[0] = projected(scores, count, remaining, 0.0)
+    if result[0] >= threshold { return 0 }
+    result[1] = projected(scores, count, remaining, 1.0)
+    if remaining == 0 { return 1 }
+    if result[1] < threshold { return 2 }
+    let low = 0.0
+    let high = 1.0
+    for _ in 0..50 {
+        let mid = (low + high) / 2.0
+        if projected(scores, count, remaining, mid) >= threshold { high = mid } else { low = mid }
+    }
+    result[2] = high * 100.0
+    let marks = std.f64.ceil(high * total * 2.0 - 0.000000001) / 2.0
+    result[3] = if marks > total { total } else { marks }
+    3
+}
+
+// Match a slot once, retaining its first position but using the latest valid mark.
+fn ct_plan(root: std.json.Value) -> std.json.Value {
+    let count = whole_or(root, "ctCount", 1.0, 10000.0, 0.0).to_i32()
+    if count == 0 { return std.json.Value.Null }
+    let best = whole_or(root, "bestCt", 1.0, count.to_f64(), count.to_f64()).to_i32()
+    let target = number_or(root, "target", 0.0, 100.0, 0.0)
+    let total = number_or(root, "remainingTotal", 0.0, 1e15, 0.0)
+    let scores = Vec.new<f64>()
+    if has(root, "marks") {
+        if target == 0.0 { target = 80.0 }
+        let course = read_text(root, "course")
+        let keys = Set.new<str>()
+        for i in 0..count { keys.insert("$course::ct::${i + 1}") }
+        let order = Vec.new<str>()
+        let latest = Map.new<str, std.json.Value>()
+        for mark in records_in(root, "marks") {
+            let key = read_text(mark, "slotKey")
+            if !keys.contains(key) { continue }
+            let earned = value_at(mark, "earned").as_f64() ?? -1.0
+            let possible = value_at(mark, "total").as_f64() ?? 0.0
+            if possible <= 0.0 || earned < 0.0 || earned > possible { continue }
+            if !latest.contains(key) { order.push(key.clone()) }
+            latest.insert(key, mark.clone())
+        }
+        for key in order {
+            let row = latest.get(key) ?? std.json.Value.Null
+            total = value_at(row, "total").as_f64() ?? 20.0
+            scores.push((value_at(row, "earned").as_f64() ?? 0.0) / total)
+        }
+    } else {
+        for score in value_list(root, "scores") { scores.push(score.as_f64() ?? 0.0) }
+    }
+    if target == 0.0 { return std.json.Value.Null }
+    if total == 0.0 { total = 20.0 }
+    let remaining = if scores.len() < count.to_u64() { count - scores.len().to_i32() } else { 0 }
+    scores.sort_by { a, b => order_number(b, a) }
+    let result = [0.0f64, 0.0, 0.0, 0.0]
+    let status = ct_target(scores, best, remaining, target, total, mut result)
+    let out = std.json.object()
+    put(mut out, "target", target)
+    put(mut out, "counted", best.to_f64())
+    put(mut out, "remaining", remaining.to_f64())
+    put(mut out, "total", total)
+    out.push("current", if scores.is_empty() { std.json.Value.Null } else { std.json.Value.from_f64(result[0]) })
+    add_text(mut out, "status", match status { 0 => "secured", 1 => "missed", 2 => "out-of-reach", _ => "needed" })
+    if status == 0 || status == 3 {
+        put(mut out, "needPct", result[2])
+        put(mut out, "needMarks", result[3])
+    } else { put(mut out, "best", result[1]) }
+    out.finish()
+}
+
+@export("ct_pace")
+pub fn ct_pace(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Value.parse_bytes(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(ct_plan(root).encode(), mut output)
+}
+
+@export("attendance")
+pub fn attendance(present: f64, late: f64, missed: f64, requests: f64, limit: f64, minimum: f64, mut out: [f64]) -> i32 {
+    let attended = present + late
+    let excused = if requests > limit { limit } else { requests }
+    let absent = missed + requests - excused
+    let held = attended + absent
+    out[0] = held
+    out[1] = attended
+    out[2] = absent
+    out[3] = excused
+    if held == 0.0 { return 0 }
+    let pct = attended * 100.0 / held
+    let spare = std.f64.floor(attended * 100.0 / minimum - held)
+    out[4] = pct
+    out[5] = if spare > 0.0 { spare } else { 0.0 }
+    if pct < minimum { 1 } else if pct < minimum + 15.0 { 2 } else { 3 }
+}
+
+test "best three tests include both remaining scores" {
+    let scores = [0.8f64, 0.6].to_vec()
+    let result = [0.0f64, 0.0, 0.0, 0.0]
+    assert ct_target(scores, 3, 2, 80.0, 20.0, mut result) == 3
+    assert result[3] == 16.0
+}
+
+test "excess excused absences count against attendance" {
+    let result = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert attendance(3.0, 1.0, 0.0, 4.0, 3.0, 60.0, mut result) == 3
+    assert result[4] == 80.0
+    assert result[5] == 1.0
+}
+
+test "failed and incomplete courses add no GPA credits" {
+    let result = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    record_grade(mut result, 9, 3.0)
+    record_grade(mut result, 10, 1.5)
+    assert result[0] == 3.0
+    assert result[2] == 0.0
+    assert result[6] == 1.0
+    assert result[7] == 1.0
+}
+
+// Each row contains earned, possible, and a slot marker. Positive slots are CTs,
+// negative slots are lab tests and zero identifies other assessments.
+@export("mark_summary")
+pub fn mark_summary(rows: [f64], ct: i32, lab: i32, best: i32, mut out: [f64], mut slots: [f64]) {
+    let width = ct + lab
+    let n = rows.len() / 3
+    for i in 0..n {
+        let earned = rows[i * 3]
+        let possible = rows[i * 3 + 1]
+        let tag = rows[i * 3 + 2].to_i32()
+        if !(possible > 0.0 && earned >= 0.0 && earned <= possible) { continue }
+        out[0] += earned
+        out[1] += possible
+        if tag <= 0 {
+            out[5] += earned
+            out[6] += possible
+        }
+        if tag == 0 || tag > ct || tag < -lab { continue }
+        let slot = if tag > 0 { tag - 1 } else { ct - tag - 1 }
+        slots[slot.to_u64()] = earned
+        slots[(slot + width).to_u64()] = possible
+    }
+    for i in 0..width {
+        if slots[(i + width).to_u64()] == 0.0 {
+            if i < ct { out[2] += 1.0 } else { out[3] += 1.0 }
+        }
+    }
+    // Prefer the earlier slot on equal fractions. Mark a selected slot as consumed.
+    let subtotal = 0.0
+    let maximum = 0.0
+    for _ in 0..best {
+        let winner = -1
+        let highest = -1.0
+        for j in 0..ct {
+            let possible = slots[(j + width).to_u64()]
+            if possible == 0.0 { continue }
+            let fraction = slots[j.to_u64()] / possible
+            if fraction > highest {
+                highest = fraction
+                winner = j
+            }
+        }
+        if winner < 0 { break }
+        subtotal += slots[winner.to_u64()]
+        maximum += slots[(winner + width).to_u64()]
+        slots[(winner + width).to_u64()] = 0.0
+        out[4] += 1.0
+    }
+    out[5] += subtotal
+    out[6] += maximum
+}
+
+// These are the app's provisional attendance assumptions.
+@export("attendance_minimum")
+pub fn attendance_minimum() -> f64 { 60.0 }
+
+@export("excused_limit")
+pub fn excused_limit() -> i32 { 3 }
+
+@export("attendance_floor")
+pub fn attendance_floor(index: i32) -> f64 {
+    attendance_minimum() + (6 - index).to_f64() * 5.0
+}
+
+@export("attendance_marks")
+pub fn attendance_marks(pct: f64) -> i32 {
+    for i in 0..7 {
+        if pct >= attendance_floor(i.to_i32()) { return 10 - i.to_i32() }
+    }
+    0
+}
+
+fn lab_score_ok(earned: f64, total: f64, missing_earned: bool, missing_total: bool) -> bool {
+    if missing_total { return missing_earned }
+    std.f64.is_finite(total) && total > 0.0 &&
+        (missing_earned || (earned >= 0.0 && earned <= total))
+}
+
+test "attendance thresholds and optional lab scores" {
+    assert attendance_marks(59.99) == 0
+    assert attendance_marks(60.0) == 4
+    assert attendance_marks(89.99) == 9
+    assert attendance_marks(100.0) == 10
+    assert lab_score_ok(0.0, 0.0, true, true)
+    assert lab_score_ok(0.0, 10.0, true, false)
+    assert !lab_score_ok(1.0, 0.0, false, true)
+    assert !lab_score_ok(10.01, 10.0, false, false)
+}

@@ -1,0 +1,157 @@
+namespace planner
+
+// Complex numbers for the engineering tools, and reading one that was typed.
+
+@derive(std.Json)
+struct Complex { re: f64, im: f64 }
+
+@derive(std.Json)
+struct Phasor { re: f64, im: f64, mag: f64, deg: f64 }
+
+fn complex(re: f64, im: f64) -> Complex { Complex { re: clean_zero(re), im: clean_zero(im) } }
+fn c_add(a: Complex, b: Complex) -> Complex { complex(a.re + b.re, a.im + b.im) }
+fn c_sub(a: Complex, b: Complex) -> Complex { complex(a.re - b.re, a.im - b.im) }
+fn c_mul(a: Complex, b: Complex) -> Complex { complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re) }
+fn c_scale(a: Complex, s: f64) -> Complex { complex(a.re * s, a.im * s) }
+fn c_abs(a: Complex) -> f64 { std.f64.hypot(a.re, a.im) }
+
+fn c_div(a: Complex, b: Complex, label: str) -> Complex fails { ExportProblem } {
+    let size = b.re * b.re + b.im * b.im
+    if size <= 0.0 || !std.f64.is_finite(size) { fail problem("$label cannot be zero.") }
+    complex((a.re * b.re + a.im * b.im) / size, (a.im * b.re - a.re * b.im) / size)
+}
+
+fn phasor(z: Complex) -> Phasor {
+    let mag = c_abs(z)
+    Phasor { re: z.re, im: z.im, mag, deg: if mag < 1e-15 { 0.0 } else { clean_zero(std.f64.atan2(z.im, z.re) * 180.0 / std.f64.PI) } }
+}
+
+fn c_conj(a: Complex) -> Complex { complex(a.re, 0.0 - a.im) }
+
+fn c_polar(mag: f64, degrees: f64) -> Complex {
+    let angle = degrees * std.f64.PI / 180.0
+    complex(mag * std.f64.cos(angle), mag * std.f64.sin(angle))
+}
+
+fn c_degrees(a: Complex) -> f64 { if c_abs(a) == 0.0 { 0.0 } else { std.f64.atan2(a.im, a.re) * 180.0 / std.f64.PI } }
+
+fn c_sqrt(z: Complex) -> Complex {
+    let r = c_abs(z)
+    let im = std.f64.sqrt(std.f64.max(0.0, (r - z.re) / 2.0))
+    complex(std.f64.sqrt(std.f64.max(0.0, (r + z.re) / 2.0)), if z.im < 0.0 { 0.0 - im } else { im })
+}
+
+fn c_cosh(z: Complex) -> Complex { complex(std.f64.cosh(z.re) * std.f64.cos(z.im), std.f64.sinh(z.re) * std.f64.sin(z.im)) }
+fn c_sinh(z: Complex) -> Complex { complex(std.f64.sinh(z.re) * std.f64.cos(z.im), std.f64.cosh(z.re) * std.f64.sin(z.im)) }
+
+fn put_phasor(mut out: std.json.ObjectBuilder, key: str, z: Complex) {
+    let value = std.json.object()
+    put(mut value, "re", z.re)
+    put(mut value, "im", z.im)
+    put(mut value, "mag", c_abs(z))
+    put(mut value, "deg", c_degrees(z))
+    out.push(key, value.finish())
+}
+
+fn sign_byte(b: u8) -> bool { b == 43 || b == 45 }
+fn unit_letter(b: u8) -> bool { up(b) == 73 || up(b) == 74 }
+fn suffix_letter(b: u8) -> bool { let u = up(b); u == 80 || u == 78 || u == 85 || u == 77 || u == 75 || u == 71 }
+
+// Drops the spaces that may sit around a sign or beside j. Any other space stays, and is refused later.
+fn joined_complex(raw: str) -> str {
+    let text = raw.replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\u{a0}", " ")
+    let out = std.bytes.Bytes.new()
+    let last: u8 = 0
+    let before: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 {
+            let next = i
+            while byte_at(text, next) == 32 { next += 1 }
+            let n = byte_at(text, next)
+            let after = next + 1
+            while byte_at(text, after) == 32 { after += 1 }
+            let ends = after >= text.len() || sign_byte(byte_at(text, after))
+            let near_sign = sign_byte(last) || sign_byte(n)
+            let after_unit = unit_letter(last) && (before == 0 || sign_byte(before)) && (digit_byte(n) || n == 46)
+            let before_unit = (digit_byte(last) || last == 46 || last == 0xb5 || suffix_letter(last)) && unit_letter(n) && ends
+            if near_sign || after_unit || before_unit { i = next; continue }
+        }
+        out.push_byte(b)
+        before = last
+        last = b
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+// Where an unsigned number with an optional suffix ends, or `from` when there is none.
+fn number_end(text: str, from: u64) -> u64 {
+    let at = from
+    while digit_byte(byte_at(text, at)) { at += 1 }
+    let whole = at > from
+    if byte_at(text, at) == 46 && (whole || digit_byte(byte_at(text, at + 1))) {
+        at += 1
+        while digit_byte(byte_at(text, at)) { at += 1 }
+    }
+    if at == from { return from }
+    if up(byte_at(text, at)) == 69 {
+        let digits = at + 1
+        if sign_byte(byte_at(text, digits)) { digits += 1 }
+        if digit_byte(byte_at(text, digits)) {
+            at = digits
+            while digit_byte(byte_at(text, at)) { at += 1 }
+        }
+    }
+    if suffix_letter(byte_at(text, at)) { at += 1 }
+    else if byte_at(text, at) == 0xc2 && byte_at(text, at + 1) == 0xb5 { at += 2 }
+    at
+}
+
+// a + jb, or r < angle in degrees.
+fn read_complex(value: str, label: str) -> Complex fails { ExportProblem } {
+    let raw = value.trim().clone()
+    if raw.is_empty() { fail problem("$label cannot be empty.") }
+    if raw.contains("<") {
+        let parts = raw.split("<")
+        if parts.len() != 2 { fail problem("$label polar form must look like r < theta.") }
+        let mag = tool_number(parts[0].clone(), "$label magnitude")?
+        let angle = tool_number(parts[1].clone(), "$label angle")? * std.f64.PI / 180.0
+        return complex(mag * std.f64.cos(angle), mag * std.f64.sin(angle))
+    }
+    let text = joined_complex(raw)
+    let shape = "$label must be a complex number like a + jb or r < theta."
+    if text.contains(" ") { fail problem(shape) }
+    let at: u64 = 0
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    let terms: i64 = 0
+    while at < text.len() {
+        let signed = sign_byte(byte_at(text, at))
+        if at > 0 && !signed { fail problem(shape) }
+        let sign: f64 = if byte_at(text, at) == 45 { -1.0 } else { 1.0 }
+        if signed { at += 1 }
+        let leading = unit_letter(byte_at(text, at))
+        if leading { at += 1 }
+        let end = number_end(text, at)
+        if end == at { fail problem(shape) }
+        let number = sign * tool_number(text[at..end].clone(), if leading { "$label imaginary part" } else { label.clone() })?
+        at = end
+        if leading { im += number }
+        else if unit_letter(byte_at(text, at)) { im += number; at += 1 }
+        else { re += number }
+        terms += 1
+        if terms > 4 { fail problem("$label has too many terms.") }
+    }
+    complex(re, im)
+}
+
+test "typed complex numbers" {
+    let a = read_complex(" 100 + j 50 ", "Z") ?? complex(0.0, 0.0)
+    assert a.re == 100.0 && a.im == 50.0
+    let b = read_complex("-2k -3 j", "Z") ?? complex(0.0, 0.0)
+    assert b.re == -2000.0 && b.im == -3.0
+    let c = read_complex("1 2", "Z") ?? complex(-9.0, 0.0)
+    assert c.re == -9.0
+}

@@ -1,0 +1,495 @@
+namespace planner
+
+// Reads a typed planner request: fixes typos against a small word list and takes the course, dates, times,
+// score, test and room out of the sentence in any order. understand.blood turns them into planner changes.
+
+struct Token { orig: str, word: str, start: u64, used: bool, chunk: u64 }
+struct Line { tokens: Vec<Token>, text: str, all: str }
+struct DateAt { date: str, at: u64, to: bool, weekday: i64, recurring: bool }
+struct TimeAt { start: str, end: str, at: u64, from: bool, to: bool }
+struct TimesRead { times: Vec<TimeAt>, minutes: i64 }
+struct Score { found: bool, earned: f64, total: f64, whole: bool, slash: bool }
+struct Slot { found: bool, kind: str, number: f64, plain: bool, title: str }
+struct CourseHit { row: std.json.Value, problem: str, matches: Vec<std.json.Value> }
+
+const DAY_NAMES: str = "sunday monday tuesday wednesday thursday friday saturday"
+const MONTH_NAMES: str = "january february march april may june july august september october november december"
+const DAY_CHOICE: str = "sunday|monday|tuesday|wednesday|thursday|friday|saturday"
+const MONTH_CHOICE: str = "january|february|march|april|may|june|july|august|september|october|november|december"
+
+// Shorthand that is too far from the real word for typo correction.
+const SHORTHAND: str = "tmrw=tomorrow;tmr=tomorrow;tmrow=tomorrow;tmrrw=tomorrow;2moro=tomorrow;2morrow=tomorrow;tomo=tomorrow;tom=tomorrow;tdy=today;2day=today;tonite=tonight;tonight=today;hw=homework;asgn=assignment;assgn=assignment;assn=assignment;asmt=assignment;assign=assignment;lec=lecture;cls=class;clas=class;clases=classes;sched=schedule;resched=reschedule;pls=please;plz=please;pl=please;nxt=next;wk=week;whats=what is;what's=what is;wats=what is;wat=what;wht=what;whn=when;when's=when is;where's=where is;i've=i have;dont=do not;don't=do not;min=minutes;mins=minutes;minute=minutes;hr=hours;hrs=hours;hour=hours;h=hours;mon=monday;tue=tuesday;tues=tuesday;wed=wednesday;thu=thursday;thur=thursday;thurs=thursday;fri=friday;sat=saturday;sun=sunday;jan=january;feb=february;mar=march;apr=april;jun=june;jul=july;aug=august;sep=september;sept=september;oct=october;nov=november;dec=december;canceled=cancelled;cancel=cancel;postponed=postpone;rescheduled=reschedule;moved=move;delet=delete;delte=delete;dlt=delete;remov=remove;remvoe=remove;rmv=remove;cg=cgpa;cpga=cgpa;aj=today;ajke=today;kal=tomorrow;kalke=tomorrow;porshu=day after tomorrow;porer=next;sessional=lab;practical=lab;outta=out of;u=you;r=are;ur=your;"
+
+// Words worth snapping a typo to. Course-name words are added per call.
+const VOCAB: str = "add schedule record log enter save update change set put register create make note cancel cancelled move reschedule postpone prepone shift delay class classes lecture extra makeup routine assignment assignments homework report submission submit project deadline deadlines due mark marks score scored got obtained received earned result results test tests quiz exam exams lab today tomorrow yesterday every next this coming week weekly after sunday monday tuesday wednesday thursday friday saturday january february march april may june july august september october november december minutes hours from until till between room what when where which show list tell have upcoming pending remaining left please hello help thanks"
+
+// Plain English and BUET words that must never be "corrected".
+const KEPT_WORDS: str = " a an the i me my mine you your it its is are was were be been am do does did done have has had to of in on at for by with from and or but not no so as if then than that this these those there here what when where who which why how can could would will shall should may might must please pls out up down off over into onto per about any all some each my our we us they them he she his her ct cts lab labs quiz eee cse me ce math hum phy chem ece oab ipe ws name called titled named due also set get got sit sat run ran new old one two three four five six seven eight nine ten each other instead shifted push back held happening stats electronics period periods slot slots theory morning afternoon finish end second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth recurring problem problems sheet chapter chapters part page pages read reading write writing study notes "
+
+// Words that change nothing about a request. Any other unread word means the reader may have missed the point.
+const FILLER: str = " a an the i me my mine we our us you your it its is are was were be am do does did have has had any some there here this that these those in on at for of to from by with and or but so please ok okay hey hi hello thanks help what when where which show list tell give see check know next coming upcoming pending remaining left now soon still first last after before later time many much how day days date dates week weeks weekly month need want can could would will if then just only also again new one ones bro vai bhai ki ache achhe amar ami kobe kokhon kon koyta kota er e te class classes lecture lectures extra makeup routine schedule timetable lab labs room course courses free busy campus varsity due deadline deadlines assignment assignments homework report reports project submission submit test tests exam exams quiz quizzes ct cts reminder reminders cancelled off "
+const CHANGE_WORDS: str = " cancel cancelled off move moved reschedule postpone prepone shift delay change got been sir madam teacher he she they instead back "
+const DELETE_WORDS: str = " mark marks score result old wrong duplicate entry record planner calendar tracker assessment assessments "
+const GENERIC_WORDS: str = " engineering electrical circuit circuits system systems introduction fundamentals basic applied analysis design theory "
+const NUMBER_NAMES: str = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+const HOUR_CHOICE: str = r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2}"
+
+fn in_list(list: str, word: str) -> bool { list.contains(" $word ") }
+fn word_list(words: str) -> Vec<str> { std.text.split_whitespace(words) }
+
+// Splits at every space the browser knows.
+fn spaced_words(s: str) -> Vec<str> {
+    let plain = s.clone()
+    for space in wide_spaces() { if plain.contains(space) { plain = plain.replace(space, " ") } }
+    std.text.split_whitespace(plain)
+}
+
+fn letters_apart(a: str, b: str) -> u64 {
+    if (if a.len() > b.len() { a.len() - b.len() } else { b.len() - a.len() }) > 2 { return 3 }
+    let older = Vec.new<u64>()
+    let before = Vec.new<u64>()
+    for j in 0..(b.len() + 1) { before.push(j); older.push(0) }
+    for i in 1..(a.len() + 1) {
+        let now = [i].to_vec()
+        for j in 1..(b.len() + 1) {
+            let cost: u64 = if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+            let best = before[j - 1] + cost
+            if before[j] + 1 < best { best = before[j] + 1 }
+            if now[j - 1] + 1 < best { best = now[j - 1] + 1 }
+            if i > 1 && j > 1 && a.byte(i - 1) == b.byte(j - 2) && a.byte(i - 2) == b.byte(j - 1) && older[j - 2] + 1 < best { best = older[j - 2] + 1 }
+            now.push(best)
+        }
+        older = before
+        before = now
+    }
+    before[b.len()]
+}
+
+// Snaps one lowercase word to the vocabulary when it is a near miss.
+fn corrected(word: str, vocab: Vec<str>) -> str {
+    if text_place(";$SHORTHAND", ";$word=", 0) is .Some(at) {
+        let rest = after_text(SHORTHAND, at + word.len() + 1)
+        return rest[0..(text_place(rest, ";", 0) ?? 0)].clone()
+    }
+    if word.len() < 4 || in_list(KEPT_WORDS, word) || in_list(FILLER, word) || vocab.contains(word) { return word.clone() }
+    for i in 0..word.len() { if !lower_byte(word.byte(i)) { return word.clone() } }
+    let limit: u64 = if word.len() >= 7 { 2 } else { 1 }
+    let best = ""
+    let least = limit + 1
+    let tie = false
+    for near in vocab {
+        if near.len() > word.len() + limit || near.len() + limit < word.len() { continue }
+        let apart = letters_apart(word, near)
+        if apart < least { best = near.clone(); least = apart; tie = false }
+        else if apart == least && near != best { tie = true }
+    }
+    if best.is_empty() || tie { word.clone() } else { best }
+}
+
+// Tokens keep the user's original spelling (for titles) next to the fixed one.
+fn tokens_of(words: str, vocab: Vec<str>) -> Vec<Token> {
+    let plain = words.replace("‘", "'").replace("’", "'").replace("“", "\"").replace("”", "\"")
+    let apart = swap(swap(plain, r"([A-Za-z])(\d)", "", "\u{24}1 \u{24}2"), r"(\d)(?!(?:st|nd|rd|th|am|pm|a\.m|p\.m)\b)([A-Za-z])", "", "\u{24}1 \u{24}2")
+    for sign in [",", "!", "?", "(", ")"] { apart = apart.replace(sign, " $sign ") }
+    let out = Vec.new<Token>()
+    let at: u64 = 0
+    for raw in spaced_words(apart) {
+        let (from, to) = (0u64, raw.len())
+        while from < to && edge_sign(raw.byte(from)) { from += 1 }
+        while to > from && edge_sign(raw.byte(to - 1)) { to -= 1 }
+        if from == to { continue }
+        let orig = raw[from..to].clone()
+        let first = true
+        for word in corrected(std.text.lower(orig), vocab).split(" ") {
+            out.push(Token { orig: if first { orig.clone() } else { "" }, word: word.clone(), start: at, used: false, chunk: 0 })
+            at += word.len() + 1
+            first = false
+        }
+    }
+    out
+}
+
+fn edge_sign(b: u8) -> bool { b == 46 || b == 44 || b == 33 || b == 63 || b == 40 || b == 41 || b == 34 || b == 39 }
+
+fn joined_tokens(tokens: Vec<Token>, hide_used: bool) -> str {
+    let out = Vec.new<str>()
+    for t in tokens { out.push(if hide_used && t.used { std.text.repeat(" ", t.word.len()) } else { t.word.clone() }) }
+    std.text.join(out, " ")
+}
+
+fn line_of(move tokens: Vec<Token>) -> Line { let all = joined_tokens(tokens, false); Line { tokens, text: all.clone(), all } }
+fn read_line(words: str, vocab: Vec<str>) -> Line { line_of(tokens_of(words, vocab)) }
+
+// Removes a found part from the working text. Blanks keep the places of the other tokens valid.
+fn blank(mut line: Line, m: Match) {
+    let (from, to) = (start_of(m), end_of(m))
+    for i in 0..line.tokens.len() { if line.tokens[i].start >= from && line.tokens[i].start < to { line.tokens[i].used = true } }
+    line.text = "${line.text[0..from]}${std.text.repeat(" ", to - from)}${after_text(line.text, to)}"
+}
+
+fn unread(line: Line) -> Vec<str> {
+    let out = Vec.new<str>()
+    for t in line.tokens { if !t.used { out.push(t.word.clone()) } }
+    out
+}
+
+fn all_words(line: Line) -> Vec<str> {
+    let out = Vec.new<str>()
+    for t in line.tokens { out.push(t.word.clone()) }
+    out
+}
+
+fn any_of(words: Vec<str>, list: str) -> bool { for word in word_list(list) { if words.contains(word) { return true } }; false }
+fn all_in(words: Vec<str>, list: str) -> bool { for word in words { if !in_list(list, word) { return false } }; true }
+
+fn has_letters(word: str) -> bool {
+    for i in 0..word.len() { if letter_byte(word.byte(i)) { return true } }
+    for i in 0..word.len() { if word.byte(i) >= 128 { return like(word, r"\p{L}") } }
+    false
+}
+fn has_digit(word: str) -> bool { for i in 0..word.len() { if digit_byte(word.byte(i)) { return true } }; false }
+fn digits_only(word: str) -> bool { for i in 0..word.len() { if !digit_byte(word.byte(i)) { return false } }; !word.is_empty() }
+
+// Words that were not read and may change the meaning.
+fn odd_words(line: Line, allowed: str) -> bool {
+    for t in line.tokens { if !t.used && has_letters(t.word) && !in_list(FILLER, t.word) && !in_list(allowed, t.word) { return true } }
+    false
+}
+
+fn iso_day(year: str, month: u64, day: str) -> str { "$year-${two_digits(month.to_i32())}-${if day.len() == 1 { "0$day" } else { day.clone() }}" }
+fn minutes_of(time: str) -> i64 { decimal_part(time, 0, 2).to_i64() * 60 + decimal_part(time, 3, 2).to_i64() }
+fn time_words(total: i64) -> str { "${two_digits((total / 60).to_i32())}:${two_digits((total % 60).to_i32())}" }
+fn short_name(name: str) -> str { "${capital(name[0..3])}" }
+
+// "2026-12-27" becomes "Sun, 27 Dec", with the year only when it is not this year.
+fn readable_dates(words: str, today: str) -> str {
+    let found = every_match(words, r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])", "")
+    if found.is_empty() { return words.clone() }
+    let texts = Vec.new<str>()
+    for m in found {
+        let date = part_at(m, 0)
+        if !valid_day(date) { texts.push(date); continue }
+        let month = word_list(MONTH_NAMES)[(decimal_part(date, 5, 2) - 1).to_u64()]
+        let year = if today.starts_with(date[0..4]) { "" } else { " ${date[0..4]}" }
+        texts.push("${short_name(word_list(DAY_NAMES)[day_of_week(date).to_u64()])}, ${decimal_part(date, 8, 2)} ${short_name(month)}$year")
+    }
+    put_in_place(words, found, texts)
+}
+
+// A clock time. Without am or pm, BUET hours decide: 8 to 11 is morning, 12 to 7 is afternoon.
+fn clock_time(hour: str, minute: str, half: str) -> str {
+    let h = (decimal_number(hour) ?? 99.0).to_i64()
+    let m = (decimal_number(if minute.is_empty() { "0" } else { minute }) ?? 99.0).to_i64()
+    if h > 23 || m > 59 { return "" }
+    let period = half.replace(".", "")
+    if !period.is_empty() {
+        if h < 1 || h > 12 { return "" }
+        h = h % 12 + (if period == "pm" { 12 } else { 0 })
+    } else if h >= 1 && h <= 7 { h += 12 }
+    time_words(h * 60 + m)
+}
+
+// ── Courses ──
+
+fn course_code(row: std.json.Value) -> str { read_text(row, "code") }
+fn department(row: std.json.Value) -> str { let words = spaced_words(course_code(row)); if words.is_empty() { "" } else { std.text.lower(words[0]) } }
+fn joined_code(row: std.json.Value) -> str { std.text.lower(std.text.join(spaced_words(course_code(row)), "")) }
+
+fn course_words(row: std.json.Value) -> Vec<str> {
+    let name = swap(std.text.lower(read_text(row, "name")), r"\blaboratory\b", "", "lab")
+    let plain = ""
+    for m in every_match(name, r"[a-z0-9]+", "") { plain = "$plain ${part_at(m, 0)}" }
+    let out = Vec.new<str>()
+    for word in word_list(plain) {
+        if in_list(" and of the for in ", word) { continue }
+        out.push(match word { "i" => "1", "ii" => "2", "iii" => "3", "iv" => "4", _ => word.clone() })
+    }
+    out
+}
+
+fn subject_word(word: str) -> str { match word { "stats" => "statistics", "electronics" => "electronic", _ => word.clone() } }
+fn one_digit(word: str) -> bool { word.len() == 1 && digit_byte(word.byte(0)) }
+fn unnumbered(words: Vec<str>) -> str { swap_first(std.text.join(words, " "), r" \d( |$)", "", if like(std.text.join(words, " "), r" \d ") { " " } else { "" }) }
+fn no_course() -> CourseHit { CourseHit { row: std.json.Value.Null, problem: "", matches: Vec.new<std.json.Value>() } }
+
+fn course_in(mut line: Line, courses: Vec<std.json.Value>) -> CourseHit {
+    let hit = no_course()
+    let words = all_words(line)
+    for m in every_match(line.text, r"\b(?<dept>[a-z]{2,5})\s*-?\s*(?<num>\d{3})\b", "") {
+        if !hit.row.is_null() { break }
+        let (dept, num) = (part(m, "dept"), part(m, "num"))
+        let near = if dept == "eee" { "eee" } else { "" }
+        for c in courses { if near.is_empty() && department(c) == dept { near = dept.clone() } }
+        if near.is_empty() && !in_list(KEPT_WORDS, dept) && dept.len() > 2 { for c in courses { if near.is_empty() && letters_apart(department(c), dept) == 1 { near = department(c) } } }
+        if near.is_empty() {
+            if in_list(" cse eee me math chem phy hum ipe ce ", dept) { hit.problem = "${std.text.upper(dept)} $num isn’t one of this semester’s courses." }
+            continue
+        }
+        for c in courses { if hit.row.is_null() && joined_code(c) == "$near$num" { hit.row = c.clone() } }
+        if hit.row.is_null() { hit.problem = "${std.text.upper(near)} $num isn’t one of this semester’s courses." }
+        blank(mut line, m)
+    }
+    if !hit.row.is_null() || !hit.problem.is_empty() { return hit }
+    for m in every_match(line.text, r"(?<![\d:./-])\b(?<num>\d{3})\b(?![:./-]\d)", "") {
+        if !hit.row.is_null() { break }
+        let ends = Vec.new<std.json.Value>()
+        for c in courses { if course_code(c).ends_with(part(m, "num")) { ends.push(c.clone()) } }
+        if ends.len() == 1 { hit.row = ends[0].clone(); blank(mut line, m) }
+    }
+    if !hit.row.is_null() { return hit }
+
+    // Match subject words and department names against this semester only.
+    let terms = Set.new<str>()
+    for word in words { terms.insert(subject_word(word)) }
+    let want_lab = words.contains("lab")
+    let best = -1.0f64
+    let matches = Vec.new<std.json.Value>()
+    for i in 0..courses.len() {
+        let name = course_words(courses[i])
+        let dept = department(courses[i])
+        let (size, hits, plain_only, number) = (0u64, 0u64, true, "")
+        let dept_hit = false
+        for word in name {
+            if one_digit(word) { if number.is_empty() { number = word.clone() }; continue }
+            if word == "lab" { continue }
+            size += 1
+            if terms.contains(subject_word(word)) { hits += 1; plain_only = plain_only && in_list(GENERIC_WORDS, word); dept_hit = dept_hit || word == dept }
+        }
+        if dept.len() > 2 && words.contains(dept) && !dept_hit { hits += 1; plain_only = plain_only && in_list(GENERIC_WORDS, dept) }
+        if hits == 0 || (hits < size && plain_only) { continue }
+        let score = hits.to_f64()
+        let twin = false
+        if !number.is_empty() && !words.contains(number) {
+            for j in 0..courses.len() { twin = twin || (j != i && unnumbered(course_words(courses[j])) == unnumbered(name)) }
+        }
+        if twin { score = 0.0 } else {
+            if !number.is_empty() && words.contains(number) { score += 1.0 }
+            if std.text.lower(read_text(courses[i], "name")).contains("laboratory") == want_lab { score += 0.5 }
+        }
+        if score > best { best = score; matches = Vec.new<std.json.Value>() }
+        if score == best { matches.push(courses[i].clone()) }
+    }
+    if matches.is_empty() { return hit }
+    let used = Set.new<str>()
+    for c in matches { used.insert(department(c)); for word in course_words(c) { used.insert(subject_word(word)) } }
+    for i in 0..line.tokens.len() { if line.tokens[i].word != "lab" && used.contains(subject_word(line.tokens[i].word)) { line.tokens[i].used = true } }
+    if matches.len() == 1 { hit.row = matches[0].clone(); return hit }
+    let names = Vec.new<str>()
+    for c in matches { names.push("${course_code(c)} ${read_text(c, "name")}") }
+    hit.problem = "Which course do you mean? ${std.text.join(names, " or ")}"
+    hit.matches = matches
+    hit
+}
+
+// ── Dates, times, scores, tests and rooms ──
+
+fn month_number(name: str) -> u64 { (index_of(word_list(MONTH_NAMES), name) ?? 0) + 1 }
+
+fn add_date(mut dates: Vec<DateAt>, before: str, date: str, at: u64, weekday: i64, recurring: bool) -> bool {
+    if !valid_day(date) { return false }
+    dates.push(DateAt { date: date.clone(), at, to: like(before[0..at], r"\b(?:to|till|until|into)\s*$"), weekday, recurring })
+    true
+}
+
+fn day_of_month(m: Match, today: str) -> str {
+    let (month, day, year) = (month_number(part(m, "mon")), part(m, "d"), part(m, "y"))
+    if !year.is_empty() { return iso_day(year, month, day) }
+    let near = iso_day(today[0..4], month, day)
+    if near < shift_local(today, -60) { iso_day("${decimal_part(today, 0, 4) + 1}", month, day) } else { near }
+}
+
+fn find_dates(mut line: Line, today: str) -> Vec<DateAt> {
+    let out = Vec.new<DateAt>()
+    if today.len() != 10 { return out }
+    for kind in 0..7 {
+        let source = match kind {
+            0 => r"\b(?<y>\d{4})-(?<m>\d{1,2})-(?<d>\d{1,2})\b",
+            1 => r"\b(?<d>\d{1,2})\s*(?:st|nd|rd|th)?\s+(?:of\s+)?(?<mon>MONTH)(?:\s+(?<y>\d{4}))?\b".replace("MONTH", MONTH_CHOICE),
+            2 => r"\b(?<mon>MONTH)\s+(?<d>\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(?<y>\d{4}))?\b".replace("MONTH", MONTH_CHOICE),
+            3 => r"\b(?:the\s+)?day after tomorrow\b",
+            4 => r"\bin\s+(?<n>\d{1,2})\s+days?\b",
+            5 => r"\b(?<w>today|tomorrow|yesterday)(?:'s|s)?\b",
+            _ => r"\b(?:(?<every>every|each)\s+)?(?<which>next|this|coming)?\s*(?<day>DAY)(?<plural>s)?\b".replace("DAY", DAY_CHOICE)
+        }
+        let before = line.text.clone()
+        for m in every_match(before, source, "") {
+            let at = start_of(m)
+            let weekday: i64 = -1
+            let recurring = false
+            let date = match kind {
+                0 => iso_day(part(m, "y"), (decimal_number(part(m, "m")) ?? 0.0).to_u64(), part(m, "d")),
+                1 => day_of_month(m, today),
+                2 => day_of_month(m, today),
+                3 => shift_local(today, 2),
+                4 => shift_local(today, (decimal_number(part(m, "n")) ?? 0.0).to_i32()),
+                5 => shift_local(today, match part(m, "w") { "today" => 0, "tomorrow" => 1, _ => -1 }),
+                _ => {
+                    let which = part(m, "which")
+                    let target = (index_of(word_list(DAY_NAMES), part(m, "day")) ?? 0).to_i32()
+                    let ahead = (target - day_of_week(today) + 7) % 7
+                    weekday = target.to_i64()
+                    recurring = !part(m, "every").is_empty() || (!part(m, "plural").is_empty() && which.is_empty())
+                    shift_local(today, if ahead > 0 { ahead } else if which == "this" { 0 } else { 7 })
+                }
+            }
+            if add_date(mut out, before, date, at, weekday, recurring) { blank(mut line, m) }
+        }
+    }
+    out.sort_by { a, b => order_number(a.at.to_f64(), b.at.to_f64()) }
+    out
+}
+
+fn find_score(mut line: Line) -> Score {
+    let found = every_match(line.text, r"(?<![\d:-])\b(?<earned>\d+(?:\.\d+)?)\s*(?:\/|out of|of)\s*(?<total>\d+(?:\.\d+)?)\b", "")
+    if found.is_empty() { return Score { found: false, earned: 0.0, total: 0.0, whole: false, slash: false } }
+    blank(mut line, found[0])
+    Score { found: true, earned: decimal_number(part(found[0], "earned")) ?? 0.0, total: decimal_number(part(found[0], "total")) ?? 0.0, whole: true, slash: part_at(found[0], 0).contains("/") }
+}
+
+fn no_slot() -> Slot { Slot { found: false, kind: "", number: 0.0, plain: false, title: "" } }
+
+fn find_slot(mut line: Line) -> Slot {
+    let slot = no_slot()
+    for source in [r"\b(?<kind>ct|class test|lab test|lab quiz|quiz|test)\s*(?:no\.?|number|#|-)?\s*(?<n>\d|one|two|three|four|five)\b",
+        r"\b(?<n>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(?<kind>ct|class test|lab test|lab quiz|quiz|test)\b"] {
+        if slot.found { break }
+        let .Some(m) = first_match(line.text, source, "") else { continue }
+        let (kind, n) = (part(m, "kind"), part(m, "n"))
+        let number = match n { "one" => 1.0, "two" => 2.0, "three" => 3.0, "four" => 4.0, "five" => 5.0, "first" => 1.0, "second" => 2.0, "third" => 3.0, "fourth" => 4.0, "fifth" => 5.0, _ => decimal_number(n[0..1]) ?? 0.0 }
+        slot = if kind == "quiz" || kind == "lab quiz" { Slot { found: true, kind: "", number, plain: false, title: "${if kind == "quiz" { "Quiz" } else { "Lab quiz" }} ${number_words(number)}" } }
+            else { Slot { found: true, kind: if kind == "lab test" { "lab" } else { "ct" }, number, plain: kind == "test", title: "" } }
+        blank(mut line, m)
+    }
+    slot
+}
+
+fn find_times(mut line: Line) -> TimesRead {
+    let times = Vec.new<TimeAt>()
+    for m in every_match(line.text, r"(?:\b(?:from|between)\s+)?\b(?<ah>\d{1,2})(?:[:.](?<am>\d{2}))?\s*(?<ap>[ap]\.?m\.?)?\s*(?:-|–|to|till|until|and)\s*(?<bh>\d{1,2})(?:[:.](?<bm>\d{2}))?\s*(?<bp>[ap]\.?m\.?)?(?![\d/])", "") {
+        let words = part_at(m, 0)
+        if like(words, r"\band\b") && !words.contains("between") { continue }
+        let (ah, bh) = (part(m, "ah"), part(m, "bh"))
+        let (ap, bp) = (part(m, "ap"), part(m, "bp"))
+        let (a, b) = (decimal_number(ah) ?? 0.0, decimal_number(bh) ?? 0.0)
+        if ap.is_empty() && !bp.is_empty() && a <= b && a != 12.0 { ap = bp.clone() }
+        let (start, end) = (clock_time(ah, part(m, "am"), ap), clock_time(bh, part(m, "bm"), bp))
+        if start.is_empty() || end.is_empty() { continue }
+        times.push(TimeAt { start, end, at: start_of(m), from: like(words, r"^from\b"), to: false })
+        blank(mut line, m)
+    }
+    for m in every_match(line.text, r"(?:\b(?<lead>at|from|to|by|@|starting|start)\s+)?\b(?<ch>\d{1,2})(?:[:.](?<cm>\d{2}))?\s*(?<cp>[ap]\.?m\.?)?(?![\d/])", "") {
+        let (lead, minute, half) = (part(m, "lead"), part(m, "cm"), part(m, "cp"))
+        if lead.is_empty() && minute.is_empty() && half.is_empty() { continue }
+        let start = clock_time(part(m, "ch"), minute, half)
+        if start.is_empty() { continue }
+        times.push(TimeAt { start, end: "", at: start_of(m), from: false, to: lead == "to" })
+        blank(mut line, m)
+    }
+    let minutes: i64 = 0
+    for m in every_match(line.text, r"\b(?:for\s+)?(?:(?<n>\d+(?:\.\d+)?)|an?|one)\s*(?<unit>minutes|hours)\b|\bhalf an hours?\b", "") {
+        let n = part(m, "n")
+        let count = if n.is_empty() { 1.0 } else { decimal_number(n) ?? 0.0 }
+        minutes = if part_at(m, 0).contains("half") { 30 } else { std.f64.floor(std.f64.min(count, 1e6) * (if part(m, "unit") == "hours" { 60.0 } else { 1.0 }) + 0.5).to_i64() }
+        blank(mut line, m)
+    }
+    times.sort_by { a, b => order_number(a.at.to_f64(), b.at.to_f64()) }
+    TimesRead { times, minutes }
+}
+
+fn find_room(mut line: Line, courses: Vec<std.json.Value>) -> str {
+    for m in every_match(line.text, r"\b(?:in\s+|at\s+)?room\s+(?<r>[a-z]{0,5}\s*-?\s*\d{1,4}[a-z]?)\b|\b(?:in|at)\s+(?<b>[a-z]{2,5})\s*-?\s*(?<n>\d{2,4})\b", "") {
+        let (r, b, n) = (part(m, "r"), part(m, "b"), part(m, "n"))
+        let taken = in_list(" ct test quiz lab ", b)
+        for c in courses { taken = taken || (!b.is_empty() && joined_code(c) == "$b$n") }
+        if taken { continue }
+        blank(mut line, m)
+        return if r.is_empty() { "${std.text.upper(b)} $n" } else { std.text.join(spaced_words(std.text.upper(r)), " ") }
+    }
+    ""
+}
+
+// ── Numbers and times said in words ──
+
+fn number_name(word: str) -> i64 {
+    let s = std.text.lower(word)
+    if s == "oh" { return 0 }
+    if digits_only(s) { return std.f64.min(decimal_number(s) ?? 0.0, 9e15).to_i64() }
+    if index_of(word_list(NUMBER_NAMES), s) is .Some(i) { i.to_i64() } else { -1 }
+}
+
+fn spoken_time(words: str) -> str {
+    let s = words.clone()
+    let found = every_match(s, r"\b(at|to|by) (HOUR)\b(?![:.]\d)".replace("HOUR", HOUR_CHOICE), "i")
+    let texts = Vec.new<str>()
+    for m in found { texts.push("${part_at(m, 1)} ${number_name(part_at(m, 2))}") }
+    s = put_in_place(s, found, texts)
+    s = swap(s, r"\b(\d{1,2}) ([0-5]\d)(?=\s*[ap]\.?\s*m\b)", "i", "\u{24}1:\u{24}2")
+    let spans = every_match(s, r"(?<![:.])\b(HOUR)\s+to\s+(HOUR)\b".replace("HOUR", HOUR_CHOICE), "i")
+    let names = Vec.new<str>()
+    for m in spans { names.push("${number_name(part_at(m, 1))} to ${number_name(part_at(m, 2))}") }
+    s = put_in_place(s, spans, names)
+    s = swap(swap(s, r"\b([ap])\.?\s*m\b\.?", "i", "\u{24}1m"), r"\bnoon\b", "i", "12pm")
+    let parts = every_match(s, r"\b(half past|quarter to|quarter past) (HOUR)\b".replace("HOUR", HOUR_CHOICE), "i")
+    let clocks = Vec.new<str>()
+    for m in parts {
+        let (kind, h) = (std.text.lower(part_at(m, 1)), number_name(part_at(m, 2)))
+        clocks.push(if kind == "quarter to" { "${(h + 10) % 12 + 1}:45" } else { "$h${if kind == "half past" { ":30" } else { ":15" }}" })
+    }
+    s = put_in_place(s, parts, clocks)
+    let ends = every_match(s, r"\b(HOUR)(?:\s+(fifteen|thirty|forty five|fifty))?\s*(am|pm|o['’]?clock)\b".replace("HOUR", HOUR_CHOICE), "i")
+    let hours = Vec.new<str>()
+    for m in ends {
+        let minute = match std.text.lower(part_at(m, 2)) { "fifteen" => ":15", "thirty" => ":30", "forty five" => ":45", "fifty" => ":50", _ => "" }
+        let half = part_at(m, 3)
+        hours.push("${number_name(part_at(m, 1))}$minute${if half.starts_with("o") || half.starts_with("O") { ":00" } else { half }}")
+    }
+    put_in_place(s, ends, hours)
+}
+
+const REMIND: str = r"^(?<before>.*?)\b(?:remind me|(?:set|add|make|create|save|put) (?:me )?(?:an? )?(?:new )?reminder|(?<=^)reminder(?=:| to | for ))\b:?\s*(?<rest>.*)$"
+const REMIND_BANGLA: str = r"^(?:amake\s+)?(?<rest>.+?)(?:\s+kotha)?\s+mone\s+(?:kor|rakh)\w*(?:\s+(?:dao|daw|dio|diyo|dis|de|den|diben))?[.!]*$"
+const COUNT_CHOICE: str = r"zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+"
+
+fn spoken_words(typed: str) -> str {
+    let s = swap_first(typed, r"^(?:(?:um|uh|hey|please|actually|i['’]d like to|could you|can you|would you)[,\s]+)+", "i", "")
+    s = trim_wide(swap_first(s, r"(?:[,\s]+(?:for me|please))+(?=[.!?]*$)", "i", ""))
+    if first_match(s, REMIND, "is") is .Some(_) || first_match(s, REMIND_BANGLA, "is") is .Some(_) {
+        let found = every_match(s, r"\b(?:at|by)\s+[^,;]+?(?=\s+(?:to|that|on|tomorrow|today)\b|[.!?]*$)", "i")
+        let texts = Vec.new<str>()
+        for m in found { texts.push(spoken_time(part_at(m, 0))) }
+        return put_in_place(s, found, texts)
+    }
+    s = swap(s, r"\b(?:has been|is|got) (?:scheduled|set) for\b", "i", "on")
+    s = swap(s, r"\b(?:has been|got) (?:shifted|moved|rescheduled) to\b", "i", "move to")
+    s = swap_first(s, r"\b(?:there['’]s|there is|we have|we['’]ve got|we will have|we['’]ll have|there will be)\s+(?=(?:an? )?(?:extra|make[ -]?up|.*\b(?:ct|quiz|test|assignment|homework)\b))", "i", "")
+    s = swap(s, r"\bmake[ -]up\b", "i", "makeup")
+    s = swap(s, r"\b(?:shifted|pushed back|push back|push)\b", "i", "move")
+    s = swap_first(s, r"\bwill be at\b(?=.*\binstead\b)", "i", "move to")
+    s = swap(s, r"\bcalled off\b", "i", "cancelled")
+    s = swap_first(s, r"\b(?:drop|skip|get rid of)\b(?=.*\b(?:classes?|class|lectures?|periods?|labs?|slots?)\b)", "i", "cancel")
+    s = swap(s, r"\b(?:from|off) (?:my |the |our )?routine\b", "i", "")
+    s = swap(s, r"\b(?:we|i) (?:don['’]?t|do not|won['’]?t|will not) have\b(?!.*\b(?:assignment|homework|ct|test|quiz|reminder)\b)", "i", "no")
+    s = swap(s, r"\b(?:teacher|sir|madam|professor|instructor)(?:['’]s| is)? (?:not|isn['’]?t|won['’]?t|will not)(?: be| going to)? (?:coming|taking|take|come)\b", "i", "cancelled")
+    s = swap(s, r"\b(?:isn['’]?t|is not|won['’]?t|will not)(?: be| going to be)? (?:happening|held|taking place|happen)\b", "i", "cancelled")
+    s = swap(s, r"\bthere (?:won['’]?t|will not) be (?:an? )?", "i", "no ")
+    s = swap(s, r"\b(?:there is|there['’]s|there will be) no\b", "i", "no")
+    s = swap(s, r"\b(?:triple[ -]?e|e[. ]+e[. ]+e\.?|ee|eee-)(?=\s*(?:\d|one\b|two\b|three\b|four\b))", "i", "EEE ")
+    let codes = every_match(s, r"\b(one|two|three|four) (oh|zero|one|two|three|four|five|six|seven|eight|nine|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[ -](zero|oh|one|two|three|four|five|six|seven|eight|nine)\b", "i")
+    let numbers = Vec.new<str>()
+    for m in codes {
+        let middle = std.text.lower(part_at(m, 2))
+        let tens = if index_of(word_list("x y twenty thirty forty fifty sixty seventy eighty ninety"), middle) is .Some(i) { i.to_i64() } else { number_name(middle) }
+        numbers.push("${number_name(part_at(m, 1)) * 100 + tens * 10 + number_name(part_at(m, 3))}")
+    }
+    s = put_in_place(s, codes, numbers)
+    s = swap(s, r"\bc\.?\s*t\.?(?=\s*(?:\d|one|two|three|four|five|number))", "i", "CT ")
+    let marks = every_match(s, r"(?<!\b(?:ct|quiz|test)\s+)\b(COUNT)( and a half)? (?:out of|on) (COUNT)\b".replace("COUNT", COUNT_CHOICE), "i")
+    let scores = Vec.new<str>()
+    for m in marks { scores.push("${number_name(part_at(m, 1))}${if part_at(m, 2).is_empty() { "" } else { ".5" }}/${number_name(part_at(m, 3))}") }
+    s = put_in_place(s, marks, scores)
+    let totals = every_match(s, r"\b(out of )(COUNT)\b".replace("COUNT", COUNT_CHOICE), "i")
+    let counts = Vec.new<str>()
+    for m in totals { counts.push("${part_at(m, 1)}${number_name(part_at(m, 2))}") }
+    s = put_in_place(s, totals, counts)
+    spoken_time(swap(s, r"\b(?:um|uh|actually|please)\b,?", "i", " "))
+}

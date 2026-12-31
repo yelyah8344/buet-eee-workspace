@@ -1,0 +1,347 @@
+namespace planner
+
+fn digit_byte(b: u8) -> bool { b >= 48 && b <= 57 }
+fn upper_byte(b: u8) -> bool { b >= 65 && b <= 90 }
+fn lower_byte(b: u8) -> bool { b >= 97 && b <= 122 }
+fn word_byte(b: u8) -> bool { digit_byte(b) || upper_byte(b) || lower_byte(b) || b == 95 }
+fn byte_at(s: str, pos: u64) -> u8 { if pos < s.len() { s.byte(pos) } else { 0 } }
+
+fn course_aliases(code: str) -> Vec<str> {
+    let parts = code.split(" ")
+    if parts.len() != 2 || parts[0].is_empty() { return [code.clone()] }
+    for i in 0..parts[0].len() {
+        if !upper_byte(parts[0].byte(i)) { return [code.clone()] }
+    }
+    let result = Vec.new<str>()
+    for suffix in parts[1].split("/") {
+        if suffix.len() != 3 || decimal_part(suffix, 0, 3) < 0 { return [code.clone()] }
+        result.push("${parts[0]} $suffix")
+    }
+    result
+}
+
+struct CodeToken {
+    code: str
+    end: u64
+}
+
+// Match a department prefix and three digits. A misread course number must
+// contain at least one genuine digit, otherwise ordinary words become codes.
+fn course_token(line: str, strict: bool) -> Option<CodeToken> {
+    for start in 0..line.len() {
+        if start > 0 && word_byte(line.byte(start - 1)) { continue }
+        let first = line.byte(start)
+        let upper = upper_byte(first)
+        if !upper && (strict || !lower_byte(first)) { continue }
+        for width in [4u64, 3, 2] {
+            let end = start + width
+            if end + 3 > line.len() { continue }
+            let same = true
+            for j in start..end {
+                let b = line.byte(j)
+                if !(if upper { upper_byte(b) } else { lower_byte(b) }) { same = false }
+            }
+            if !same { continue }
+            let number = if line.byte(end) == 32 { end + 1 } else { end }
+            if number + 3 > line.len() || word_byte(byte_at(line, number + 3)) { continue }
+            let genuine = false
+            let ok = true
+            for j in number..(number + 3) {
+                let b = line.byte(j)
+                if digit_byte(b) { genuine = true }
+                else if strict || !(b == 79 || b == 111 || b == 73 || b == 108 || b == 83) { ok = false }
+            }
+            if !ok || !genuine { continue }
+            let prefix = std.text.ascii_upper_str(line[start..end].clone())
+            let digits = line[number..(number + 3)].clone().replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1").replace("S", "5")
+            return .Some(CodeToken { code: "$prefix $digits", end: number + 3 })
+        }
+    }
+    .None
+}
+
+fn numeric_token(value: str) -> str {
+    let s = value.replace(",", ".")
+    if s.len() == 3 && decimal_part(s, 0, 3) >= 0 && s.byte(0) <= 52 {
+        let fraction = decimal_part(s, 1, 2)
+        if fraction % 25 == 0 { return "${s[0..1]}.${s[1..3]}" }
+    }
+    s
+}
+
+fn sheet_tokens(tail: str) -> Vec<str> {
+    let parts = std.text.split_whitespace(tail)
+    let result = Vec.new<str>()
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let token = parts[i].clone()
+        let next = if i + 1 < parts.len() { parts[i + 1].clone() } else { "" }
+        let upper = std.text.ascii_upper_str(token)
+        if (upper == "A" || upper == "B" || upper == "C") && (next == "+" || next == "-") {
+            result.push("$upper$next")
+            continue(i + 2)
+        }
+        if token.len() == 1 && digit_byte(token.byte(0)) && token.byte(0) <= 52 {
+            if (next == "." || next == ",") && i + 2 < parts.len() && parts[i + 2].len() == 2 {
+                result.push("$token.${parts[i + 2]}")
+                continue(i + 3)
+            }
+            if next.len() == 3 && (next.starts_with(".") || next.starts_with(",")) {
+                result.push("$token.${next[1..3]}")
+                continue(i + 2)
+            }
+        }
+        if token.len() == 2 && digit_byte(token.byte(0)) && (token.ends_with(".") || token.ends_with(",")) && next.len() == 2 {
+            result.push("${token[0..1]}.$next")
+            continue(i + 2)
+        }
+        result.push(numeric_token(token))
+        continue(i + 1)
+    }
+    result
+}
+
+fn credit_number(token: str) -> bool {
+    if token.is_empty() || !digit_byte(token.byte(0)) { return false }
+    if token.len() == 1 { return true }
+    (token.len() == 3 || token.len() == 4) && token.byte(1) == 46 &&
+        decimal_part(token, 2, token.len() - 2) >= 0
+}
+
+@derive(std.Json)
+struct SheetRow {
+    code: str
+    grade: str
+    credits: f64
+}
+
+fn possible_letter(value: str) -> bool {
+    let count: u64 = 0
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if digit_byte(b) { return false }
+        if b < 128 || b >= 192 { count += 1 }
+    }
+    count > 0 && count <= 3
+}
+
+fn printed_grade(value: str) -> str {
+    let upper = std.text.ascii_upper_str(value)
+    if recognized_grade(upper) { upper } else { "" }
+}
+
+fn point_grade(number: str, fallback: str) -> str {
+    let gp = std.num.parse_f64(number) ?? 0.0
+    for i in 0..9 {
+        if gp == points_for_grade(i.to_i32()) { return grade_label(i.to_i32()) }
+    }
+    printed_grade(fallback)
+}
+
+fn sheet_row(raw: str) -> Option<SheetRow> {
+    let clean = raw.replace("–", "-").replace("—", "-").replace("−", "-")
+        .replace("|", " ").replace("[", " ").replace("]", " ").replace("{", " ")
+        .replace("}", " ").replace("~", " ").replace("_", " ")
+    let line = std.text.join(std.text.split_whitespace(clean), " ")
+    let .Some(course) = course_token(line, false) else { return .None }
+    let tokens = sheet_tokens(line[course.end..line.len()])
+    let grade = ""
+    let credits = 0.0
+    for i in 0..tokens.len() {
+        let value = tokens[i].clone()
+        if !credit_number(value) || i + 1 == tokens.len() { continue }
+        let next = tokens[i + 1].clone()
+        if credit_number(next) && next.len() == 4 && value.contains(".") {
+            grade = point_grade(next, "")
+        } else if i + 2 < tokens.len() && possible_letter(next) &&
+            tokens[i + 2].len() == 4 && credit_number(tokens[i + 2]) {
+            grade = point_grade(tokens[i + 2], next)
+        } else if !printed_grade(next).is_empty() {
+            grade = printed_grade(next)
+        } else { continue }
+        credits = std.num.parse_f64(value) ?? 0.0
+    }
+    if grade.is_empty() { return .None }
+    .Some(SheetRow { code: course.code, grade, credits })
+}
+
+fn parse_transcript(raw: str) -> Vec<SheetRow> {
+    let rows = Vec.new<SheetRow>()
+    for line in raw.lines() {
+        if sheet_row(line) is .Some(row) { rows.push(row) }
+    }
+    rows
+}
+
+@export("parse_sheet")
+pub fn parse_sheet(input: [u8], mut output: [u8]) -> u32 {
+    let raw = std.json.decode_bytes<str>(input) ?? ""
+    write_json(std.json.encode(parse_transcript(raw)), mut output)
+}
+
+fn skip_spaces(s: str, start: u64) -> u64 {
+    loop (i: u64 = start) {
+        if byte_at(s, i) != 32 { break i }
+        continue(i + 1)
+    }
+}
+
+fn heading_separator(s: str, start: u64, between: bool) -> u64 {
+    let i = skip_spaces(s, start)
+    let b = byte_at(s, i)
+    let accepted = if between { b == 44 || b == 47 } else { b == 58 || b == 46 }
+    if b == 45 || accepted { skip_spaces(s, i + 1) } else { i }
+}
+
+fn heading_number(s: str, pos: u64, max: i32) -> (i32, u64) {
+    let first = byte_at(s, pos)
+    if digit_byte(first) && first > 48 && first.to_i32() - 48 <= max {
+        return (first.to_i32() - 48, pos + 1)
+    }
+    if first != 73 { return (0, pos) }
+    if max == 4 && byte_at(s, pos + 1) == 86 { return (4, pos + 2) }
+    let n: i32 = 1
+    if byte_at(s, pos + 1) == 73 {
+        n = 2
+        if max == 4 && byte_at(s, pos + 2) == 73 { n = 3 }
+    }
+    (n, pos + n.to_u64())
+}
+
+fn semester_heading(line: str) -> str {
+    let s = std.text.ascii_upper_str(std.text.join(std.text.split_whitespace(line), " "))
+    for start in 0..s.len() {
+        if s.byte(start) != 76 || (start > 0 && word_byte(s.byte(start - 1))) { continue }
+        let tail = s[start..s.len()].clone()
+        let length: u64 = if tail.starts_with("LEVEL") { 5 } else if tail.starts_with("LVL") { 3 } else { 1 }
+        let (level, after) = heading_number(s, heading_separator(s, start + length, false), 4)
+        if level == 0 { continue }
+        let term_start = heading_separator(s, after, true)
+        if byte_at(s, term_start) != 84 { continue }
+        let term_tail = s[term_start..s.len()].clone()
+        let term_len: u64 = if term_tail.starts_with("TERM") { 4 } else { 1 }
+        let (term, end) = heading_number(s, heading_separator(s, term_start + term_len, false), 2)
+        if term != 0 && !word_byte(byte_at(s, end)) { return "L${level}T${term}" }
+    }
+    ""
+}
+
+@export("course_codes")
+pub fn course_codes(input: [u8], mut output: [u8]) -> u32 {
+    let value = std.json.decode_bytes<str>(input) ?? ""
+    write_json(std.json.encode(course_aliases(value)), mut output)
+}
+
+@export("term_heading")
+pub fn term_heading(input: [u8], mut output: [u8]) -> u32 {
+    let value = std.json.decode_bytes<str>(input) ?? ""
+    write_json(std.json.encode(semester_heading(value)), mut output)
+}
+
+@derive(std.Json)
+struct GradeCatalog {
+    sem: str
+    codes: Vec<str>
+}
+
+@derive(std.Json)
+struct GradeBatch {
+    sem: str
+    matched: Vec<GradeEntry>
+    unmatched: Vec<str>
+}
+
+fn resolve_courses(rows: Vec<SheetRow>, terms: Vec<GradeCatalog>, preferred: str) -> GradeBatch {
+    let best = GradeBatch { sem: "", matched: [], unmatched: [] }
+    for term in terms {
+        let matched = Vec.new<GradeEntry>()
+        let unmatched = Vec.new<str>()
+        let aliases = Map.new<str, str>()
+        for code in term.codes {
+            for key in course_aliases(code) {
+                if !aliases.contains(key) { aliases.insert(key.clone(), code.clone()) }
+            }
+        }
+        for row in rows {
+            if aliases.lookup(row.code) is .Some(code) {
+                matched.push(GradeEntry { sem: term.sem.clone(), course: code.clone(), grade: row.grade.clone() })
+            } else { unmatched.push(row.code.clone()) }
+        }
+        let chosen = term.sem == preferred && !matched.is_empty()
+        if chosen || matched.len() > best.matched.len() {
+            best = GradeBatch { sem: term.sem.clone(), matched, unmatched }
+            if chosen { return best }
+        }
+    }
+    if best.matched.is_empty() {
+        for row in rows { best.unmatched.push(row.code.clone()) }
+    }
+    best
+}
+
+fn split_sheet(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let terms = root.field("terms")?.decode<Vec<GradeCatalog>>()?
+    let forced = field_text(root, "sem")
+    let text = field_text(root, "text")
+    let current = forced.clone()
+    let rows = Vec.new<SheetRow>()
+    let batches = Vec.new<GradeBatch>()
+    for line in text.lines() {
+        if forced.is_empty() && course_token(line, true) is .None {
+            let heading = semester_heading(line)
+            if !heading.is_empty() && (terms.any { t => t.sem == heading }) {
+                if !rows.is_empty() { batches.push(resolve_courses(rows, terms, current)) }
+                current = heading
+                rows.clear()
+                continue
+            }
+        }
+        if sheet_row(line) is .Some(row) { rows.push(row) }
+    }
+    if !rows.is_empty() { batches.push(resolve_courses(rows, terms, current)) }
+    std.json.encode(batches)
+}
+
+@export("grade_batches")
+pub fn grade_batches(input: [u8], mut output: [u8]) -> u32 {
+    write_json(split_sheet(input) ?? "[]", mut output)
+}
+
+fn modify_grades(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let previous = root.field("state")?.decode<Transcript>()?
+    let batch = root.field("changes")?.decode<Vec<GradeEntry>>()?
+    let codes = root.field("codes")?.decode<Vec<str>>()?
+    let sem = field_text(root, "sem")
+    let touched = Set.new<str>()
+    for change in batch {
+        if change.sem != sem || !codes.contains(change.course) ||
+            (!change.grade.is_empty() && !recognized_grade(change.grade)) { return "null" }
+        let _ = touched.insert(change.course.clone())
+    }
+    let grades = Vec.new<GradeEntry>()
+    for row in previous.grades {
+        if row.sem != sem || !touched.contains(row.course) { grades.push(row.clone()) }
+    }
+    for row in batch {
+        if !row.grade.is_empty() { grades.push(row.clone()) }
+    }
+    std.json.encode(Transcript { grades, target: previous.target })
+}
+
+@export("apply_grades")
+pub fn apply_grades(input: [u8], mut output: [u8]) -> u32 {
+    write_json(modify_grades(input) ?? "null", mut output)
+}
+
+test "Roman headings, aliases and printed points" {
+    assert semester_heading("Level IV, Term II") == "L4T2"
+    assert semester_heading("L2T1") == "L2T1"
+    assert semester_heading("L2T12").is_empty()
+    let aliases = course_aliases("HUM 127/277/137")
+    assert aliases[1] == "HUM 277"
+    let rows = parse_transcript("EEE 101 Circuits 1 3.00 B 3.75\nEEE 102 1.50 0.00")
+    assert rows.len() == 1
+    assert rows[0].grade == "A"
+}

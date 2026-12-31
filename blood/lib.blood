@@ -1,0 +1,113 @@
+namespace planner
+
+@export("credits")
+pub fn credits(theory: bool, thesis: bool) -> f64 {
+    if theory || thesis { 3.0 } else { 1.5 }
+}
+
+@export("average")
+pub fn average(points: f64, graded: f64) -> f64 {
+    points / graded
+}
+
+@export("needed")
+pub fn needed(target: f64, points: f64, graded: f64, upcoming: f64) -> f64 {
+    (target * (graded + upcoming) - points) / upcoming
+}
+
+@export("best")
+pub fn best(points: f64, graded: f64, upcoming: f64) -> f64 {
+    (points + 4.0 * upcoming) / (graded + upcoming)
+}
+
+@export("reachability")
+pub fn reachability(required: f64) -> i32 {
+    if required > 4.000000001 { 2 } else if required <= 2.0 { 0 } else { 1 }
+}
+
+test "course credits" {
+    assert credits(false, true) == 3.0
+    assert credits(true, false) == 3.0
+    assert credits(false, false) == 1.5
+}
+
+test "weighted GPA and target" {
+    assert average(15.0, 4.5) == 15.0 / 4.5
+    assert needed(3.5, 9.0, 3.0, 3.0) == 4.0
+    assert best(9.0, 3.0, 3.0) == 3.5
+}
+
+test "target boundaries" {
+    assert reachability(2.0) == 0
+    assert reachability(2.01) == 1
+    assert reachability(4.0000000001) == 1
+    assert reachability(4.00000001) == 2
+}
+
+// Grade indices follow the Results selector, with F at 9, I and X at 10 and 11.
+@export("grade_points")
+pub fn grade_points(index: i32) -> f64 { points_for_grade(index) }
+
+fn points_for_grade(index: i32) -> f64 {
+    match index {
+        0 => 4.0, 1 => 3.75, 2 => 3.5, 3 => 3.25, 4 => 3.0,
+        5 => 2.75, 6 => 2.5, 7 => 2.25, 8 => 2.0, 9 => 0.0,
+        _ => -1.0
+    }
+}
+
+// The caller supplies eight zeroed counters per term.
+@export("record_grade")
+pub fn record_grade(mut totals: [f64], index: i32, credit: f64) {
+    totals[5] += 1.0
+    if index < 0 { return }
+    totals[4] += 1.0
+    let gp = grade_points(index)
+    if gp >= 0.0 { totals[0] += credit }
+    if gp > 0.0 {
+        totals[1] += credit
+        totals[2] += credit
+        totals[3] += credit * gp
+    } else if index == 9 {
+        totals[6] += 1.0
+    } else if index == 10 || index == 11 {
+        totals[7] += 1.0
+    }
+}
+
+// EEE undergraduate curriculum section 13.5.
+@export("graduation_minimum")
+pub fn graduation_minimum() -> f64 { 2.2 }
+
+@export("valid_target")
+pub fn valid_target(value: f64) -> bool { target_in_range(value) }
+
+fn target_in_range(value: f64) -> bool { value > 0.0 && value <= 4.0 }
+
+@export("display_gpa")
+pub fn display_gpa(value: f64) -> f64 {
+    std.f64.floor(value * 100.0 + 0.000000001 + 0.5) / 100.0
+}
+
+// Aggregate the term rows in catalog order. Skip empty terms for the last-term marker.
+@export("overall_results")
+pub fn overall_results(terms: [f64], mut totals: [f64]) {
+    totals[4] = -1.0
+    for i in 0..(terms.len() / 4) {
+        let offset = i * 4
+        totals[0] += terms[offset]
+        totals[1] += terms[offset + 1]
+        totals[2] += terms[offset + 2]
+        if terms[offset + 3] > 0.0 {
+            totals[3] += 1.0
+            totals[4] = i.to_f64()
+        }
+    }
+}
+
+test "target bounds and rounding" {
+    assert !valid_target(0.0)
+    assert valid_target(4.0)
+    assert !valid_target(4.00001)
+    assert display_gpa(3.145) == 3.15
+}

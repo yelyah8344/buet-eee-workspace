@@ -1,0 +1,73 @@
+namespace planner
+
+// Strings crossing the browser boundary use UTF-8. Return the required byte count
+// without writing a prefix if the caller needs a larger output buffer.
+fn write_json(text: str, mut dest: [u8]) -> u32 {
+    if text.len() <= dest.len() {
+        for i in 0..text.len() { dest[i] = text.byte(i) }
+    }
+    text.len().to_u32()
+}
+
+@derive(std.Json)
+struct GradeEntry {
+    sem: str
+    course: str
+    grade: str
+}
+
+@derive(std.Json)
+struct Transcript {
+    grades: Vec<GradeEntry>
+    target: Option<f64>
+}
+
+fn grade_label(index: i32) -> str {
+    match index {
+        0 => "A+", 1 => "A", 2 => "A-", 3 => "B+", 4 => "B", 5 => "B-",
+        6 => "C+", 7 => "C", 8 => "D", 9 => "F", 10 => "I", 11 => "X",
+        12 => "S", 13 => "U", 14 => "W", _ => ""
+    }
+}
+
+fn recognized_grade(label: str) -> bool {
+    for i in 0..15 { if label == grade_label(i.to_i32()) { return true } }
+    false
+}
+
+fn normalize_transcript(input: [u8]) -> Transcript {
+    let root = std.json.Cursor.new(input)
+    let number = root.f64_or("target", 0.0) ?? 0.0
+    let target: Option<f64> = if target_in_range(number) { .Some(number) } else { .None }
+    let grades = Vec.new<GradeEntry>()
+    let seen = Set.new<str>()
+    let source = root.get_field("grades") ?? .None
+    if source is .Some(array) {
+        let items = array
+        loop {
+            let entry = items.next_elem() ?? .None
+            let .Some(row) = entry else { break }
+            let sem = row.str_or("sem", "") ?? ""
+            let course = row.str_or("course", "") ?? ""
+            let grade = row.str_or("grade", "") ?? ""
+            if sem.trim().is_empty() || course.trim().is_empty() || !recognized_grade(grade) { continue }
+            if seen.insert("$sem|$course") {
+                grades.push(GradeEntry { sem, course, grade })
+            }
+        }
+    }
+    Transcript { grades, target }
+}
+
+@export("normalize_grades")
+pub fn normalize_grades(input: [u8], mut output: [u8]) -> u32 {
+    write_json(std.json.encode(normalize_transcript(input)), mut output)
+}
+
+test "invalid rows never displace the first valid grade" {
+    let raw = std.bytes.of_str("{\"grades\":[null,{\"sem\":\"L1T1\",\"course\":\"EEE 101\",\"grade\":\"A\"},{\"sem\":\"L1T1\",\"course\":\"EEE 101\",\"grade\":\"B\"}]}")
+    let result = normalize_transcript(raw)
+    assert result.grades.len() == 1
+    assert result.grades[0].grade == "A"
+    assert result.target is .None
+}

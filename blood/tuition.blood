@@ -1,0 +1,165 @@
+namespace planner
+
+// Monetary strings are supplied by the host to keep the input decimal digits exact.
+fn grouped_amount(amount: str) -> str {
+    let parts = amount.split(".")
+    if parts.is_empty() || parts[0].len() <= 3 { return amount.clone() }
+    let digits = parts[0].clone()
+    for i in 0..digits.len() { if !digit_byte(digits.byte(i)) { return amount.clone() } }
+    let result = ""
+    let n = digits.len()
+    for i in 0..n {
+        if i > 0 && n - i >= 3 && (n - i) % 2 == 1 { result.push(",") }
+        result.push(digits[i..(i + 1)])
+    }
+    if parts.len() > 1 { result.push("."); result.push(parts[1]) }
+    result
+}
+
+@export("format_money")
+pub fn money_json(input: [u8], mut output: [u8]) -> u32 {
+    let amount = std.json.decode_bytes<str>(input) ?? ""
+    write_json(std.json.encode(grouped_amount(amount)), mut output)
+}
+
+@derive(std.Json)
+struct PaymentCycle {
+    settled: Vec<str>
+    paid: Vec<str>
+    carried: Vec<str>
+}
+
+fn settle_dates(move current: Vec<str>, paid: Vec<str>, cycle: i64) -> PaymentCycle {
+    current.sort()
+    let limit = if cycle > 0 && cycle.to_u64() < current.len() { cycle.to_u64() } else { current.len() }
+    let settled = current.slice(0, limit)
+    let carried = current.slice(limit, current.len())
+    let combined = Set.new<str>()
+    for date in paid { let _ = combined.insert(date.clone()) }
+    for date in settled { let _ = combined.insert(date.clone()) }
+    let dates = combined.items_view().to_vec()
+    dates.sort()
+    PaymentCycle { settled, paid: dates, carried }
+}
+
+fn payment(input: [u8]) -> PaymentCycle fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let current = root.field("current")?.decode<Vec<str>>()?
+    let paid = root.field("paid")?.decode<Vec<str>>()?
+    let cycle = root.i64_or("cycle", 0)?
+    settle_dates(current, paid, cycle)
+}
+
+@export("settle_payment")
+pub fn settle_payment(input: [u8], mut output: [u8]) -> u32 {
+    let result = payment(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct MarkedDates {
+    dates: Vec<str>
+    added: bool
+}
+
+fn toggle_tuition(input: [u8]) -> Option<MarkedDates> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let date = field_text(root, "date")
+    let paid = root.field("paid")?.decode<Vec<str>>()?
+    if paid.contains(date) { return .None }
+    let current = root.field("current")?.decode<Vec<str>>()?
+    let dates = Vec.new<str>()
+    let added = true
+    for d in current {
+        if added && d == date { added = false } else { dates.push(d.clone()) }
+    }
+    if added { dates.push(date); dates.sort() }
+    .Some(MarkedDates { dates, added })
+}
+
+@export("toggle_tuition_date")
+pub fn toggle_date(input: [u8], mut output: [u8]) -> u32 {
+    let changed = toggle_tuition(input) ?? .None
+    write_json(std.json.encode(changed), mut output)
+}
+
+fn payment_headline(input: [u8]) -> str fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(input)
+    let due: u64 = 0
+    let next = ""
+    let closest = std.i64.MAX
+    let single = ""
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let name = field_text(row, "name")
+        let remaining = row.i64_or("cycle", 0)? - row.i64_or("count", 0)?
+        if remaining <= 0 {
+            due += 1
+            let amount = grouped_amount(field_text(row, "amount"))
+            single = "$name owes you ৳$amount."
+        } else if remaining < closest {
+            next = name
+            closest = remaining
+        }
+    }
+    if due == 1 { return single }
+    if due > 1 { return "$due payments are due." }
+    if closest == std.i64.MAX { return "None yet." }
+    let unit = if closest == 1 { "day" } else { "days" }
+    "$next pays in $closest $unit."
+}
+
+@export("tuition_headline")
+pub fn tuition_headline(input: [u8], mut output: [u8]) -> u32 {
+    write_json(std.json.encode(payment_headline(input) ?? "None yet."), mut output)
+}
+
+@derive(std.Json)
+struct NewTuition {
+    id: str
+    name: str
+    amount: i32
+    subject: str
+    cycle: i32
+}
+
+fn batch_tuitions(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let existing = root.field("existing")?.decode<Vec<str>>()?
+    let requests = root.field("requests")?
+    let seen = Set.new<str>()
+    for key in existing { let _ = seen.insert(key.clone()) }
+    let added = Vec.new<NewTuition>()
+    loop {
+        let .Some(row) = requests.next_elem()? else { break }
+        let key = field_text(row, "key")
+        let name = field_text(row, "name")
+        if key.is_empty() || !seen.insert(key) {
+            return std.json.encode("Duplicate tuition “$name”. No tuitions were added.")
+        }
+        added.push(NewTuition { id: field_text(row, "id"), name, amount: 0, subject: "", cycle: 12 })
+    }
+    std.json.encode(added)
+}
+
+@export("tuition_batch")
+pub fn tuition_batch(input: [u8], mut output: [u8]) -> u32 {
+    let result = batch_tuitions(input) ?? "null"
+    write_json(result, mut output)
+}
+
+@export("tuition_form")
+pub fn tuition_form(named: bool, amount: f64, cycle: f64) -> i32 {
+    if !named { 1 }
+    else if !std.f64.is_finite(amount) || amount < 0.0 { 2 }
+    else if !std.f64.is_finite(cycle) || cycle < 1.0 || cycle != std.f64.floor(cycle) { 3 }
+    else { 0 }
+}
+
+test "payments take the earliest dates and leave the surplus" {
+    let dates = ["2027-03-03", "2027-03-01", "2027-03-02"].to_vec()
+    let result = settle_dates(dates, ["2027-03-01"].to_vec(), 2)
+    assert result.paid.len() == 2
+    assert result.carried[0] == "2027-03-03"
+    assert grouped_amount("12345678.25") == "1,23,45,678.25"
+}

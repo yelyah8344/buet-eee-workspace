@@ -1,0 +1,167 @@
+namespace planner
+
+struct DueEvent {
+    index: u64
+    key: str
+    date: str
+    sort_key: str
+    assignment: bool
+}
+
+@derive(std.Json)
+struct DueQueue {
+    pending: Vec<u64>
+    late: Vec<u64>
+    upcoming: Vec<u64>
+    unmarked: Vec<u64>
+    deadlines: Vec<u64>
+    deadline_count: u64
+}
+
+fn event_queue(input: [u8]) -> DueQueue fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let today = field_text(root, "today")
+    let through = shift_local(today, 13)
+    let assignments = root.field("assignments")?
+    let labs = root.field("labs")?.decode<Vec<str>>()?
+    let done = Set.new<str>()
+    for key in labs { let _ = done.insert(key.clone()) }
+    loop {
+        let .Some(item) = assignments.next_elem()? else { break }
+        if item.bool_or("done", false)? {
+            let course = field_text(item, "course")
+            let id = field_text(item, "id")
+            let _ = done.insert("$course::asgn::$id")
+        }
+    }
+    let marks = root.field("marks")?
+    let marked = Set.new<str>()
+    loop {
+        let .Some(mark) = marks.next_elem()? else { break }
+        let key = field_text(mark, "slotKey")
+        if !key.is_empty() { let _ = marked.insert(key) }
+    }
+    let entries = Vec.new<DueEvent>()
+    let events = root.field("events")?
+    let count: u64 = 0
+    loop {
+        let .Some(event) = events.next_elem()? else { break }
+        let index = count
+        count += 1
+        let date = field_text(event, "date")
+        let key = field_text(event, "slotKey")
+        if !valid_day(date) || done.contains(key) { continue }
+        let time = field_text(event, "time")
+        if time.is_empty() { time = "23:59" }
+        let sort_key = "$date$time"
+        let assignment = field_text(event, "type") == "assignment"
+        entries.push(DueEvent { index, key, date, sort_key, assignment })
+    }
+    entries.sort_by { a, b => a.sort_key.cmp(b.sort_key).then(a.index.cmp(b.index)) }
+    let result = DueQueue { pending: [], late: [], upcoming: [], unmarked: [], deadlines: [], deadline_count: 0 }
+    for item in entries {
+        result.pending.push(item.index)
+        if item.date >= today {
+            result.upcoming.push(item.index)
+        } else if !marked.contains(item.key) {
+            if item.assignment { result.late.push(item.index) }
+            else if !item.key.is_empty() { result.unmarked.push(item.index) }
+        }
+        if item.date <= through && (item.date >= today || item.assignment) {
+            result.deadline_count += 1
+            if result.deadlines.len() < 15 { result.deadlines.push(item.index) }
+        }
+    }
+    result
+}
+
+@export("event_queue")
+pub fn event_queue_json(input: [u8], mut output: [u8]) -> u32 {
+    let result = event_queue(input) ?? DueQueue { pending: [], late: [], upcoming: [], unmarked: [], deadlines: [], deadline_count: 0 }
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct CurrentClass {
+    index: u64
+    on: bool
+}
+
+fn current_class(input: [u8]) -> Option<CurrentClass> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let date = field_text(root, "date")
+    let time = field_text(root, "time")
+    let at = "$date $time"
+    let entries = root.field("entries")?
+    let selected: Option<CurrentClass> = .None
+    let earliest = ""
+    let count: u64 = 0
+    loop {
+        let .Some(row) = entries.next_elem()? else { break }
+        let index = count
+        count += 1
+        let day = field_text(row, "date")
+        let start = field_text(row, "start")
+        let end = field_text(row, "end")
+        if "$day $end" <= at { continue }
+        let key = "$day$start"
+        if selected is .None || key < earliest {
+            earliest = key
+            selected = .Some(CurrentClass { index, on: "$day $start" <= at })
+        }
+    }
+    selected
+}
+
+@export("class_now")
+pub fn class_now(input: [u8], mut output: [u8]) -> u32 {
+    let result = current_class(input) ?? .None
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct DatedOccurrence {
+    date: str
+    entry: Occurrence
+}
+
+@derive(std.Json)
+struct ClassHorizon {
+    through: str
+    next: Option<DatedOccurrence>
+    classes: Vec<DatedOccurrence>
+    count: u64
+}
+
+fn horizon(input: [u8]) -> ClassHorizon fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let today = field_text(root, "today")
+    let now = root.i64_or("milliseconds", 0)?
+    let include = root.bool_or("include", false)?
+    let periods = root.field("periods")?.decode<Vec<Period>>()?
+    let result = ClassHorizon { through: shift_local(today, 13), next: .None, classes: [], count: 0 }
+    for offset in 0i32..120 {
+        if result.next is .Some(_) && (!include || offset >= 14) { break }
+        let date = shift_local(today, offset)
+        let entries = scheduled(root, date, teaching_day(periods, date))?
+        for item in move entries {
+            let minute = clock_minutes(item.start)
+            if result.next is .None && minute >= 0 && (offset > 0 || minute.to_i64() * 60000 >= now) {
+                result.next = .Some(DatedOccurrence { date: date.clone(), entry: item.value.clone() })
+            }
+            if include && offset < 14 {
+                result.count += 1
+                if result.classes.len() < 55 {
+                    result.classes.push(DatedOccurrence { date: date.clone(), entry: item.value })
+                }
+            }
+        }
+    }
+    result
+}
+
+@export("class_horizon")
+pub fn class_horizon(input: [u8], mut output: [u8]) -> u32 {
+    let result = horizon(input) ?? ClassHorizon { through: "", next: .None, classes: [], count: 0 }
+    write_json(std.json.encode(result), mut output)
+}

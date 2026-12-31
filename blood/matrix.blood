@@ -1,0 +1,426 @@
+namespace planner
+
+// Real matrices, their eigenvalues and exponential, and the roots of polynomials.
+// A polynomial lists its coefficients from the highest power down.
+
+fn mat_zeros(rows: u64, columns: u64) -> Vec<Vec<f64>> { Vec.filled<Vec<f64>>(rows, Vec.filled<f64>(columns, 0.0)) }
+
+fn mat_eye(n: u64) -> Vec<Vec<f64>> {
+    let result = mat_zeros(n, n)
+    for i in 0..n { result[i][i] = 1.0 }
+    result
+}
+
+fn mat_mul(a: Vec<Vec<f64>>, b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let result = mat_zeros(a.len(), b[0].len())
+    for i in 0..a.len() {
+        for k in 0..b.len() {
+            let factor = a[i][k]
+            if factor == 0.0 { continue }
+            for j in 0..b[0].len() { result[i][j] = result[i][j] + factor * b[k][j] }
+        }
+    }
+    result
+}
+
+fn mat_scale(a: Vec<Vec<f64>>, factor: f64) -> Vec<Vec<f64>> {
+    let result = a.clone()
+    for i in 0..a.len() { for j in 0..a[i].len() { result[i][j] = a[i][j] * factor } }
+    result
+}
+
+fn largest_row_sum(a: Vec<Vec<f64>>) -> f64 {
+    let best: f64 = 0.0
+    for row in a {
+        let sum: f64 = 0.0
+        for v in row { sum += std.f64.abs(v) }
+        if sum > best || std.f64.is_nan(sum) { best = sum }
+    }
+    best
+}
+
+fn root_of_squares(a: Vec<Vec<f64>>) -> f64 {
+    let sum: f64 = 0.0
+    for row in a { for v in row { sum += v * v } }
+    std.f64.sqrt(sum)
+}
+
+fn largest_size(values: Vec<f64>) -> f64 {
+    let best: f64 = 0.0
+    for v in values { best = std.f64.max(best, std.f64.abs(v)) }
+    best
+}
+
+fn mat_solve(a: Vec<Vec<f64>>, rhs: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { ExportProblem } {
+    let n = a.len()
+    let m = a.clone()
+    for i in 0..n { m[i].append_copy(rhs[i]) }
+    let width = m[0].len()
+    for i in 0..n {
+        let pivot = i
+        for r in (i + 1)..n { if std.f64.abs(m[r][i]) > std.f64.abs(m[pivot][i]) { pivot = r } }
+        if std.f64.abs(m[pivot][i]) < 1e-14 { fail problem("Matrix exponential solver encountered a singular Pad\u{e9} denominator.") }
+        m.swap(i, pivot)
+        let diagonal = m[i][i]
+        for c in i..width { m[i][c] = m[i][c] / diagonal }
+        for r in 0..n {
+            let factor = m[r][i]
+            if r == i || factor == 0.0 { continue }
+            for c in i..width { m[r][c] = m[r][c] - factor * m[i][c] }
+        }
+    }
+    let result = Vec.new<Vec<f64>>()
+    for row in m { result.push(row.slice(n, width)) }
+    result
+}
+
+// Scaling and squaring around the [6/6] Pade form.
+fn mat_exp(matrix: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { ExportProblem } {
+    let n = matrix.len()
+    let norm = largest_row_sum(matrix)
+    if !std.f64.is_finite(norm) { fail problem("System matrix values are outside the supported range.") }
+    if norm == 0.0 { return mat_eye(n) }
+    let halvings = std.f64.max(0.0, std.f64.ceil(std.f64.log2(norm / 0.5)))
+    if halvings > 40.0 { fail problem("System time constants exceed the supported exponential range.") }
+    let x = mat_scale(matrix, std.f64.pow(2.0, 0.0 - halvings))
+    let x2 = mat_mul(x, x)
+    let x4 = mat_mul(x2, x2)
+    let x6 = mat_mul(x2, x4)
+    let inner = mat_zeros(n, n)
+    let even = mat_zeros(n, n)
+    for i in 0..n {
+        for j in 0..n {
+            let one: f64 = if i == j { 1.0 } else { 0.0 }
+            inner[i][j] = 0.5 * one + x2[i][j] / 66.0 + x4[i][j] / 15840.0
+            even[i][j] = one + 5.0 / 44.0 * x2[i][j] + x4[i][j] / 792.0 + x6[i][j] / 665280.0
+        }
+    }
+    let odd = mat_mul(x, inner)
+    let left = even.clone()
+    let right = even.clone()
+    for i in 0..n { for j in 0..n { left[i][j] = even[i][j] - odd[i][j]; right[i][j] = even[i][j] + odd[i][j] } }
+    let result = mat_solve(left, right)?
+    for k in 0..halvings.to_i64() { result = mat_mul(result, result) }
+    result
+}
+
+// Highest real part first, then highest imaginary part.
+fn sorted_roots(roots: Vec<Complex>) -> Vec<Complex> {
+    let result = Vec.new<Complex>()
+    for root in roots {
+        let at = result.len()
+        while at > 0 && (root.re > result[at - 1].re || (root.re == result[at - 1].re && root.im > result[at - 1].im)) { at -= 1 }
+        result.insert(at, root.clone()) catch { _ => {} }
+    }
+    result
+}
+
+fn roots_2x2(a: f64, b: f64, c: f64, d: f64) -> Vec<Complex> {
+    let middle = (a + d) / 2.0
+    let inside = (a - d) * (a - d) / 4.0 + b * c
+    let s = std.f64.sqrt(std.f64.abs(inside))
+    if inside >= 0.0 { [complex(middle + s, 0.0), complex(middle - s, 0.0)].to_vec() } else { [complex(middle, s), complex(middle, 0.0 - s)].to_vec() }
+}
+
+fn show_roots(block: Vec<Vec<f64>>, scale: f64, mut log: Working) {
+    if !log.on { return }
+    let (a, b, c, d) = (block[0][0], block[0][1], block[1][0], block[1][1])
+    let half = (a - d) / 2.0
+    let roots = Vec.new<Complex>()
+    for z in roots_2x2(a, b, c, d) { roots.push(c_scale(z, scale)) }
+    show(mut log, "For this block solve t² − (${fraction_words(a + d)})t + (${fraction_words(a * d - b * c)}) = 0.", block)
+    say(mut log, "t = tr/2 ± √((tr/2)² − det) = ${fraction_words((a + d) / 2.0)} ± √(${fraction_words(half * half + b * c)}). ${if scale == 1.0 { "" } else { "Multiply by ${fraction_words(scale)}. " }}λ ≈ ${root_words(roots)}")
+}
+
+// The tiny imaginary part of a real root is rounding.
+fn settled_root(re: f64, im: f64, tolerance: f64) -> Complex {
+    complex(re, if std.f64.abs(im) <= tolerance * std.f64.max(1.0, std.f64.abs(re)) { 0.0 } else { im })
+}
+
+// Householder reflection of the vector: the scaled vector starts with 1, then its factor.
+fn reflector(values: Vec<f64>, norm: f64) -> (Vec<f64>, f64) {
+    let first = values[0] + (if values[0] >= 0.0 { norm } else { 0.0 - norm })
+    let u = [1.0f64].to_vec()
+    let sum: f64 = 1.0
+    for i in 1..values.len() {
+        u.push(values[i] / first)
+        sum += u[i] * u[i]
+    }
+    (u, 2.0 / sum)
+}
+
+fn reflect_rows(mut h: Vec<Vec<f64>>, u: Vec<f64>, beta: f64, top: u64, from: u64, to: u64) {
+    for c in from..to {
+        let dot: f64 = 0.0
+        for j in 0..u.len() { dot += u[j] * h[top + j][c] }
+        for j in 0..u.len() { h[top + j][c] = h[top + j][c] - beta * dot * u[j] }
+    }
+}
+
+fn reflect_columns(mut h: Vec<Vec<f64>>, u: Vec<f64>, beta: f64, left: u64, from: u64, to: u64) {
+    for r in from..to {
+        let dot: f64 = 0.0
+        for j in 0..u.len() { dot += h[r][left + j] * u[j] }
+        for j in 0..u.len() { h[r][left + j] = h[r][left + j] - beta * dot * u[j] }
+    }
+}
+
+// Parlett-Reinsch balancing: powers of 2 bring each row and its column to the same size.
+fn balance(mut h: Vec<Vec<f64>>) {
+    let n = h.len()
+    for pass in 0..16 {
+        let done = true
+        for i in 0..n {
+            let c: f64 = 0.0
+            let r: f64 = 0.0
+            for j in 0..n { if j != i { c += std.f64.abs(h[j][i]); r += std.f64.abs(h[i][j]) } }
+            if c == 0.0 || r == 0.0 { continue }
+            let sum = c + r
+            let f: f64 = 1.0
+            while c < r / 2.0 { f = f * 2.0; c = c * 4.0 }
+            while c > r * 2.0 { f = f / 2.0; c = c / 4.0 }
+            if (c + r) / f >= 0.95 * sum { continue }
+            done = false
+            for j in 0..n { h[i][j] = h[i][j] / f }
+            for j in 0..n { h[j][i] = h[j][i] * f }
+        }
+        if done { return }
+    }
+}
+
+// Balancing, Hessenberg form, then the Francis double-shift QR iteration.
+fn eigenvalues(a: Vec<Vec<f64>>, mut log: Working) -> Vec<Complex> fails { ExportProblem } {
+    let n = a.len()
+    if n == 1 { return [complex(a[0][0], 0.0)].to_vec() }
+    if n == 2 {
+        show_roots(a, 1.0, mut log)
+        return sorted_roots(roots_2x2(a[0][0], a[0][1], a[1][0], a[1][1]))
+    }
+    let scale: f64 = 0.0
+    for row in a { scale = std.f64.max(scale, largest_size(row)) }
+    if scale == 0.0 { return Vec.filled<Complex>(n, complex(0.0, 0.0)) }
+    let h = mat_scale(a, 1.0)
+    for i in 0..n { for j in 0..n { h[i][j] = a[i][j] / scale } }
+    if log.on { show(mut log, "Scale A by 1/(${fraction_words(scale)}) before QR iteration.", h) }
+    let before = h.clone()
+    balance(mut h)
+    if h != before { show(mut log, "Multiply rows and divide the matching columns by powers of 2 to even out their sizes. The eigenvalues stay the same.", h) }
+    for k in 0..(n - 2) {
+        let column = Vec.new<f64>()
+        let sum: f64 = 0.0
+        for i in (k + 1)..n { column.push(h[i][k]); sum += h[i][k] * h[i][k] }
+        if sum == 0.0 { continue }
+        let (u, beta) = reflector(column, std.f64.sqrt(sum))
+        reflect_rows(mut h, u, beta, k + 1, k, n)
+        reflect_columns(mut h, u, beta, k + 1, 0, n)
+        for i in (k + 2)..n { h[i][k] = 0.0 }
+        if log.on { show(mut log, "Apply the Householder reflection I − (${fraction_words(beta)})uuᵀ on both sides in rows and columns ${k + 2} to $n, u = ${column_words(u)}.", h) }
+    }
+    let roots = Vec.new<Complex>()
+    // `size` rows are left. The last of them is `hi`.
+    let size = n
+    let round: u64 = 0
+    while size > 0 {
+        let hi = size - 1
+        let lo = hi
+        while lo > 0 {
+            let near = std.f64.abs(h[lo - 1][lo - 1]) + std.f64.abs(h[lo][lo])
+            if std.f64.abs(h[lo][lo - 1]) <= 1e-14 * (if near == 0.0 { 1.0 } else { near }) { h[lo][lo - 1] = 0.0; break }
+            lo -= 1
+        }
+        if lo == hi {
+            if log.on { show(mut log, "Isolated diagonal entry gives λ = ${fraction_words(h[hi][hi] * scale)} after rescaling.", [[h[hi][hi]].to_vec()].to_vec()) }
+            roots.push(complex(h[hi][hi], 0.0))
+            size -= 1
+            round = 0
+            continue
+        }
+        if lo + 1 == hi {
+            show_roots([[h[lo][lo], h[lo][hi]].to_vec(), [h[hi][lo], h[hi][hi]].to_vec()].to_vec(), scale, mut log)
+            for root in roots_2x2(h[lo][lo], h[lo][hi], h[hi][lo], h[hi][hi]) { roots.push(root.clone()) }
+            size -= 2
+            round = 0
+            continue
+        }
+        round += 1
+        if round > 400 { fail problem("Eigenvalue solver did not converge for this system.") }
+        let trace = h[hi - 1][hi - 1] + h[hi][hi]
+        let det = h[hi - 1][hi - 1] * h[hi][hi] - h[hi - 1][hi] * h[hi][hi - 1]
+        if round % 10 == 0 {
+            let s = std.f64.abs(h[hi][hi - 1]) + std.f64.abs(h[hi - 1][hi - 2])
+            let p = 0.75 * s + h[hi][hi]
+            trace = 2.0 * p
+            det = p * p + 0.4375 * s * s
+        }
+        let x = h[lo][lo] * h[lo][lo] + h[lo][lo + 1] * h[lo + 1][lo] - trace * h[lo][lo] + det
+        let y = h[lo + 1][lo] * (h[lo][lo] + h[lo + 1][lo + 1] - trace)
+        let z = h[lo + 1][lo] * h[lo + 2][lo + 1]
+        for k in lo..hi {
+            let three = k + 2 <= hi
+            let column = if three { [x, y, z].to_vec() } else { [x, y].to_vec() }
+            let norm = std.f64.hypot(x, y)
+            if three { norm = std.f64.hypot(norm, z) }
+            if norm > 0.0 {
+                let (u, beta) = reflector(column, norm)
+                reflect_rows(mut h, u, beta, k, if k > lo { k - 1 } else { lo }, hi + 1)
+                reflect_columns(mut h, u, beta, k, lo, std.num.min(hi, k + column.len()) + 1)
+            }
+            if k > lo {
+                h[k + 1][k - 1] = 0.0
+                if three { h[k + 2][k - 1] = 0.0 }
+            }
+            if three {
+                x = h[k + 1][k]
+                y = h[k + 2][k]
+                z = if k + 3 <= hi { h[k + 3][k] } else { 0.0 }
+            }
+        }
+        if log.on { show(mut log, "QR sweep on rows ${lo + 1} to ${hi + 1} with shift polynomial t² − (${fraction_words(trace)})t + (${fraction_words(det)}). Split off converged blocks.", h) }
+    }
+    let result = Vec.new<Complex>()
+    for root in roots { result.push(settled_root(root.re * scale, root.im * scale, 1e-12)) }
+    sorted_roots(result)
+}
+
+fn poly_trim(values: Vec<f64>) -> Vec<f64> {
+    let from: u64 = 0
+    while from + 1 < values.len() && values[from] == 0.0 { from += 1 }
+    let result = Vec.new<f64>()
+    for i in from..values.len() { result.push(clean_zero(values[i])) }
+    result
+}
+
+fn poly_add(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    let n = std.num.max(a.len(), b.len())
+    let result = Vec.filled<f64>(n, 0.0)
+    for i in 0..a.len() { result[n - a.len() + i] = a[i] }
+    for i in 0..b.len() { result[n - b.len() + i] = result[n - b.len() + i] + b[i] }
+    poly_trim(result)
+}
+
+fn poly_scale(p: Vec<f64>, factor: f64) -> Vec<f64> {
+    let result = Vec.new<f64>()
+    for v in p { result.push(v * factor) }
+    result
+}
+
+fn poly_mul(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    let result = Vec.filled<f64>(a.len() + b.len() - 1, 0.0)
+    for i in 0..a.len() { for j in 0..b.len() { result[i + j] = result[i + j] + a[i] * b[j] } }
+    poly_trim(result)
+}
+
+fn poly_words(p: Vec<f64>) -> str {
+    let out = ""
+    for i in 0..p.len() {
+        if p[i] == 0.0 { continue }
+        let power = p.len() - 1 - i
+        let size = number_words(significant(std.f64.abs(p[i]), 6))
+        let term = "${if power > 0 && size == "1" { "" } else { size }}${if power == 0 { "" } else if power == 1 { "s" } else { "s^$power" }}"
+        let sign = if out.is_empty() { if p[i] < 0.0 { "-" } else { "" } } else if p[i] < 0.0 { " - " } else { " + " }
+        out = "$out$sign$term"
+    }
+    if out.is_empty() { "0" } else { out }
+}
+
+// Aberth's method finds all roots at once. None when it does not settle.
+fn aberth_roots(monic: Vec<f64>) -> Option<Vec<Complex>> {
+    let m = monic.len() - 1
+    let degree = m.to_f64()
+    let gamma = if monic[m] != 0.0 { std.f64.pow(std.f64.abs(monic[m]), 1.0 / degree) } else { 1.0 }
+    let p = Vec.new<f64>()
+    let largest: f64 = 1.0
+    for i in 0..(m + 1) {
+        p.push(monic[i] / std.f64.pow(gamma, i.to_f64()))
+        if i > 0 { largest = std.f64.max(largest, std.f64.pow(std.f64.abs(p[i]), 1.0 / i.to_f64())) }
+    }
+    let center = 0.0 - p[1] / degree
+    let radius = std.f64.max(1.0, 2.0 * largest)
+    let z = Vec.new<Complex>()
+    for j in 0..m {
+        let angle = 2.0 * std.f64.PI * j.to_f64() / degree + 0.13 + 0.07 * j.to_f64()
+        z.push(Complex { re: center + radius * std.f64.cos(angle), im: radius * std.f64.sin(angle) })
+    }
+    let settled = false
+    for round in 0..300 {
+        let largest_step: f64 = 0.0
+        for j in 0..m {
+            let at = z[j].clone()
+            let size = std.f64.hypot(at.re, at.im)
+            let value = Complex { re: p[0], im: 0.0 }
+            let slope = Complex { re: 0.0, im: 0.0 }
+            let bound = std.f64.abs(p[0])
+            for i in 1..(m + 1) {
+                slope = Complex { re: slope.re * at.re - slope.im * at.im + value.re, im: slope.re * at.im + slope.im * at.re + value.im }
+                value = Complex { re: value.re * at.re - value.im * at.im + p[i], im: value.re * at.im + value.im * at.re }
+                bound = bound * size + std.f64.abs(p[i])
+            }
+            if std.f64.hypot(value.re, value.im) <= 1e-15 * std.f64.max(1.0, bound) { continue }
+            let square = slope.re * slope.re + slope.im * slope.im
+            if square == 0.0 || !std.f64.is_finite(square) {
+                z[j] = Complex { re: at.re + 1e-5, im: at.im + 1e-5 }
+                largest_step = 1.0
+                continue
+            }
+            let w = Complex { re: (value.re * slope.re + value.im * slope.im) / square, im: (value.im * slope.re - value.re * slope.im) / square }
+            let push = Complex { re: 0.0, im: 0.0 }
+            for l in 0..m {
+                let dx = at.re - z[l].re
+                let dy = at.im - z[l].im
+                let gap = dx * dx + dy * dy
+                if l != j && gap > 0.0 { push = Complex { re: push.re + dx / gap, im: push.im - dy / gap } }
+            }
+            let below = Complex { re: 1.0 - (w.re * push.re - w.im * push.im), im: 0.0 - (w.re * push.im + w.im * push.re) }
+            let below_square = below.re * below.re + below.im * below.im
+            if below_square == 0.0 || !std.f64.is_finite(below_square) { continue }
+            let step = Complex { re: (w.re * below.re + w.im * below.im) / below_square, im: (w.im * below.re - w.re * below.im) / below_square }
+            if !std.f64.is_finite(step.re) || !std.f64.is_finite(step.im) { continue }
+            z[j] = Complex { re: at.re - step.re, im: at.im - step.im }
+            largest_step = std.f64.max(largest_step, std.f64.hypot(step.re, step.im) / std.f64.max(1.0, size))
+        }
+        if largest_step <= 1e-13 { settled = true; break }
+    }
+    if !settled { return .None }
+    let result = Vec.new<Complex>()
+    for root in z {
+        if !std.f64.is_finite(root.re) || !std.f64.is_finite(root.im) { return .None }
+        result.push(settled_root(root.re * gamma, root.im * gamma, 1e-11))
+    }
+    .Some(result)
+}
+
+fn poly_roots(coefficients: Vec<f64>) -> Vec<Complex> fails { ExportProblem } {
+    let p = poly_trim(coefficients)
+    let roots = Vec.new<Complex>()
+    while p.len() > 1 && p[p.len() - 1] == 0.0 {
+        p.truncate(p.len() - 1)
+        roots.push(complex(0.0, 0.0))
+    }
+    let m = p.len() - 1
+    if m == 1 { roots.push(complex(0.0 - p[1] / p[0], 0.0)) }
+    else if m == 2 { roots.append_move(roots_2x2(0.0, 1.0, 0.0 - p[2] / p[0], 0.0 - p[1] / p[0])) }
+    else if m > 2 {
+        let monic = Vec.new<f64>()
+        for v in p { monic.push(v / p[0]) }
+        if aberth_roots(monic) is .Some(found) { for root in found { roots.push(root.clone()) } }
+        else {
+            let companion = mat_zeros(m, m)
+            for j in 0..m { companion[0][j] = 0.0 - monic[j + 1]; if j > 0 { companion[j][j - 1] = 1.0 } }
+            let quiet = unshown()
+            roots.append_move(eigenvalues(companion, mut quiet)?)
+        }
+    }
+    sorted_roots(roots)
+}
+
+test "eigenvalues and roots" {
+    let roots = poly_roots([1.0f64, 6.0, 11.0, 6.0].to_vec()) ?? Vec.new<Complex>()
+    assert roots.len() == 3
+    for i in 0..3 { assert std.f64.abs(roots[i].re + i.to_f64() + 1.0) < 1e-9 && roots[i].im == 0.0 }
+    let quiet = unshown()
+    let found = eigenvalues([[0.0f64, 1.0, 0.0].to_vec(), [0.0f64, 0.0, 1.0].to_vec(), [1.0f64, 0.0, 0.0].to_vec()].to_vec(), mut quiet) ?? Vec.new<Complex>()
+    assert std.f64.abs(found[0].re - 1.0) < 1e-9 && std.f64.abs(found[1].im - std.f64.sqrt(0.75)) < 1e-9
+    let turned = mat_exp([[0.0f64, 1.0].to_vec(), [-1.0f64, 0.0].to_vec()].to_vec()) ?? mat_eye(2)
+    assert std.f64.abs(turned[0][0] - std.f64.cos(1.0)) < 1e-12
+    assert poly_words([1.0f64, -2.5, 0.0, 4.0].to_vec()) == "s^3 - 2.5s^2 + 4"
+}

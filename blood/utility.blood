@@ -1,0 +1,411 @@
+namespace planner
+
+// Utility tools: unit conversion, constants, resistor colour codes, standard resistor values and the formula library.
+
+fn table_rows(table: str) -> Vec<Vec<str>> {
+    let result = Vec.new<Vec<str>>()
+    for line in table.split("\n") {
+        let row = Vec.new<str>()
+        for cell in line.split(" ~ ") { row.push(cell.clone()) }
+        result.push(row)
+    }
+    result
+}
+
+fn heading(row: Vec<str>) -> bool { row[0].starts_with("= ") }
+fn heading_text(row: Vec<str>) -> str { row[0][2..row[0].len()].clone() }
+fn cell_number(value: str) -> f64 { std.num.parse_f64(value) ?? 0.0 }
+
+fn si_words(value: f64, unit: str) -> str {
+    let size = std.f64.abs(value)
+    let (scale, letter): (f64, str) = if size == 0.0 { (1.0, "") } else if size >= 1e9 { (1e-9, "G") } else if size >= 1e6 { (1e-6, "M") } else if size >= 1e3 { (1e-3, "k") }
+        else if size >= 1.0 { (1.0, "") } else if size >= 1e-3 { (1e3, "m") } else if size >= 1e-6 { (1e6, "u") } else if size >= 1e-9 { (1e9, "n") } else { (1e12, "p") }
+    // Dividing by 1e3 rounds better than multiplying by 0.001.
+    let shown = if scale < 1.0 { value / std.f64.round(1.0 / scale) } else { value * scale }
+    "${number_words(significant(shown, 6))} $letter$unit"
+}
+
+struct Unit { id: str, name: str, factor: f64, shift: f64 }
+
+@derive(std.Json)
+struct UnitName { id: str, name: str }
+
+@derive(std.Json)
+struct UnitList { units: Vec<UnitName> }
+
+@derive(std.Json)
+struct Converted { unit: str, name: str, value: Option<f64> }
+
+@derive(std.Json)
+struct Conversion { categoryLabel: str, inputValue: f64, fromUnit: str, toUnit: str, result: f64, allConversions: Vec<Converted> }
+
+// The label and units of a category.
+fn unit_category(params: std.json.Value) -> (str, Vec<Unit>) fails { ExportProblem } {
+    let wanted = given(params, "category", "voltage").trim().clone()
+    let label = ""
+    let units = Vec.new<Unit>()
+    for row in table_rows(unit_table()) {
+        if heading(row) {
+            if !units.is_empty() { break }
+            label = if heading_text(row) == wanted { row[1].clone() } else { "" }
+        } else if !label.is_empty() {
+            units.push(Unit { id: row[0].clone(), name: row[1].clone(), factor: cell_number(row[2]), shift: if row.len() > 3 { cell_number(row[3]) } else { 0.0 } })
+        }
+    }
+    if units.is_empty() { fail problem("Choose a supported unit category.") }
+    (label, units)
+}
+
+fn unit_named(units: Vec<Unit>, id: str) -> Option<Unit> {
+    for unit in units { if unit.id == id { return .Some(unit.clone()) } }
+    .None
+}
+
+fn decibel(unit: Unit) -> bool { unit.id == "dBm" || unit.id == "dBW" }
+
+fn from_base(unit: Unit, base: f64) -> Option<f64> {
+    if decibel(unit) && base <= 0.0 { return .None }
+    let value = if decibel(unit) { 10.0 * std.f64.log10(base / unit.factor) } else { base / unit.factor - unit.shift }
+    if std.f64.is_finite(value) { .Some(clean_zero(value)) } else { .None }
+}
+
+fn convert_unit(params: std.json.Value) -> Conversion fails { ExportProblem } {
+    let (label, units) = unit_category(params)?
+    let value = tool_number(given(params, "value", "1"), "Input value")?
+    let from = unit_named(units, given(params, "fromUnit", units[0].id).trim())
+    let to = unit_named(units, given(params, "toUnit", units[1].id).trim())
+    let .Some(source) = from else { fail problem("Choose valid source and target units for $label.") }
+    let .Some(target) = to else { fail problem("Choose valid source and target units for $label.") }
+    let base = (value + source.shift) * source.factor
+    if decibel(source) {
+        if std.f64.abs(value) > 300.0 { fail problem("${source.id} value must be between -300 and 300.") }
+        base = source.factor * std.f64.pow(10.0, value / 10.0)
+    }
+    if label == "Temperature" {
+        if base < -1e-12 { fail problem("Temperature cannot be below absolute zero (0 K / -273.15 degC).") }
+        base = std.f64.max(0.0, base)
+    }
+    let .Some(result) = from_base(target, base) else { fail problem("Target unit ${target.id} requires a strictly positive value.") }
+    let every = Vec.new<Converted>()
+    for unit in units { every.push(Converted { unit: unit.id.clone(), name: unit.name.clone(), value: from_base(unit, base) }) }
+    Conversion { categoryLabel: label, inputValue: value, fromUnit: source.id.clone(), toUnit: target.id.clone(), result, allConversions: every }
+}
+
+fn unit_names(params: std.json.Value) -> UnitList fails { ExportProblem } {
+    let (label, units) = unit_category(params)?
+    let result = UnitList { units: Vec.new<UnitName>() }
+    for unit in units { result.units.push(UnitName { id: unit.id.clone(), name: unit.name.clone() }) }
+    result
+}
+
+// Every word must be somewhere in the entry, and the group must match unless it is empty or "all".
+struct Search { words: Vec<str>, group: str }
+
+fn read_search(params: std.json.Value, group: str) -> Search fails { ExportProblem } {
+    let query = read_text(params, "query").trim().clone()
+    if query.len() > 100 { fail problem("Search query must be 100 characters or fewer.") }
+    let wanted = plain_text(read_text(params, group))
+    Search { words: spaced(std.text.lower(query)), group: if wanted == "all" { "" } else { wanted } }
+}
+
+fn found(search: Search, group: str, cells: Vec<str>) -> bool {
+    if !search.group.is_empty() && std.text.lower(group) != search.group { return false }
+    let all = std.text.lower("$group ${std.text.join(cells, " ")}")
+    for word in search.words { if !all.contains(word) { return false } }
+    true
+}
+
+@derive(std.Json)
+struct Constant { symbol: str, name: str, value: f64, unit: str, category: str, note: str }
+
+@derive(std.Json)
+struct ConstantList { totalCount: u64, matchCount: u64, items: Vec<Constant> }
+
+fn search_constants(params: std.json.Value) -> ConstantList fails { ExportProblem } {
+    let search = read_search(params, "category")?
+    let rows = table_rows(constant_table())
+    let items = Vec.new<Constant>()
+    for row in rows {
+        if !found(search, row[4], [row[0].clone(), row[1].clone(), row[3].clone(), row[5].clone()].to_vec()) { continue }
+        items.push(Constant { symbol: row[0].clone(), name: row[1].clone(), value: cell_number(row[2]), unit: row[3].clone(), category: row[4].clone(), note: row[5].clone() })
+    }
+    ConstantList { totalCount: rows.len(), matchCount: items.len(), items }
+}
+
+@derive(std.Json)
+struct Formula { subject: str, name: str, expression: str, variables: str, notes: str }
+
+@derive(std.Json)
+struct FormulaList { totalCount: u64, matchCount: u64, items: Vec<Formula> }
+
+fn search_formulas(params: std.json.Value) -> FormulaList fails { ExportProblem } {
+    let search = read_search(params, "subject")?
+    let subject = ""
+    let total: u64 = 0
+    let items = Vec.new<Formula>()
+    for row in table_rows(formula_table()) {
+        if heading(row) { subject = heading_text(row); continue }
+        total += 1
+        if found(search, subject, row) {
+            items.push(Formula { subject: subject.clone(), name: row[0].clone(), expression: row[1].clone(), variables: row[2].clone(), notes: row[3].clone() })
+        }
+    }
+    FormulaList { totalCount: total, matchCount: items.len(), items }
+}
+
+// A negative number means that the colour has no such meaning.
+struct Colour { label: str, hex: str, digit: i64, factor: f64, tolerance: f64, tempco: f64 }
+
+// Name, screen colour, digit, multiplier, tolerance (%) and temperature coefficient (ppm/K).
+fn colours() -> Vec<Colour> {
+    let result = Vec.new<Colour>()
+    for row in table_rows("""
+        Black ~ #1f2937 ~ 0 ~ 1 ~ -1 ~ 250
+        Brown ~ #7c3f1d ~ 1 ~ 10 ~ 1 ~ 100
+        Red ~ #c92a2a ~ 2 ~ 100 ~ 2 ~ 50
+        Orange ~ #e8590c ~ 3 ~ 1000 ~ -1 ~ 15
+        Yellow ~ #eab308 ~ 4 ~ 10000 ~ -1 ~ 25
+        Green ~ #2b8a3e ~ 5 ~ 100000 ~ 0.5 ~ 20
+        Blue ~ #1d4ed8 ~ 6 ~ 1000000 ~ 0.25 ~ 10
+        Violet ~ #7c3aed ~ 7 ~ 10000000 ~ 0.1 ~ 5
+        Grey ~ #6b7280 ~ 8 ~ 100000000 ~ 0.05 ~ 1
+        White ~ #f3f4f6 ~ 9 ~ 1000000000 ~ -1 ~ -1
+        Gold ~ #d4af37 ~ -1 ~ 0.1 ~ 5 ~ -1
+        Silver ~ #cbd5e1 ~ -1 ~ 0.01 ~ 10 ~ -1
+        """) {
+        result.push(Colour {
+            label: row[0].clone(), hex: row[1].clone(), digit: cell_number(row[2]).to_i64(), factor: cell_number(row[3]), tolerance: cell_number(row[4]), tempco: cell_number(row[5])
+        })
+    }
+    result
+}
+
+@derive(std.Json)
+struct Band { role: str, colour: str, hex: str, meaning: str }
+
+fn band(role: str, colour: Colour, meaning: str) -> Band { Band { role: role.clone(), colour: colour.label.clone(), hex: colour.hex.clone(), meaning: meaning.clone() } }
+
+fn digit_band(place: u64, colour: Colour) -> Band {
+    band("Band $place (${match place { 1 => "1st", 2 => "2nd", _ => "3rd" }} digit)", colour, "${colour.digit}")
+}
+
+// The bands after the digits.
+fn end_bands(mut bands: Vec<Band>, factor: Colour, tolerance: Colour, tempco: Option<Colour>) {
+    bands.push(band("Multiplier", factor, "x ${number_words(factor.factor)}"))
+    bands.push(band("Tolerance", tolerance, "+/- ${number_words(tolerance.tolerance)}%"))
+    if tempco is .Some(colour) { bands.push(band("Tempco (TCR)", colour, "${number_words(colour.tempco)} ppm/K")) }
+}
+
+fn colour_named(name: str, role: str) -> Colour fails { ExportProblem } {
+    let wanted = plain_text(name)
+    if wanted == "gray" { wanted = "grey" }
+    for colour in colours() { if std.text.lower(colour.label) == wanted { return colour.clone() } }
+    fail problem("Unknown colour \"$name\" for $role.")
+}
+
+@derive(std.Json)
+struct Decoded {
+    direction: str, bands: i64, resistanceOhms: f64, formattedResistance: str, tolerancePct: f64, minOhms: f64, maxOhms: f64, tempcoPpm: Option<f64>, bandEntries: Vec<Band>
+}
+
+fn decode_resistor(params: std.json.Value) -> Decoded fails { ExportProblem } {
+    let count = tool_integer(given(params, "bands", "4"), 4, 6, "Band count")?
+    let first = colour_named(given(params, "band1", "yellow"), "Band 1")?
+    let second = colour_named(given(params, "band2", "violet"), "Band 2")?
+    if first.digit < 1 { fail problem("Band 1 must be a significant digit from brown (1) to white (9).") }
+    if second.digit < 0 { fail problem("Band 2 must be a digit colour from black (0) to white (9).") }
+    let digits = first.digit * 10 + second.digit
+    let bands = [digit_band(1, first), digit_band(2, second)].to_vec()
+    if count > 4 {
+        let third = colour_named(given(params, "band3", "black"), "Band 3")?
+        if third.digit < 0 { fail problem("Band 3 must be a digit colour from black (0) to white (9).") }
+        digits = digits * 10 + third.digit
+        bands.push(digit_band(3, third))
+    }
+    let factor = colour_named(given(params, "multiplier", if count == 4 { "red" } else { "brown" }), "Multiplier")?
+    let tolerance = colour_named(given(params, "tolerance", if count == 4 { "gold" } else { "brown" }), "Tolerance")?
+    if tolerance.tolerance < 0.0 { fail problem("Tolerance band must be brown, red, green, blue, violet, grey, gold, or silver.") }
+    let tempco: Option<Colour> = .None
+    let ppm: Option<f64> = .None
+    if count == 6 {
+        let colour = colour_named(given(params, "tempco", "brown"), "Temperature coefficient")?
+        if colour.tempco < 0.0 { fail problem("Temperature coefficient band must be black, brown, red, orange, yellow, green, blue, violet, or grey.") }
+        ppm = .Some(colour.tempco)
+        tempco = .Some(colour)
+    }
+    end_bands(mut bands, factor, tolerance, tempco)
+    let ohms = digits.to_f64() * factor.factor
+    Decoded {
+        direction: "decode", bands: count, resistanceOhms: ohms, formattedResistance: si_words(ohms, "Ohm"), tolerancePct: tolerance.tolerance,
+        minOhms: ohms * (1.0 - tolerance.tolerance / 100.0), maxOhms: ohms * (1.0 + tolerance.tolerance / 100.0), tempcoPpm: ppm, bandEntries: bands
+    }
+}
+
+@derive(std.Json)
+struct Encoded {
+    direction: str, bands: i64, exactInputOhms: f64, encodedOhms: f64, formattedResistance: str, quantizationErrorPct: f64, tolerancePct: f64, tempcoPpm: Option<f64>, bandEntries: Vec<Band>
+}
+
+fn encode_resistor(params: std.json.Value) -> Encoded fails { ExportProblem } {
+    let count = tool_integer(given(params, "bands", "4"), 4, 6, "Band count")?
+    let ohms = tool_positive(given(params, "resistance", "4.7k"), "Resistance (Ohm)", 9.99e11, 1e18)?
+    let wanted = tool_number(given(params, "tolerancePct", if count == 4 { "5" } else { "1" }), "Tolerance (%)")?
+    let all = colours()
+    let tolerance: Option<Colour> = .None
+    for colour in all { if wanted > 0.0 && colour.tolerance == wanted { tolerance = .Some(colour.clone()) } }
+    let .Some(tolerance_band) = tolerance else { fail problem("Tolerance must match a standard band: 10, 5, 2, 1, 0.5, 0.25, 0.1, or 0.05%.") }
+    let tempco: Option<Colour> = .None
+    let ppm: Option<f64> = .None
+    if count == 6 {
+        let typed = tool_number(given(params, "tempcoPpm", "100"), "Temperature coefficient (ppm/K)")?
+        for colour in all { if typed > 0.0 && colour.tempco == typed { tempco = .Some(colour.clone()); ppm = .Some(typed) } }
+        if ppm is .None { fail problem("Temperature coefficient must be 250, 100, 50, 25, 20, 15, 10, 5, or 1 ppm/K.") }
+    }
+    let least: f64 = if count == 4 { 0.1 } else { 1.0 }
+    let most: f64 = if count == 4 { 99e9 } else { 999e9 }
+    if ohms < least * (1.0 - 1e-9) || ohms > most * (1.0 + 1e-9) { fail problem("For $count-band encoding, resistance must be between ${number_words(least)} Ohm and ${si_words(most, "Ohm")}.") }
+    // Two or three digits, then a power of ten.
+    let low: f64 = if count == 4 { 10.0 } else { 100.0 }
+    let power = clamp(std.f64.floor(std.f64.log10(ohms / low)), -2.0, 9.0)
+    let digits = std.f64.round(ohms / std.f64.pow(10.0, power))
+    if digits >= low * 10.0 { digits = low; power += 1.0 }
+    else if digits < low && power > -2.0 { power -= 1.0; digits = std.f64.round(ohms / std.f64.pow(10.0, power)) }
+    if power > 9.0 || digits < low || digits >= low * 10.0 { fail problem("Resistance is outside the encodable multiplier range (0.01 to 1 G).") }
+    // The rows go from 1 to 1 G, then 0.1 and 0.01.
+    let row = if power < 0.0 { 9.0 - power } else { power }
+    let factor = all[row.to_i64().to_u64()].clone()
+    let shown = "${digits.to_i64()}"
+    let bands = Vec.new<Band>()
+    for i in 0..shown.len() { bands.push(digit_band(i + 1, all[(shown.byte(i) - 48).to_u64()])) }
+    end_bands(mut bands, factor, tolerance_band, tempco)
+    let encoded = digits * factor.factor
+    Encoded {
+        direction: "encode", bands: count, exactInputOhms: ohms, encodedOhms: encoded, formattedResistance: si_words(encoded, "Ohm"),
+        quantizationErrorPct: clean_zero((encoded - ohms) / ohms * 100.0), tolerancePct: wanted, tempcoPpm: ppm, bandEntries: bands
+    }
+}
+
+// The series name and its values between 1 and 10 (IEC 60063).
+fn resistor_series(params: std.json.Value) -> (str, Vec<f64>) fails { ExportProblem } {
+    let name = std.text.upper(given(params, "series", "E24").trim())
+    let listed = match name {
+        "E12" => "1.0 1.2 1.5 1.8 2.2 2.7 3.3 3.9 4.7 5.6 6.8 8.2",
+        "E24" => "1.0 1.1 1.2 1.3 1.5 1.6 1.8 2.0 2.2 2.4 2.7 3.0 3.3 3.6 3.9 4.3 4.7 5.1 5.6 6.2 6.8 7.5 8.2 9.1",
+        "E96" => """
+            1.00 1.02 1.05 1.07 1.10 1.13 1.15 1.18 1.21 1.24 1.27 1.30 1.33 1.37 1.40 1.43 1.47 1.50 1.54 1.58 1.62 1.65 1.69 1.74
+            1.78 1.82 1.87 1.91 1.96 2.00 2.05 2.10 2.15 2.21 2.26 2.32 2.37 2.43 2.49 2.55 2.61 2.67 2.74 2.80 2.87 2.94 3.01 3.09
+            3.16 3.24 3.32 3.40 3.48 3.57 3.65 3.74 3.83 3.92 4.02 4.12 4.22 4.32 4.42 4.53 4.64 4.75 4.87 4.99 5.11 5.23 5.36 5.49
+            5.62 5.76 5.90 6.04 6.19 6.34 6.49 6.65 6.81 6.98 7.15 7.32 7.50 7.68 7.87 8.06 8.25 8.45 8.66 8.87 9.09 9.31 9.53 9.76
+            """,
+        _ => fail problem("Choose resistor series E12, E24, or E96.")
+    }
+    let values = Vec.new<f64>()
+    for word in spaced(listed) { values.push(cell_number(word)) }
+    (name, values)
+}
+
+// Rising, over the decades of both limits.
+fn standard_values(series: Vec<f64>, low: f64, high: f64) -> Vec<f64> {
+    let result = Vec.new<f64>()
+    for power in low.to_i64()..(high.to_i64() + 1) { for v in series { result.push(significant(v * std.f64.pow(10.0, power.to_f64()), 12)) } }
+    result
+}
+
+@derive(std.Json)
+struct Nearest { series: str, target: f64, nearest: f64, formattedNearest: str, lowerNeighbor: Option<f64>, upperNeighbor: Option<f64>, errorOhms: f64, errorPct: f64 }
+
+fn nearest_value(params: std.json.Value) -> Nearest fails { ExportProblem } {
+    let (name, series) = resistor_series(params)?
+    let target = tool_positive(given(params, "target", "4.85k"), "Target resistance (Ohm)", 1e12, 1e18)?
+    if target < 1e-6 { fail problem("Target resistance must be at least 1 uOhm.") }
+    let decade = std.f64.floor(std.f64.log10(target))
+    let best = std.f64.INFINITY
+    let lower: Option<f64> = .None
+    let upper: Option<f64> = .None
+    for v in standard_values(series, decade - 1.0, decade + 1.0) {
+        if std.f64.abs(v - target) < std.f64.abs(best - target) { best = v }
+        if v <= target { lower = .Some(v) }
+        if v >= target && upper is .None { upper = .Some(v) }
+    }
+    let error = clean_zero(best - target)
+    Nearest { series: name, target, nearest: best, formattedNearest: si_words(best, "Ohm"), lowerNeighbor: lower, upperNeighbor: upper, errorOhms: error, errorPct: clean_zero(error / target * 100.0) }
+}
+
+@derive(std.Json)
+struct DividerPair { r1: f64, r2: f64, formattedR1: str, formattedR2: str, vout: f64, errorV: f64, errorPct: f64, currentMa: f64, powerMw: f64, offCenter: f64 }
+
+@derive(std.Json)
+struct Divider { series: str, vin: f64, targetVout: f64, pairs: Vec<DividerPair> }
+
+// The smaller error first. Between equal errors, the pair nearer the middle of the range.
+fn better_pair(a: DividerPair, b: DividerPair) -> bool {
+    let gap = std.f64.abs(a.errorPct) - std.f64.abs(b.errorPct)
+    if std.f64.abs(gap) > 1e-9 { gap < 0.0 } else { a.offCenter < b.offCenter }
+}
+
+fn divider_pairs(params: std.json.Value) -> Divider fails { ExportProblem } {
+    let (name, series) = resistor_series(params)?
+    let vin = tool_positive(given(params, "vin", "5"), "Input voltage Vin (V)", 1e6, 1e18)?
+    let vout = tool_positive(given(params, "vout", "3.3"), "Target output voltage Vout (V)", 1e6, 1e18)?
+    if vout >= vin { fail problem("Target output voltage Vout must be strictly less than Vin.") }
+    let low = tool_positive(given(params, "minR", "1k"), "Minimum resistor R_min (Ohm)", 1e12, 1e18)?
+    let high = tool_positive(given(params, "maxR", "100k"), "Maximum resistor R_max (Ohm)", 1e12, 1e18)?
+    if high < low { fail problem("Maximum resistor R_max must be at least R_min.") }
+    if high / low > 1e8 { fail problem("Keep R_max / R_min within 8 decades (up to 10^8).") }
+    let most = tool_integer(given(params, "topN", "8"), 1, 20, "Result count")?.to_u64()
+    let resistors = Vec.new<f64>()
+    for v in standard_values(series, std.f64.floor(std.f64.log10(low)), std.f64.floor(std.f64.log10(high))) {
+        if v >= low * (1.0 - 1e-12) && v <= high * (1.0 + 1e-12) { resistors.push(v) }
+    }
+    if resistors.is_empty() { fail problem("No standard $name values fall between ${number_words(low)} and ${number_words(high)} Ohm.") }
+    let pairs = Vec.new<DividerPair>()
+    let above: u64 = 0
+    for r2 in resistors {
+        // The two values around the exact R1. It rises with R2, so the search goes on from the last place.
+        let exact = r2 * (vin / vout - 1.0)
+        while above + 1 < resistors.len() && resistors[above] < exact { above += 1 }
+        for i in (if above > 0 { above - 1 } else { above })..(above + 1) {
+            let r1 = resistors[i]
+            let total = r1 + r2
+            let output = vin * (r2 / total)
+            let error = clean_zero(output - vout)
+            let pair = DividerPair {
+                r1, r2, formattedR1: "", formattedR2: "", vout: output, errorV: error, errorPct: clean_zero(error / vout * 100.0),
+                currentMa: vin / total * 1000.0, powerMw: vin * vin / total * 1000.0, offCenter: std.f64.abs(std.f64.log10(total / (2.0 * std.f64.sqrt(low * high))))
+            }
+            let at = pairs.len()
+            while at > 0 && better_pair(pair, pairs[at - 1]) { at -= 1 }
+            if at < most { pairs.insert(at, pair) catch { _ => {} } }
+            pairs.truncate(std.num.min(pairs.len(), most))
+        }
+    }
+    for i in 0..pairs.len() {
+        pairs[i].formattedR1 = si_words(pairs[i].r1, "Ohm")
+        pairs[i].formattedR2 = si_words(pairs[i].r2, "Ohm")
+    }
+    Divider { series: name, vin, targetVout: vout, pairs }
+}
+
+fn utility_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    match read_text(root, "op") {
+        "unitNames" => std.json.encode(unit_names(params)?),
+        "convertUnit" => std.json.encode(convert_unit(params)?),
+        "searchConstants" => std.json.encode(search_constants(params)?),
+        "searchFormulas" => std.json.encode(search_formulas(params)?),
+        "decodeResistor" => std.json.encode(decode_resistor(params)?),
+        "encodeResistor" => std.json.encode(encode_resistor(params)?),
+        "nearestEValue" => std.json.encode(nearest_value(params)?),
+        _ => std.json.encode(divider_pairs(params)?)
+    }
+}
+
+@export("utility_tool")
+pub fn utility_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = utility_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

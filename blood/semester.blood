@@ -1,0 +1,814 @@
+namespace planner
+
+// Rules for the active semester's lists: routine batches, test and assignment slots, marks, imports and the dashboard.
+
+// Older entries may hold a time such as 9:00 without the leading zero.
+fn loose_part(part: str) -> i32 {
+    let digits = part.trim()
+    let end: u64 = 0
+    while end < digits.len() && end < 4 && digit_byte(digits.byte(end)) { end += 1 }
+    if end == 0 { -1 } else { decimal_part(digits, 0, end) }
+}
+
+fn loose_minutes(time: str) -> i32 {
+    let parts = time.split(":")
+    if parts.len() != 2 { return -1 }
+    let hour = loose_part(parts[0])
+    let minute = loose_part(parts[1])
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 { -1 } else { hour * 60 + minute }
+}
+
+@derive(std.Json)
+struct RoutineBatch {
+    next: Vec<std.json.Value>
+    removed: Vec<str>
+    added: u64
+}
+
+// Manual entries and edits share the same calendar and time checks.
+fn form_date(date: str) -> bool {
+    if date.len() != 10 || date.byte(4) != 45 || date.byte(7) != 45 { return false }
+    let y = decimal_part(date, 0, 4)
+    let m = decimal_part(date, 5, 2)
+    let d = decimal_part(date, 8, 2)
+    y >= 100 && m >= 1 && m <= 12 && d > 0 && d <= month_days(y, m)
+}
+
+fn routine_form(root: std.json.Value, op: str) -> std.json.Value {
+    let fields = value_at(root, "fields")
+    let out = std.json.object()
+    if op == "cancel" {
+        put_flag(mut out, "cancelled", true)
+        return out.finish()
+    }
+    let start = read_text(fields, "start")
+    let end = read_text(fields, "end")
+    let first = loose_minutes(start)
+    let last = loose_minutes(end)
+    if first < 0 || last < 0 { add_text(mut out, "problem", "Invalid time format. Use HH:MM."); return out.finish() }
+    if first >= last { add_text(mut out, "problem", "Start time must be before end time."); return out.finish() }
+    add_text(mut out, "start", start)
+    add_text(mut out, "end", end)
+    add_text(mut out, "place", read_text(fields, "place"))
+    let date = read_text(fields, "date")
+    if op != "series" { add_text(mut out, "date", date) }
+    if op == "extra" {
+        if !valid_day(date) { add_text(mut out, "problem", "Invalid date. Use YYYY-MM-DD."); return out.finish() }
+        add_text(mut out, "id", read_text(root, "id"))
+        add_text(mut out, "course", read_text(fields, "course"))
+        put(mut out, "day", day_of_week(date).to_f64())
+        put_flag(mut out, "extra", true)
+    }
+    out.finish()
+}
+
+// A linked assignment keeps numeric fields as form strings. A sessional
+// record keeps numbers and uses null when a mark is cleared.
+fn linked_record(root: std.json.Value) -> std.json.Value {
+    let next = value_at(root, "next")
+    let patch = std.json.object()
+    if read_text(root, "field") == "events" {
+        if !next.is_null() {
+            let title = or_text(trim_wide(read_text(next, "title")), read_text(root, "title"))
+            put_text(mut next, "title", title)
+            add_text(mut patch, "title", title)
+        }
+        add_text(mut patch, "date", read_text(next, "date"))
+    } else {
+        for key in ["earned", "total"] {
+            if true_flag(root, "sessional") { patch.push(key, value_at(next, key)) }
+            else { add_text(mut patch, key, if next.is_null() { "" } else { plain_number(value_at(next, key).encode()) }) }
+        }
+    }
+    let out = std.json.object()
+    out.push("next", next)
+    out.push("patch", patch.finish())
+    out.finish()
+}
+
+@export("planner_form")
+pub fn planner_form(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Value.parse_bytes(input) catch { _ => { return write_json("null", mut output) } }
+    let op = read_text(root, "op")
+    let result = match op {
+        "date" => std.json.encode(form_date(read_text(root, "date"))),
+        "linked" => linked_record(root).encode(),
+        _ => routine_form(root, op).encode()
+    }
+    write_json(result, mut output)
+}
+
+fn weekly_key(row: std.json.Value) -> str {
+    "${read_text(row, "course")}|${read_int(row, "day") ?? -1}|${read_text(row, "start")}|${read_text(row, "end")}|${read_text(row, "place")}"
+}
+
+fn batch_routine(input: [u8]) -> RoutineBatch fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let replace = root.bool_or("replace", false)?
+    let ids = root.field("ids")?.decode<Vec<str>>()?
+    let next = Vec.new<std.json.Value>()
+    let removed = Vec.new<str>()
+    let known = Set.new<str>()
+    for row in row_list(root, "routine")? {
+        let weekly = read_text(row, "date").is_empty()
+        if replace && weekly { removed.push(read_text(row, "id")); continue }
+        if weekly { let _ = known.insert(weekly_key(row)) }
+        next.push(row.clone())
+    }
+    let items = row_list(root, "items")?
+    let added: u64 = 0
+    for i in 0..items.len() {
+        let item = items[i]
+        let day = read_int(item, "day") ?? -1
+        let start = loose_minutes(read_text(item, "start"))
+        let end = loose_minutes(read_text(item, "end"))
+        if read_text(item, "course").is_empty() || day < 0 || day > 6 || start < 0 || start >= end { continue }
+        let key = weekly_key(item)
+        if known.contains(key) { continue }
+        let _ = known.insert(key)
+        let row = std.json.object()
+        row.push("id", text(ids[i]))
+        row.push("course", text(read_text(item, "course")))
+        row.push("day", std.json.Value.from_i64(day))
+        row.push("start", text(read_text(item, "start")))
+        row.push("end", text(read_text(item, "end")))
+        row.push("place", text(read_text(item, "place")))
+        next.push(row.finish())
+        added += 1
+    }
+    RoutineBatch { next, removed, added }
+}
+
+@export("routine_batch")
+pub fn routine_batch(input: [u8], mut output: [u8]) -> u32 {
+    let result = batch_routine(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct RoutineBlock { date: str, hour: i32, span: i32, rows: Vec<u64> }
+
+@derive(std.Json)
+struct RoutineSpan {
+    blocks: Vec<RoutineBlock>
+    overlaps: Vec<str>
+    first: i32
+    last: i32
+}
+
+// One table cell per run of classes that touch the same hours, so a cell can be several hours wide.
+fn routine_blocks(dates: Vec<str>, starts: Vec<i32>, ends: Vec<i32>, first: i32, last: i32) -> Vec<RoutineBlock> {
+    let out = Vec.new<RoutineBlock>()
+    let done = Set.new<str>()
+    for date in dates {
+        if done.contains(date) { continue }
+        let _ = done.insert(date.clone())
+        let order = Vec.new<u64>()
+        for i in 0..dates.len() {
+            if dates[i] != date || starts[i] < 0 { continue }
+            order.push(i)
+        }
+        order.sort_by { a, b => starts[a].cmp(starts[b]).then(a.cmp(b)) }
+        let used: u64 = 0
+        while used < order.len() {
+            let hour = starts[order[used]] / 60
+            let block = RoutineBlock { date: date.clone(), hour, span: 1, rows: Vec.new<u64>() }
+            while used < order.len() && starts[order[used]] / 60 < hour + block.span {
+                let reach = std.num.max(block.span, (ends[order[used]] + 59) / 60 - hour)
+                block.span = std.num.min(last - hour, reach)
+                block.rows.push(order[used])
+                used += 1
+            }
+            out.push(block)
+        }
+    }
+    out
+}
+
+fn routine_range(input: [u8]) -> RoutineSpan fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(input).decode<Vec<std.json.Value>>()?
+    let starts = Vec.new<i32>()
+    let ends = Vec.new<i32>()
+    let first = 8i32
+    let last = 17i32
+    for row in rows {
+        let start = loose_minutes(read_text(row, "start"))
+        let end = loose_minutes(read_text(row, "end"))
+        if start >= 0 && start / 60 < first { first = start / 60 }
+        if (end + 59) / 60 > last { last = (end + 59) / 60 }
+        starts.push(start)
+        ends.push(end)
+    }
+    let overlaps = Vec.new<str>()
+    for i in 0..rows.len() {
+        for j in 0..rows.len() {
+            if i != j && read_int(rows[i], "day") == read_int(rows[j], "day") && starts[i] < ends[j] && starts[j] < ends[i] {
+                overlaps.push(read_text(rows[i], "id"))
+                break
+            }
+        }
+    }
+    let dates = Vec.new<str>()
+    for row in rows { dates.push(read_text(row, "date")) }
+    RoutineSpan { blocks: routine_blocks(dates, starts, ends, first, last), overlaps, first, last }
+}
+
+@export("routine_span")
+pub fn routine_span(input: [u8], mut output: [u8]) -> u32 {
+    let result = routine_range(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+fn plain_number(value: str) -> str {
+    if value.ends_with(".0") { value[0..(value.len() - 2)].clone() } else { value.clone() }
+}
+
+@derive(std.Json)
+struct CourseTotal {
+    course: str
+    count: u64
+    sum: str
+    percent: str
+    pill: str
+}
+
+fn total_marks(input: [u8]) -> Vec<CourseTotal> fails { std.json.Bad } {
+    let courses = Vec.new<str>()
+    let earned = Vec.new<f64>()
+    let total = Vec.new<f64>()
+    let count = Vec.new<u64>()
+    for mark in std.json.Cursor.new(input).decode<Vec<std.json.Value>>()? {
+        let course = read_text(mark, "course")
+        let at: u64 = 0
+        while at < courses.len() && courses[at] != course { at += 1 }
+        if at == courses.len() { courses.push(course); earned.push(0.0); total.push(0.0); count.push(0) }
+        earned[at] += finite_number(mark, "earned") ?? 0.0
+        total[at] += finite_number(mark, "total") ?? 0.0
+        count[at] += 1
+    }
+    let result = Vec.new<CourseTotal>()
+    for i in 0..courses.len() {
+        let known = total[i] > 0.0
+        let percent = if known { std.text.fmt_f64_fixed(earned[i] / total[i] * 100.0, 1) } else { "N/A" }
+        let short_earned = plain_number(std.text.fmt_f64_fixed(earned[i], 1))
+        let short_total = plain_number(std.text.fmt_f64_fixed(total[i], 1))
+        result.push(CourseTotal {
+            course: courses[i].clone(), count: count[i],
+            sum: "${std.text.fmt_f64_fixed(earned[i], 2)}/${std.text.fmt_f64_fixed(total[i], 2)}",
+            pill: if known { "$short_earned / $short_total ($percent%)" } else { "No marks yet" }, percent
+        })
+    }
+    result.sort_by { a, b => a.course.cmp(b.course) }
+    result
+}
+
+@export("mark_totals")
+pub fn mark_totals(input: [u8], mut output: [u8]) -> u32 {
+    let result = total_marks(input) catch { _ => { return write_json("[]", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+// A score typed into a form. The host passes null for text that is not a number.
+@export("mark_problem")
+pub fn mark_problem(input: [u8], mut output: [u8]) -> u32 {
+    let pair = std.json.Value.parse_bytes(input) ?? std.json.Value.Null
+    let message = match (finite_number(pair, "earned"), finite_number(pair, "total")) {
+        (.Some(earned), .Some(total)) => if earned < 0.0 { "Earned cannot be negative." } else if total <= 0.0 { "Total must be positive." }
+            else if earned > total { "Earned cannot exceed total." } else { "" },
+        _ => "Earned and Total must be numeric."
+    }
+    write_json(std.json.encode(message), mut output)
+}
+
+fn has_word(value: str, upper: str) -> bool {
+    for i in 0..value.len() {
+        if starts_word(value, i) && has_prefix(value, i, upper) && !word_byte(byte_at(value, i + upper.len())) { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+struct SlotConfig {
+    ctCount: i32
+    labCount: i32
+    isHum: bool
+}
+
+// Class tests for a theory course, lab tests for a sessional. BUET gives theory courses odd numbers.
+@export("slot_config")
+pub fn slot_config(input: [u8], mut output: [u8]) -> u32 {
+    let course = std.json.Value.parse_bytes(input) ?? std.json.Value.Null
+    let code = read_text(course, "code")
+    let hum = has_prefix(code, 0, "HUM") && !word_byte(byte_at(code, 3))
+    let odd = false
+    for i in 0..code.len() {
+        if all_digits(code, i, 3) && !word_byte(byte_at(code, i + 3)) { odd = code.byte(i + 2) % 2 == 1; break }
+    }
+    let theory = odd || (if course.get_view("theory") is .Some(flag) { flag.as_bool() ?? false } else { false })
+    let labs = !theory && !hum && !has_word(read_text(course, "name"), "THESIS")
+    let config = SlotConfig { ctCount: if theory { 4 } else { 0 }, labCount: if labs { 2 } else { 0 }, isHum: hum }
+    write_json(std.json.encode(config), mut output)
+}
+
+// Where the slot's row is, and the row to put there. No position adds the row, and no row removes it.
+@derive(std.Json)
+struct SlotEdit {
+    at: Option<u64>
+    row: Option<std.json.Value>
+    error: str
+}
+
+fn slot_position(rows: Vec<std.json.Value>, key: str) -> Option<u64> {
+    for i in 0..rows.len() { if read_text(rows[i], "slotKey") == key { return .Some(i) } }
+    .None
+}
+
+fn slot_base(args: std.json.Value) -> std.json.Value {
+    let row = std.json.object()
+    row.push("id", text(read_text(args, "id")))
+    row.push("slotKey", text(read_text(args, "key")))
+    row.push("course", text(read_text(args, "course")))
+    row.finish()
+}
+
+fn slot_edit(input: [u8]) -> SlotEdit fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let args = root.field("args")?.decode<std.json.Value>()?
+    let rows = row_list(root, "rows")?
+    let at = slot_position(rows, read_text(args, "key"))
+    let date = read_text(args, "date")
+    let row = slot_base(args)
+    if read_text(args, "list") == "events" {
+        if !valid_day(date) { return SlotEdit { at, row: .None, error: "" } }
+        put_text(mut row, "type", read_text(args, "type"))
+        put_text(mut row, "time", "")
+        put_text(mut row, "place", "")
+        if at is .Some(i) { assign(mut row, rows[i].clone()) }
+        put_text(mut row, "title", read_text(args, "title"))
+        put_text(mut row, "date", date)
+        for key in ["time", "place"] { if has(args, key) { put_text(mut row, key, read_text(args, key)) } }
+        return SlotEdit { at, row: .Some(row), error: "" }
+    }
+    let typed = read_text(args, "earned")
+    let limit = read_text(args, "total")
+    let earned = if typed.is_empty() { 0.0 } else { std.num.parse_f64(typed) ?? -1.0 }
+    let total = if limit.is_empty() { 20.0 } else { std.num.parse_f64(limit) ?? -1.0 }
+    let sound = std.f64.is_finite(earned) && std.f64.is_finite(total) && earned >= 0.0 && total > 0.0 && earned <= total
+    if !sound { return SlotEdit { at, row: .None, error: "Invalid mark: earned must be between 0 and total." } }
+    if typed.is_empty() { return SlotEdit { at, row: .None, error: "" } }
+    if at is .Some(i) { assign(mut row, rows[i].clone()) }
+    put_text(mut row, "title", read_text(args, "title"))
+    put_field(mut row, "earned", std.json.Value.from_f64(earned))
+    put_field(mut row, "total", std.json.Value.from_f64(total))
+    put_text(mut row, "date", if valid_day(date) { date } else { read_text(args, "today") })
+    SlotEdit { at, row: .Some(row), error: "" }
+}
+
+@export("slot_change")
+pub fn slot_change(input: [u8], mut output: [u8]) -> u32 {
+    let result = slot_edit(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+// Return a patch so the host can retain the identity of the open form's record.
+// Linked events and marks still go through slot_change before a single save.
+@derive(std.Json)
+struct AssignmentPlan {
+    patch: std.json.Value
+    slot: Option<std.json.Value>
+}
+
+@derive(std.Json)
+struct AssignmentLinks { events: Vec<std.json.Value>, marks: Vec<std.json.Value> }
+
+fn without_assignment(rows: Vec<std.json.Value>, key: str) -> Vec<std.json.Value> {
+    let kept = Vec.new<std.json.Value>()
+    for row in rows { if read_text(row, "slotKey") != key { kept.push(row.clone()) } }
+    kept
+}
+
+fn assignment_plan(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let args = root.field("args")?.decode<std.json.Value>()?
+    let op = read_text(args, "op")
+    let target = root.field("target")?.decode<std.json.Value>()?
+    let id = read_text(target, "id")
+    let code = read_text(target, "course")
+    let key = "$code::asgn::$id"
+    if op == "remove" {
+        return std.json.encode(AssignmentLinks {
+            events: without_assignment(row_list(root, "events")?, key),
+            marks: without_assignment(row_list(root, "marks")?, key)
+        })
+    }
+    let patch = std.json.object()
+    let slot = std.json.object()
+    slot.push("key", text(key))
+    slot.push("course", text(code))
+    if op == "score" {
+        let earned = read_text(args, "earned")
+        let total = read_text(args, "total")
+        if !earned.is_empty() && total.is_empty() { total = "10" }
+        patch.push("earned", text(earned))
+        patch.push("total", text(total))
+        slot.push("list", text("marks"))
+        slot.push("title", text(read_text(target, "title")))
+        slot.push("date", text(read_text(target, "date")))
+        slot.push("earned", text(trim_wide(earned)))
+        slot.push("total", text(trim_wide(total)))
+    } else {
+        let title = trim_wide(read_text(args, "title"))
+        let date = read_text(args, "date")
+        if op == "add" {
+            if title.is_empty() {
+                let number: u64 = 1
+                for existing in row_list(root, "assignments")? {
+                    if read_text(existing, "course") == code { number += 1 }
+                }
+                title = "Assignment $number"
+            }
+            if !form_date(date) { date = "" }
+            patch.push("id", text(id))
+            patch.push("course", text(code))
+            patch.push("earned", text(""))
+            patch.push("total", text(""))
+            patch.push("done", std.json.Value.Bool { value: false })
+            slot.push("time", text(""))
+            slot.push("place", text(""))
+        } else if op == "meta" {
+            if title.is_empty() { title = read_text(target, "title") }
+        } else { return "null" }
+        patch.push("title", text(title))
+        patch.push("date", text(date))
+        if op == "add" && date.is_empty() { return std.json.encode(AssignmentPlan { patch: patch.finish(), slot: .None }) }
+        slot.push("list", text("events"))
+        slot.push("type", text("assignment"))
+        slot.push("title", text(title))
+        slot.push("date", text(date))
+    }
+    std.json.encode(AssignmentPlan { patch: patch.finish(), slot: .Some(slot.finish()) })
+}
+
+@export("assignment_change")
+pub fn assignment_change(input: [u8], mut output: [u8]) -> u32 {
+    let result = assignment_plan(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(result, mut output)
+}
+
+fn due_words(date: str, today: str) -> str {
+    let days = day_number(date) - day_number(today)
+    if days == 0 { return "today" }
+    if days == 1 { return "tomorrow" }
+    if days == -1 { return "1 day ago" }
+    if days > 0 { "in $days days" } else { "${0 - days} days ago" }
+}
+
+// Course codes and short titles such as CT 1 stay on one line.
+fn unbroken(value: str) -> str { if value.len() < 12 { value.replace(" ", "\u{a0}") } else { value.clone() } }
+
+fn capital(value: str) -> str { "${std.text.ascii_upper_str(value[0..1].clone())}${value[1..value.len()]}" }
+
+@derive(std.Json)
+struct QueueRow { list: str, at: u64, when: str }
+
+@derive(std.Json)
+struct QueueHead { fact: str, lead: Option<QueueRow>, rows: Vec<QueueRow> }
+
+fn queue_head(input: [u8]) -> QueueHead fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let today = field_text(root, "today")
+    let queue = root.field("queue")?
+    let rows = Vec.new<QueueRow>()
+    let lead: Option<QueueRow> = .None
+    let fact = "Nothing is due."
+    let coming = row_list(queue, "upcoming")?
+    for name in ["late", "upcoming", "unmarked"] {
+        let list = row_list(queue, name)?
+        for i in 0..list.len() {
+            let date = read_text(list[i], "date")
+            let when = if name == "late" { "Late" } else if name == "upcoming" { due_words(date, today) } else { "Add mark" }
+            if i == 0 && name == (if coming.is_empty() { "late" } else { "upcoming" }) {
+                let state = if date < today { "late" } else { when.clone() }
+                fact = "${unbroken(read_text(list[i], "course"))} ${unbroken(read_text(list[i], "title"))} is $state."
+                lead = .Some(QueueRow { list: name.clone(), at: i, when })
+            } else { rows.push(QueueRow { list: name.clone(), at: i, when: capital(when) }) }
+        }
+    }
+    QueueHead { fact, lead, rows }
+}
+
+@export("assessment_head")
+pub fn assessment_head(input: [u8], mut output: [u8]) -> u32 {
+    let result = queue_head(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+struct ImportCheck {
+    lists: Map<str, Vec<std.json.Value>>
+    scores: u64
+    dates: u64
+}
+
+@derive(std.Json)
+struct CheckedImport {
+    routine: Option<Vec<std.json.Value>>
+    events: Option<Vec<std.json.Value>>
+    marks: Option<Vec<std.json.Value>>
+    assignments: Option<Vec<std.json.Value>>
+    scores: u64
+    dates: u64
+}
+
+fn blank_text(row: std.json.Value, key: str) -> bool { (row.get(key) ?? std.json.Value.Null).encode() == "\"\"" }
+
+fn check_row(field: str, row: std.json.Value, label: str, i: u64) fails { ExportProblem } {
+    let date = read_text(row, "date")
+    match field {
+        "routine" => {
+            let day = read_int(row, "day") ?? -1
+            if !(if row.get_view("course") is .Some(code) { code.is_str() } else { false }) || day < 0 || day > 6 { fail problem("Invalid routine entry in $label at index $i.") }
+            if has(row, "date") && !blank_text(row, "date") && !valid_day(date) { fail problem("Invalid date in routine entry $i of $label.") }
+            let start = loose_minutes(read_text(row, "start"))
+            if start < 0 || start >= loose_minutes(read_text(row, "end")) { fail problem("Invalid time in routine entry $i of $label.") }
+        }
+        "events" => {
+            if !valid_day(date) { fail problem("Invalid event date in $label at index $i.") }
+            if !["ct", "lab", "assignment", "exam", "other"].to_vec().contains(read_text(row, "type")) { fail problem("Invalid event type in $label at index $i.") }
+        }
+        "marks" => {
+            let earned = finite_number(row, "earned") ?? -1.0
+            let total = finite_number(row, "total") ?? -1.0
+            if earned < 0.0 || total <= 0.0 || earned > total { fail problem("Invalid mark in $label at index $i.") }
+            if !valid_day(date) { fail problem("Invalid mark date in $label at index $i.") }
+        }
+        _ => {
+            for key in ["id", "course", "title"] {
+                if !(if row.get_view(key) is .Some(value) { value.is_str() } else { false }) { fail problem("Invalid assignment in $label at index $i.") }
+            }
+            if !date.is_empty() && !valid_day(date) { fail problem("Invalid assignment date in $label at index $i.") }
+        }
+    }
+}
+
+// Blank is allowed and counts as zero. None means the score cannot be read.
+fn score_value(row: std.json.Value, key: str) -> Option<f64> {
+    if finite_number(row, key) is .Some(number) { return .Some(number) }
+    if !has(row, key) { return .Some(0.0) }
+    let .Some(found) = row.get_view(key) else { return .Some(0.0) }
+    if !found.is_str() { return .None }
+    let typed = read_text(row, key).trim()
+    if typed.is_empty() { return .Some(0.0) }
+    let number = std.num.parse_f64(typed) ?? -1.0
+    if std.f64.is_finite(number) { .Some(number) } else { .None }
+}
+
+fn score_blank(row: std.json.Value, key: str) -> bool {
+    !has(row, key) || (finite_number(row, key) is .None && read_text(row, key).trim().is_empty() && score_value(row, key) is .Some(_))
+}
+
+fn linked_rows(rows: Vec<std.json.Value>, field: str, label: str) -> Map<str, u64> fails { ExportProblem } {
+    let result = Map.new<str, u64>()
+    for i in 0..rows.len() {
+        let key = read_text(rows[i], "slotKey")
+        if !key.contains("::asgn::") { continue }
+        if result.contains(key) { fail problem("Duplicate assignment link in $field for $label.") }
+        result.insert(key, i)
+    }
+    result
+}
+
+fn row_at(index: Map<str, u64>, key: str) -> Option<u64> { if index.contains(key) { .Some(index.get(key) ?? 0) } else { .None } }
+
+fn list_at(lists: Map<str, Vec<std.json.Value>>, key: str) -> Option<Vec<std.json.Value>> {
+    if lists.contains(key) { .Some(lists.get(key) ?? Vec.new<std.json.Value>()) } else { .None }
+}
+
+fn number_text(row: std.json.Value, key: str) -> std.json.Value { text((row.get(key) ?? std.json.Value.from_i64(0)).encode()) }
+
+// Linked copies only. A list left out of a partial backup is never changed.
+fn reconcile(mut check: ImportCheck, stored: std.json.Cursor, label: str) fails { std.json.Bad, ExportProblem } {
+    let has_events = check.lists.contains("events")
+    let has_marks = check.lists.contains("marks")
+    let has_work = check.lists.contains("assignments")
+    if !has_events && !has_marks && !has_work { return }
+    let marks = if has_marks { check.lists.get("marks") ?? Vec.new<std.json.Value>() } else { row_list(stored, "marks")? }
+    let events = if has_events { check.lists.get("events") ?? Vec.new<std.json.Value>() } else { row_list(stored, "events")? }
+    let work = if has_work { check.lists.get("assignments") ?? Vec.new<std.json.Value>() } else { row_list(stored, "assignments")? }
+    let scores = linked_rows(marks, "marks", label)?
+    let dates = linked_rows(events, "events", label)?
+    for i in 0..work.len() {
+        let slot = "${read_text(work[i], "course")}::asgn::${read_text(work[i], "id")}"
+        let earned = score_value(work[i], "earned")
+        let total = if score_blank(work[i], "total") { Option.Some(10.0f64) } else { score_value(work[i], "total") }
+        let valid = false
+        if earned is .Some(e) && total is .Some(t) { valid = t > 0.0 && e >= 0.0 && e <= t }
+        let mark = row_at(scores, slot)
+        let wrong_score = false
+        if mark is .Some(at) {
+            wrong_score = score_blank(work[i], "earned") || earned != finite_number(marks[at], "earned") || total != finite_number(marks[at], "total")
+        }
+        let wrong_date = false
+        if row_at(dates, slot) is .Some(at) { wrong_date = read_text(work[i], "date") != read_text(events[at], "date") }
+        if (wrong_score && (!has_work || !has_marks)) || (wrong_date && (!has_work || !has_events)) {
+            fail problem("Conflicting partial backup for $label. Include assignments and their linked marks and dates.")
+        }
+        if has_work && (!valid || wrong_score) {
+            if mark is .Some(at) {
+                put_field(mut work[i], "earned", number_text(marks[at], "earned"))
+                put_field(mut work[i], "total", number_text(marks[at], "total"))
+            } else {
+                put_text(mut work[i], "earned", "")
+                put_text(mut work[i], "total", "")
+            }
+            check.scores += 1
+        }
+        if wrong_date {
+            if row_at(dates, slot) is .Some(at) { put_text(mut work[i], "date", read_text(events[at], "date")) }
+            check.dates += 1
+        }
+    }
+    if has_work { check.lists.insert("assignments", work) }
+}
+
+fn checked_semester(record: std.json.Value, stored: std.json.Cursor, label: str, seed: str) -> CheckedImport fails { std.json.Bad, ExportProblem } {
+    let check = ImportCheck { lists: Map.new<str, Vec<std.json.Value>>(), scores: 0, dates: 0 }
+    let made: u64 = 0
+    for field in ["routine", "events", "marks", "assignments"] {
+        let .Some(given) = record.get_view(field) else { continue }
+        let .List { items } = given else { fail problem("Invalid $field list in $label.") }
+        let rows = Vec.new<std.json.Value>()
+        let seen = Set.new<str>()
+        for i in 0..items.len() {
+            let row = items[i].clone()
+            if row.is_object() {
+                // Remove finds records by id.
+                if !has(row, "id") || blank_text(row, "id") { put_text(mut row, "id", "$seed-$made"); made += 1 }
+                let id = (row.get("id") ?? std.json.Value.Null).encode()
+                if seen.contains(id) { fail problem("Duplicate ID in $field for $label.") }
+                let _ = seen.insert(id)
+            }
+            rows.push(row)
+        }
+        for i in 0..rows.len() { check_row(field, rows[i], label, i)? }
+        check.lists.insert(field.clone(), rows)
+    }
+    reconcile(mut check, stored, label)?
+    CheckedImport {
+        routine: list_at(check.lists, "routine"), events: list_at(check.lists, "events"), marks: list_at(check.lists, "marks"),
+        assignments: list_at(check.lists, "assignments"), scores: check.scores, dates: check.dates
+    }
+}
+
+@derive(std.Json)
+struct CheckedBackup { semesters: Map<str, CheckedImport>, ask: str, note: str }
+
+// Decides whether a backup file may replace the planner. The first problem found stops it.
+// Sections of other pages arrive as shapes ("list", "record" or "other"), not with their contents.
+fn checked_backup(input: [u8]) -> CheckedBackup fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Cursor.new(input)
+    let data = root.field("data")?.decode<std.json.Value>()?
+    if !data.is_object() { fail problem("Invalid JSON structure.") }
+    if (finite_number(data, "version") ?? -1.0) != 1.0 { fail problem("Version mismatch (expected 1, got ${if data.get_view("version") is .Some(_) && !has(data, "version") { "null" } else { as_shown(data, "version") }}).") }
+    let (seed, stored) = (field_text(root, "seed"), root.field("stored")?)
+    let out = CheckedBackup { semesters: Map.new<str, CheckedImport>(), ask: "", note: "" }
+    let (scores, dates) = (0u64, 0u64)
+    if data.get_view("semesters") is .Some(_) {
+        let .Object { keys, values } = value_at(data, "semesters") else { fail problem("Invalid semesters section.") }
+        for i in 0..keys.len() {
+            let (id, record) = (keys[i].clone(), values[i].clone())
+            if !semester_id(id) { fail problem("Unknown semester $id.") }
+            if !record.is_object() { fail problem("Invalid semester record $id.") }
+            let checked = checked_semester(record, stored.field(id)?, id, "$seed-$id")?
+            scores += checked.scores
+            dates += checked.dates
+            out.semesters.insert(id.clone(), checked)
+        }
+    } else {
+        // One semester without a name, from before the planner kept several.
+        for field in ["routine", "events", "marks"] { if !is_list(data, field) { fail problem("Missing required arrays.") } }
+        let checked = checked_semester(data, stored.field("L2T2")?, "L2T2", seed)?
+        scores = checked.scores
+        dates = checked.dates
+        out.semesters.insert("L2T2", checked)
+    }
+    for section in value_list(data, "sections") {
+        let name = read_text(section, "name")
+        if read_text(section, "given") != "record" { fail problem("Import error: Invalid $name section.") }
+        for field in value_list(section, "fields") {
+            let given = read_text(field, "given")
+            if read_text(field, "current") == "list" && !given.is_empty() && given != "list" { fail problem("Import error: Invalid ${read_text(field, "name")} list in the $name section.") }
+        }
+    }
+    if data.get_view("tuitions") is .Some(_) {
+        let good = is_list(data, "tuitions")
+        for row in value_list(data, "tuitions") { good = good && row.is_object() }
+        if !good { fail problem("Invalid tuitions list.") }
+    }
+    if scores > 0 {
+        out.note = " $scores assignment ${plural(scores, "score was", "scores were")} wrong."
+        out.ask = "${out.note} Linked marks take priority. Invalid scores without a mark will be cleared."
+    }
+    if dates > 0 {
+        let count = "$dates conflicting assignment ${plural(dates, "deadline", "deadlines")}"
+        out.ask = "${out.ask} Linked event dates will replace $count."
+        out.note = "${out.note} Updated $count from linked events."
+    }
+    out
+}
+
+@export("check_backup")
+pub fn check_backup(input: [u8], mut output: [u8]) -> u32 {
+    let result = checked_backup(input) catch {
+        ExportProblem { message } => { return write_json(std.json.encode(ExportFailure { error: message.clone() }), mut output) }
+        _ => { return write_json("null", mut output) }
+    }
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct WorkRef { list: str, at: u64, kind: str }
+
+struct WorkEntry { key: str, value: WorkRef, date: str, time: str, order: u64 }
+
+fn later_blank(value: str, blank: str) -> str { if value.is_empty() { blank.clone() } else { value.clone() } }
+
+// Unfinished assignments and lab reports, earliest first. A dated copy in the assessments list wins.
+fn work_list(input: [u8]) -> Vec<WorkRef> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let events = row_list(root, "pending")?
+    let entries = Vec.new<WorkEntry>()
+    let reports = Set.new<str>()
+    for row in row_list(root, "reports")? { let _ = reports.insert("${read_text(row, "course")}::sess::${read_text(row, "id")}") }
+    for list in ["pending", "assignments", "reports"] {
+        let rows = row_list(root, list)?
+        for i in 0..rows.len() {
+            let row = rows[i]
+            let key = "${read_text(row, "course")}${if list == "reports" { "::sess::" } else { "::asgn::" }}${read_text(row, "id")}"
+            if list == "pending" {
+                if read_text(row, "type") != "assignment" { continue }
+                key = later_blank(read_text(row, "slotKey"), read_text(row, "id"))
+            }
+            let known = false
+            for entry in entries { if entry.key == key { known = true } }
+            let done = list != "pending" && (if row.get_view("done") is .Some(flag) { flag.as_bool() ?? false } else { false })
+            if done { entries.retain { entry => entry.key != key } }
+            if done || (known && list != "pending") { continue }
+            let kind = if list == "reports" || reports.contains(key) { "Lab report" } else { "Assignment" }
+            let entry = WorkEntry {
+                key: key.clone(), value: WorkRef { list: list.clone(), at: i, kind }, order: i,
+                date: later_blank(read_text(row, "date"), "9999"), time: later_blank(read_text(row, "time"), "99:99")
+            }
+            // A second event for the same slot takes the first one's place in the order.
+            let placed = false
+            for j in 0..entries.len() { if entries[j].key == key { entry.order = entries[j].order; entries[j] = entry.clone(); placed = true; break } }
+            if !placed { entry.order = entries.len(); entries.push(entry) }
+        }
+    }
+    for i in 0..entries.len() { entries[i].order = i }
+    entries.sort_by { a, b => a.date.cmp(b.date).then(a.time.cmp(b.time)).then(a.order.cmp(b.order)) }
+    let result = Vec.new<WorkRef>()
+    for entry in entries { result.push(entry.value.clone()) }
+    result
+}
+
+@export("pending_work")
+pub fn pending_work(input: [u8], mut output: [u8]) -> u32 {
+    let result = work_list(input) catch { _ => { return write_json("[]", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+// The student's own order of the dashboard boxes. Unknown names are dropped and new boxes go last.
+fn arrange(input: [u8]) -> Vec<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let ids = root.field("ids")?.decode<Vec<str>>()?
+    let result = Vec.new<str>()
+    let saved = root.field("saved")?.decode<std.json.Value>()?
+    if saved is .List { items } {
+        for i in 0..items.len() {
+            let id = items[i].as_str() ?? ""
+            if ids.contains(id) && !result.contains(id) { result.push(id) }
+        }
+    }
+    for id in ids { if !result.contains(id) { result.push(id.clone()) } }
+    let a = field_text(root, "a")
+    let b = field_text(root, "b")
+    if !a.is_empty() {
+        for i in 0..result.len() { if result[i] == a { result[i] = b.clone() } else if result[i] == b { result[i] = a.clone() } }
+    }
+    result
+}
+
+@export("box_order")
+pub fn box_order(input: [u8], mut output: [u8]) -> u32 {
+    let result = arrange(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+test "loose times and due words" {
+    assert loose_minutes("9:05") == 545
+    assert loose_minutes("24:00") == -1
+    assert loose_minutes("0900") == -1
+    assert due_words("2027-01-01", "2026-12-31") == "tomorrow"
+    assert due_words("2026-12-29", "2026-12-31") == "2 days ago"
+    assert capital("in 3 days") == "In 3 days"
+}

@@ -1,0 +1,386 @@
+namespace planner
+
+// The Assistant's small on-device model. It labels each word of a request, and the labels become one plain command
+// that the request reader (understand.blood) then handles like typed text.
+
+const MODEL_INTENTS: str = "cancel_class cancel_all move_class add_class record_mark schedule_test add_assignment delete_record add_reminder set_class_dates ask_classes ask_due ask_cgpa ask_free other ask_term_first ask_term_last ask_break ask_after_break"
+const SLOT_NAMES: str = "DATE TODATE ENDDATE ORD COURSE TIME TOTIME TEST SCORE KIND ROOM TITLE"
+const TAG_COUNT: u64 = 25
+const BANGLA_WORDS: str = ";prothom=first;ditiyo=second;ditio=second;dwitiyo=second;tritiyo=third;shesh=last;sesh=last;shesher=last;final=last;porer=next;agami=coming;ei=this;aj=today;aaj=today;ajke=today;ajker=today;kal=tomorrow;kalke=tomorrow;kalker=tomorrow;agamikal=tomorrow;porshu=day after tomorrow;sessional=lab;sessionals=lab;em=electromagnetics;maths=math;stat=statistics;stats=statistics;"
+const DUE_CUES: str = "deadline submit submitted submission joma assignment homework report project test quiz quizzes exam viva porikkha pending reminder"
+const BANGLA_HOURS: str = "ek dui tin char pach choy shat aat noy dosh egaro baro"
+
+// A table of numbers inside the model file: one byte a number, and one scale a row.
+struct Table { data: u64, scale: u64, wide: u64, tall: u64 }
+struct Gate { input: Table, state: Table, input_bias: u64, state_bias: u64 }
+
+fn small_number(file: [u8], at: u64) -> f64 { std.f32.from_bits(std.bytes.load_u32_le(file, at)).to_f64() }
+
+fn word_hash(word: str, from: u64, to: u64) -> u64 {
+    let h: u32 = 2166136261
+    for i in from..to { h = std.u32.wrapping_mul(h ^ word.byte(i).to_u32(), 16777619) }
+    h.to_u64()
+}
+
+fn table_times(file: [u8], t: Table, x: Vec<f64>, bias: u64) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    for row in 0..t.tall {
+        let sum = small_number(file, bias + row * 4)
+        let scale = small_number(file, t.scale + row * 4) / 127.0
+        let start = t.data + row * t.wide
+        for i in 0..t.wide { sum += file[start + i].to_i8().to_f64() * scale * x[i] }
+        out.push(sum)
+    }
+    out
+}
+
+fn add_row(file: [u8], t: Table, row: u64, mut sum: Vec<f64>) {
+    let scale = small_number(file, t.scale + row * 4) / 127.0
+    for i in 0..t.wide { sum[i] += file[t.data + row * t.wide + i].to_i8().to_f64() * scale }
+}
+
+fn squash(x: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-x)) }
+
+fn gate_step(file: [u8], g: Gate, x: Vec<f64>, h: Vec<f64>) -> Vec<f64> {
+    let a = table_times(file, g.input, x, g.input_bias)
+    let b = table_times(file, g.state, h, g.state_bias)
+    let n = h.len()
+    let out = Vec.new<f64>()
+    for i in 0..n {
+        let (reset, keep) = (squash(a[i] + b[i]), squash(a[n + i] + b[n + i]))
+        out.push((1.0 - keep) * std.f64.tanh(a[2 * n + i] + reset * b[2 * n + i]) + keep * h[i])
+    }
+    out
+}
+
+fn first_largest(list: Vec<f64>) -> u64 {
+    let best: u64 = 0
+    for i in 1..list.len() { if list[i] > list[best] { best = i } }
+    best
+}
+
+fn zero_list(n: u64) -> Vec<f64> { let out = Vec.new<f64>(); for _ in 0..n { out.push(0.0) }; out }
+
+// file: width, state size, buckets and intent count (u32), temperature (f32), every row scale (f32), then the model body.
+fn read_labels(words: Vec<str>, file: [u8]) -> std.json.Value {
+    if file.len() < 20 { return nothing() }
+    let wide = std.bytes.load_u32_le(file, 0).to_u64()
+    let n = std.bytes.load_u32_le(file, 4).to_u64()
+    let buckets = std.bytes.load_u32_le(file, 8).to_u64()
+    let intents = std.bytes.load_u32_le(file, 12).to_u64()
+    let heat = small_number(file, 16)
+    let half = buckets / 2
+    let scale: u64 = 20
+    let data = scale + 4 * (buckets + half + 12 * n + intents + TAG_COUNT)
+    let letters = Table { data, scale, wide, tall: buckets }
+    data += wide * buckets; scale += 4 * buckets
+    let whole = Table { data, scale, wide, tall: half }
+    data += wide * half; scale += 4 * half
+    let gates = Vec.new<Gate>()
+    for _ in 0..2 {
+        let input = Table { data, scale, wide, tall: 3 * n }
+        data += wide * 3 * n; scale += 12 * n
+        let state = Table { data, scale, wide: n, tall: 3 * n }
+        data += n * 3 * n; scale += 12 * n
+        gates.push(Gate { input, state, input_bias: data, state_bias: data + 12 * n })
+        data += 24 * n
+    }
+    let intent_table = Table { data, scale, wide: 4 * n, tall: intents }
+    let intent_bias = data + 4 * n * intents
+    data = intent_bias + 4 * intents; scale += 4 * intents
+    let tag_table = Table { data, scale, wide: 2 * n, tall: TAG_COUNT }
+    let tag_bias = data + 2 * n * TAG_COUNT
+    if file.len() != tag_bias + 4 * TAG_COUNT { return nothing() }
+
+    let inputs = Vec.new<Vec<f64>>()
+    for word in words {
+        let sum = zero_list(wide)
+        for size in 2..6 {
+            if size > word.len() { break }
+            for i in 0..(word.len() - size + 1) {
+                let row = word_hash(word, i, i + size) % buckets
+                if row != 0 { add_row(file, letters, row, mut sum) }
+            }
+        }
+        add_row(file, whole, word_hash(word, 0, word.len()) % half, mut sum)
+        inputs.push(sum)
+    }
+    let count = words.len()
+    let forward = Vec.new<Vec<f64>>()
+    let backward = Vec.new<Vec<f64>>()
+    let state = zero_list(n)
+    for t in 0..count { state = gate_step(file, gates[0], inputs[t], state); forward.push(state.clone()) }
+    state = zero_list(n)
+    for t in 0..count { state = gate_step(file, gates[1], inputs[count - 1 - t], state); backward.push(state.clone()) }
+
+    let pooled = Vec.new<f64>()
+    let means = Vec.new<f64>()
+    for i in 0..(2 * n) {
+        let (top, sum) = (-1e9f64, 0.0f64)
+        for t in 0..count {
+            let v = if i < n { forward[t][i] } else { backward[count - 1 - t][i - n] }
+            if v > top { top = v }
+            sum += v
+        }
+        pooled.push(top)
+        means.push(sum / (if count > 0 { count } else { 1 }).to_f64())
+    }
+    for v in means { pooled.push(v) }
+    let scores = table_times(file, intent_table, pooled, intent_bias)
+    let best = first_largest(scores)
+    let total = 0.0f64
+    for v in scores { total += std.f64.exp((v - scores[best]) / heat) }
+
+    let slot_names = word_list(SLOT_NAMES)
+    let slots = std.json.Value.parse(r"{}") ?? nothing()
+    let tags = Vec.new<str>()
+    let current = ""
+    let sure = 1.0f64
+    for t in 0..count {
+        let both = forward[t].clone()
+        for v in backward[count - 1 - t] { both.push(v) }
+        let list = table_times(file, tag_table, both, tag_bias)
+        let tag = first_largest(list)
+        let sum = 0.0f64
+        for v in list { sum += std.f64.exp(v - list[tag]) }
+        sure = std.f64.min(sure, 1.0 / sum)
+        if tag == 0 { tags.push("O"); current = ""; continue }
+        let name = slot_names[(tag - 1) / 2].clone()
+        let begins = tag % 2 == 1
+        tags.push("${if begins { "B" } else { "I" }}-$name")
+        if begins || current == name {
+            put_text(mut slots, name, if has(slots, name) { "${read_text(slots, name)} ${words[t]}" } else { words[t].clone() })
+            current = name
+        } else { current = "" }
+    }
+    let names = word_list(MODEL_INTENTS)
+    let out = std.json.object()
+    add_text(mut out, "intent", if best < names.len() { names[best].clone() } else { "" })
+    put(mut out, "confidence", 1.0 / total)
+    put_json(mut out, "words", words)
+    put_json(mut out, "tags", tags)
+    out.push("slots", slots)
+    put(mut out, "slotConfidence", sure)
+    out.finish()
+}
+
+fn model_words(typed: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for m in every_match(std.text.lower(typed).replace("’", "'"), r"[a-z0-9']+(?:[.:\/-][0-9]+)*", "") { out.push(part_at(m, 0)) }
+    out
+}
+
+// ── Labels to one plain command ──
+
+fn plain_word(word: str) -> str {
+    let key = ";$word="
+    if text_place(BANGLA_WORDS, key, 0) is .Some(at) {
+        let from = at + key.len()
+        return BANGLA_WORDS[from..(text_place(BANGLA_WORDS, ";", from) ?? from)].clone()
+    }
+    if like(word, r"b[ae]+r(?:e|er)?$") {
+        if like(word, r"^(?:sh|s)[aou]ni") { return "saturday" }
+        if like(word, r"^r[ao]b+i") { return "sunday" }
+        if like(word, r"^s(?:h)?om") { return "monday" }
+        if like(word, r"^mon?g") { return "tuesday" }
+        if like(word, r"^b(?:u|oo)dh?[ao]?b") { return "wednesday" }
+        if like(word, r"^bis|^br?i?h?r?[aeo]?i?h?[ao]?s+h?[ao]?p") { return "thursday" }
+        if like(word, r"^s(?:h)?u(?:k|c)?r") { return "friday" }
+    }
+    word.clone()
+}
+fn names_day(word: str) -> bool { like(plain_word(word), r"^(?:today|tonight|tomorrow|tmrw|(?:sun|mon|tues|wednes|thurs|fri|satur)day)$") }
+fn day_word(word: str) -> bool { names_day(swap_first(word, r"'?s$", "", "")) || names_day(word) }
+
+fn plain_words(s: str) -> str {
+    let trimmed = trim_wide(swap_first(swap_first(swap(s, r"'s\b", "", ""), r"\s+at$", "", ""), r"\b(er|r)$", "", ""))
+    let out = Vec.new<str>()
+    for word in trimmed.split(" ") { out.push(plain_word(word)) }
+    std.text.join(out, " ")
+}
+
+fn plain_date(s: str) -> str {
+    let found = every_match(s, r"\b([a-z]+)s\b", "")
+    let texts = Vec.new<str>()
+    for m in found { texts.push(part_at(m, if day_word(part_at(m, 0)) { 1 } else { 0 })) }
+    plain_words(put_in_place(s, found, texts))
+}
+
+// "bikel 3 tay" is "3 pm", "sokal 9 ta" is "9 am" and "10 tay" is "10:00".
+fn plain_time(typed: str) -> str {
+    let s = typed.clone()
+    let hour = r"\b(ek|dui|tin|char|pach|choy|shat|aat|noy|dosh|egaro|baro)(?=\s*(?:tar|tay|ta|te)\b)"
+    if first_match(s, hour, "") is .Some(m) { s = swap_first(s, hour, "", "${(index_of(word_list(BANGLA_HOURS), part_at(m, 1)) ?? 0) + 1}") }
+    let half = if like(s, r"\b(?:sh?okale?)\b") { " am" } else if like(s, r"\b(?:bike?a?l|bikele|bikale|dupure?|sh?ondhay?|ra+te?)\b") { " pm" } else { "" }
+    let found = first_match(s, r"(\d{1,2})(?:[:.](\d\d))?\s*(?:tar|tay|ta|te)\b", "")
+    if found is .None && !half.is_empty() { found = first_match(s, r"(\d{1,2})(?:[:.](\d\d))?", "") }
+    if found is .Some(m) {
+        let minutes = part_at(m, 2)
+        return "${part_at(m, 1)}${if !minutes.is_empty() || half.is_empty() { ":${or_text(minutes, "00")}" } else { "" }}$half"
+    }
+    swap(swap_first(s, r"^(?:at|from)\s+", "", ""), r"\b(\d{1,2}) (\d\d)\b", "", "\u{24}1:\u{24}2")
+}
+
+fn plain_score(s: str) -> str {
+    if first_match(s, r"^(\d+) (?:e|te|er mod+h?[eo]) (\d+(?:\.\d+)?)$", "") is .Some(m) { return "${part_at(m, 2)}/${part_at(m, 1)}" }
+    let first = swap(s, r"^(\d+(?:\.\d+)?) (\d+) (?:er )?mod+h?[eo]$", "", "\u{24}1/\u{24}2")
+    swap(first, r"^(\d+(?:\.\d+)?) (?:on|by|er) (\d+)$", "", "\u{24}1/\u{24}2")
+}
+
+fn plain_slot(name: str, s: str) -> str {
+    match name {
+        "DATE" => plain_date(s),
+        "TODATE" => plain_date(s),
+        "TIME" => plain_time(s),
+        "TOTIME" => plain_time(s),
+        "SCORE" => plain_score(s),
+        "TITLE" => s.clone(),
+        "TEST" => swap_first(swap_first(plain_words(s), r"\bno\b\s*", "", ""), r"\bc t\b", "", "ct"),
+        _ => plain_words(s)
+    }
+}
+
+// Details an intent has no use for mean the labels do not fit together. None is an intent with no command.
+fn slots_allowed(intent: str) -> Option<str> {
+    match intent {
+        "cancel_class" => .Some(" ORD DATE COURSE KIND TIME "),
+        "cancel_all" => .Some(" DATE "),
+        "move_class" => .Some(" ORD DATE COURSE KIND TIME TODATE TOTIME ROOM "),
+        "add_class" => .Some(" COURSE DATE TIME ROOM "),
+        "record_mark" => .Some(" SCORE COURSE TEST "),
+        "schedule_test" => .Some(" COURSE TEST DATE TIME ROOM "),
+        "add_assignment" => .Some(" COURSE TITLE DATE "),
+        "delete_record" => .Some(" TEST COURSE TITLE "),
+        "add_reminder" => .Some(" TITLE DATE TIME "),
+        "set_class_dates" => .Some(" DATE ENDDATE "),
+        "ask_classes" => .Some(" ORD DATE COURSE KIND "),
+        "ask_due" => .Some(" DATE COURSE TEST "),
+        "ask_cgpa" => .Some(""),
+        "ask_free" => .Some(" DATE TIME "),
+        "ask_term_first" => .Some(" ORD COURSE KIND "),
+        "ask_term_last" => .Some(" ORD COURSE KIND "),
+        "ask_break" => .Some(""),
+        "ask_after_break" => .Some(" ORD COURSE KIND "),
+        _ => .None
+    }
+}
+
+fn slots_needed(intent: str) -> str {
+    match intent { "cancel_all" => "DATE", "add_class" => "COURSE", "record_mark" => "SCORE", "schedule_test" => "TEST DATE", "add_reminder" => "TITLE", _ => "" }
+}
+
+fn due_cue(w: str) -> bool {
+    if like(w, r"^(?:ct\d*s?|hw|asgn|assgn|asmt|dues?|deu)$") { return true }
+    for cue in word_list(DUE_CUES) {
+        if w == cue || w == "${cue}s" { return true }
+        if w.len() >= 4 && w.len() <= cue.len() + 1 && cue.len() <= w.len() + 1 && letters_apart(w, cue) <= 1 { return true }
+    }
+    false
+}
+
+fn led(lead: str, s: str) -> str { if s.is_empty() { "" } else { "$lead$s" } }
+fn joined_parts(parts: Vec<str>, with: str) -> str {
+    let out = Vec.new<str>()
+    for part in parts { if !part.is_empty() { out.push(part.clone()) } }
+    std.text.join(out, with)
+}
+
+fn model_command(labels: std.json.Value) -> Option<str> {
+    let intent = read_text(labels, "intent")
+    let .Some(allowed) = slots_allowed(intent) else { return .None }
+    let given = is_list(labels, "words")
+    let words = text_items(labels, "words")
+    let tags = text_items(labels, "tags")
+    let line = std.text.join(words, " ")
+    if intent == "ask_due" {
+        let due = like(line, r"\b(?:hand|turn) (?:\w+ )?in\b")
+        for w in words { due = due || due_cue(w) }
+        if !due { return .None }
+    }
+    // "registration er shesh date" is not about classes.
+    if intent.starts_with("ask_term") && given {
+        let about = false
+        for w in words { about = about || like(w, r"^(?:clas|period|lectur|lab|sessional|theory|term|sem)") }
+        if !about { return .None }
+    }
+    let cancels = intent.starts_with("cancel_")
+    // "Sir may cancel" is not news yet.
+    if (cancels || intent.starts_with("move_")) && like(line, r"\b(?:might|maybe|perhaps|hoyto|may (?:be |also )?(?:cancel|move|shift|postpone|reschedule|not))\b") { return .None }
+    // A number the labels left out is a lost time, mark or course.
+    for i in 0..words.len() { if i < tags.len() && tags[i] == "O" && has_digit(words[i]) { return .None } }
+    let slots = value_at(labels, "slots")
+    let s = std.json.Value.parse(r"{}") ?? nothing()
+    let count: u64 = 0
+    for name in word_list(SLOT_NAMES) {
+        if !has(slots, name) { continue }
+        if !in_list(allowed, name) { return .None }
+        put_text(mut s, name, plain_slot(name, read_text(slots, name)))
+        count += 1
+    }
+    // Recover one unlabelled day only when its slot is unambiguous.
+    let missed = words.len()
+    for i in 0..words.len() {
+        if i >= tags.len() || tags[i] != "O" || !day_word(words[i]) { continue }
+        if missed < words.len() || !in_list(allowed, "DATE") { return .None }
+        missed = i
+    }
+    if missed < words.len() {
+        if cancels && like(line, r"\b(?:not|isn't|aren't|never|no longer) (?:been )?cancel") { return .None }
+        let start = missed
+        let day = swap_first(words[missed], r"'?s$", "", "")
+        if day == "tomorrow" && missed >= 2 && words[missed - 2] == "day" && words[missed - 1] == "after" { start -= 2 }
+        else if missed >= 1 && tags[missed - 1] == "O" && (words[missed - 1] == "next" || words[missed - 1] == "this") { start -= 1 }
+        let goal = (start >= 1 && words[start - 1] == "to") || (plain_word(day) != day && missed + 1 < words.len() && (words[missed + 1] == "e" || words[missed + 1] == "te"))
+        let name = if intent == "move_class" && goal { "TODATE" } else { "DATE" }
+        if has_words(s, name) { return .None }
+        put_text(mut s, name, plain_date(std.text.join(words[start..(missed + 1)].to_vec(), " ")))
+        count += 1
+    }
+    for name in word_list(slots_needed(intent)) { if !has_words(s, name) { return .None } }
+
+    let (date, course, kind, exam, title) = (read_text(s, "DATE"), read_text(s, "COURSE"), read_text(s, "KIND"), read_text(s, "TEST"), read_text(s, "TITLE"))
+    let (order, to_date, to_time, end_date) = (read_text(s, "ORD"), read_text(s, "TODATE"), read_text(s, "TOTIME"), read_text(s, "ENDDATE"))
+    let on = led(if like(date, r"^(?:today|tomorrow|day after)") { " " } else { " on " }, date)
+    let at = led(" at ", read_text(s, "TIME"))
+    let place = read_text(s, "ROOM")
+    let room = led(if place.starts_with("room") { " in " } else { " in room " }, place)
+    let noun = "${joined_parts([order.clone(), course.clone(), kind.clone(), if kind == "lab" { "" } else { "class" }].to_vec(), " ")}$at$on"
+    let of = led(" of ", course)
+    let test_of = joined_parts([course.clone(), exam.clone()].to_vec(), " ")
+    match intent {
+        "cancel_class" => if count > 0 { .Some("cancel the $noun") } else { .None },
+        "cancel_all" => .Some("cancel all classes$on"),
+        "move_class" => if to_date.is_empty() && to_time.is_empty() && place.is_empty() { .None } else {
+            .Some("move the $noun${led(" to ", to_date)}${led(if to_date.is_empty() { " to " } else { " at " }, to_time)}$room")
+        },
+        "add_class" => .Some("add extra class for $course$on$at$room"),
+        "record_mark" => .Some("record ${read_text(s, "SCORE")} for $test_of"),
+        "schedule_test" => .Some("schedule $test_of$on$at$room"),
+        "add_assignment" => .Some("add assignment${if title.is_empty() { "" } else { " \"$title\"" }}${led(" for ", course)}${led(" due ", date)}"),
+        "delete_record" => if exam.is_empty() && title.is_empty() { .None } else { .Some("delete ${if exam.is_empty() { "\"$title\"" } else { exam.clone() }}$of") },
+        "add_reminder" => .Some("remind me to $title$on$at"),
+        "set_class_dates" => if date.is_empty() && end_date.is_empty() { .None } else { .Some("classes ${joined_parts([led("start on ", date), led("end on ", end_date)].to_vec(), " and ")}") },
+        "ask_classes" => .Some(if !order.is_empty() { "what is my $noun" } else if !course.is_empty() || !kind.is_empty() { "when is my $noun" } else { "what classes do I have${or_text(on, " today")}" }),
+        "ask_break" => .Some("when is the break"),
+        "ask_due" => .Some(if !exam.is_empty() { "when is $exam$of" } else { "what is due${led(" for ", course)}${or_text(on, " this week")}" }),
+        "ask_cgpa" => .Some("what is my cgpa"),
+        "ask_free" => .Some("am I free$on$at"),
+        _ => .Some("what is my ${if intent == "ask_term_last" { "last" } else { "first" }} ${joined_parts([course.clone(), or_text(kind, "class")].to_vec(), " ")}${if intent == "ask_after_break" { " after the break" } else { " of the term" }}")
+    }
+}
+
+// input: the typed text, then the packed model file. Writes the labels, with the command when the model is sure enough.
+@export("model_tool")
+pub fn model_tool(input: [u8], size: u32, mut output: [u8]) -> u32 {
+    let cut = size.to_u64()
+    let typed = std.text.from_utf8_lossy(input[0..cut])
+    let labels = read_labels(model_words(typed), input[cut..input.len()])
+    if !labels.is_null() {
+        // A change waits for the student's tap, so it needs less certainty than an answer shown straight away.
+        let limit = if read_text(labels, "intent").starts_with("ask_") { 0.8 } else { 0.5 }
+        if number_or(labels, "confidence", 0.0, 1.0, 0.0) >= limit && number_or(labels, "slotConfidence", 0.0, 1.0, 0.0) >= 0.6 {
+            if model_command(labels) is .Some(command) { put_text(mut labels, "command", command) }
+        }
+    }
+    write_json(labels.encode(), mut output)
+}

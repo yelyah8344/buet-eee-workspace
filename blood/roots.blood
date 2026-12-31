@@ -1,0 +1,637 @@
+namespace planner
+
+// Finds solutions by searching. Values are spans that hold the true value, so rounding error is always known.
+
+// `smooth` is false where the function may jump, blow up or stop inside the span. `ok` is false where it is undefined.
+@derive(Copy)
+struct Span { low: f64, high: f64, smooth: bool, ok: bool }
+
+const SPAN_EPS: f64 = 4.440892098500626e-16
+const TINY: f64 = 5e-324
+
+fn no_span() -> Span { Span { low: 0.0, high: 0.0, smooth: false, ok: false } }
+fn any_span() -> Span { Span { low: 0.0 - std.f64.INFINITY, high: std.f64.INFINITY, smooth: false, ok: true } }
+fn exact_span(low: f64, high: f64, smooth: bool) -> Span { Span { low, high, smooth, ok: true } }
+
+fn span(low: f64, high: f64, smooth: bool) -> Span {
+    if low == std.f64.INFINITY || high == 0.0 - std.f64.INFINITY || (std.f64.is_nan(low + high) && !(low < high)) { return no_span() }
+    exact_span(low - std.f64.abs(low) * SPAN_EPS, high + std.f64.abs(high) * SPAN_EPS, smooth)
+}
+
+fn sign_of(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x } }
+
+// 0 times infinity counts as 0 here, and a product too small to store keeps its sign.
+fn span_product(x: f64, y: f64) -> f64 {
+    let p = x * y
+    if std.f64.is_nan(p) { 0.0 } else if p == 0.0 && x != 0.0 && y != 0.0 { sign_of(x) * sign_of(y) * TINY } else { p }
+}
+
+fn span_times(a: Span, b: Span) -> Span {
+    let (p, q) = (span_product(a.low, b.low), span_product(a.low, b.high))
+    let (r, s) = (span_product(a.high, b.low), span_product(a.high, b.high))
+    span(std.f64.min(std.f64.min(p, q), std.f64.min(r, s)), std.f64.max(std.f64.max(p, q), std.f64.max(r, s)), a.smooth && b.smooth)
+}
+
+fn span_over(a: Span, b: Span) -> Span {
+    if b.low == 0.0 && b.high == 0.0 { return no_span() }
+    if b.low < 0.0 && b.high > 0.0 { return if a.low != 0.0 || a.high != 0.0 { any_span() } else { exact_span(0.0, 0.0, false) } }
+    let low = if b.high != 0.0 { 1.0 / b.high } else { 0.0 - std.f64.INFINITY }
+    let high = if b.low != 0.0 { 1.0 / b.low } else { std.f64.INFINITY }
+    span_times(a, exact_span(low, high, b.smooth && b.low != 0.0 && b.high != 0.0))
+}
+
+fn small_exp(x: f64) -> f64 {
+    let y = std.f64.exp(x)
+    if y != 0.0 || x == 0.0 - std.f64.INFINITY { y } else { TINY }
+}
+
+fn span_exp(a: Span) -> Span { span(small_exp(a.low), small_exp(a.high), a.smooth) }
+
+fn span_log(a: Span, ten: bool) -> Span {
+    if a.high <= 0.0 { return no_span() }
+    let low = if a.low > 0.0 { if ten { std.f64.log10(a.low) } else { std.f64.ln(a.low) } } else { 0.0 - std.f64.INFINITY }
+    span(low, if ten { std.f64.log10(a.high) } else { std.f64.ln(a.high) }, a.smooth && a.low > 0.0)
+}
+
+fn small_power(x: f64, n: f64, odd: bool) -> f64 {
+    let y = std.f64.pow(x, n)
+    if y == 0.0 && x != 0.0 && n != 0.0 { (if odd { sign_of(x) } else { 1.0 }) * TINY } else { y }
+}
+
+fn whole_power(a: Span, n: f64) -> Span {
+    if n < 0.0 {
+        let below = whole_power(a, 0.0 - n)
+        return if below.ok { span_over(exact_span(1.0, 1.0, true), below) } else { below }
+    }
+    let odd = std.f64.floor(n / 2.0) * 2.0 != n
+    let (low, high) = (small_power(a.low, n, odd), small_power(a.high, n, odd))
+    if odd || a.low >= 0.0 { return span(low, high, a.smooth) }
+    if a.high <= 0.0 { span(high, low, a.smooth) } else { span(0.0, std.f64.max(low, high), a.smooth) }
+}
+
+fn real_power(a: Span, n: Span) -> Span {
+    if n.high < 0.0 {
+        let below = real_power(a, exact_span(0.0 - n.high, 0.0 - n.low, true))
+        return if below.ok { span_over(exact_span(1.0, 1.0, true), below) } else { below }
+    }
+    if a.low > 0.0 { return general_power(a, n) }
+    if a.high < 0.0 { return no_span() }
+    let top = a.high
+    if a.high != 0.0 && a.high != std.f64.INFINITY {
+        let end = general_power(exact_span(a.high, a.high, true), n)
+        top = if end.ok { end.high } else { std.f64.INFINITY }
+    }
+    exact_span(0.0, top, a.smooth && a.low == 0.0)
+}
+
+fn general_power(a: Span, n: Span) -> Span {
+    let log = span_log(a, false)
+    if !log.ok { return log }
+    let product = span_times(n, log)
+    if product.ok { span_exp(product) } else { product }
+}
+
+// Whether the wave passes `phase` plus a whole number of turns inside the span.
+fn passes(a: Span, phase: f64) -> bool {
+    let turn = 2.0 * std.f64.PI
+    a.high - a.low >= turn || std.f64.floor((a.low - phase) / turn) != std.f64.floor((a.high - phase) / turn)
+}
+
+fn ordered_span(p: f64, q: f64, smooth: bool) -> Span { span(std.f64.min(p, q), std.f64.max(p, q), smooth) }
+
+fn span_wave(a: Span, p: f64, q: f64, top: f64) -> Span {
+    span(if passes(a, top + std.f64.PI) { -1.0 } else { std.f64.min(p, q) }, if passes(a, top) { 1.0 } else { std.f64.max(p, q) }, a.smooth)
+}
+
+fn span_call(name: str, a: Span) -> Span {
+    match name {
+        "sin" | "cos" => {
+            if !std.f64.is_finite(a.high - a.low) { exact_span(-1.0, 1.0, a.smooth) }
+            else if name == "sin" { span_wave(a, std.f64.sin(a.low), std.f64.sin(a.high), std.f64.PI / 2.0) }
+            else { span_wave(a, std.f64.cos(a.low), std.f64.cos(a.high), 0.0) }
+        },
+        "tan" => {
+            let (p, q) = (std.f64.tan(a.low), std.f64.tan(a.high))
+            if a.high - a.low < 3.0 && p <= q { span(p, q, a.smooth) } else { any_span() }
+        },
+        "asin" | "acos" => {
+            if a.low > 1.0 || a.high < -1.0 { return no_span() }
+            let (low, high) = (std.f64.max(-1.0, a.low), std.f64.min(1.0, a.high))
+            let smooth = a.smooth && a.low >= -1.0 && a.high <= 1.0
+            if name == "asin" { ordered_span(std.f64.asin(low), std.f64.asin(high), smooth) } else { ordered_span(std.f64.acos(low), std.f64.acos(high), smooth) }
+        },
+        "atan" => span(std.f64.atan(a.low), std.f64.atan(a.high), a.smooth),
+        "exp" => span_exp(a),
+        "ln" => span_log(a, false),
+        "log" => span_log(a, true),
+        "sqrt" => if a.high < 0.0 { no_span() } else { span(std.f64.sqrt(std.f64.max(0.0, a.low)), std.f64.sqrt(a.high), a.smooth && a.low >= 0.0) },
+        _ => if a.low >= 0.0 { a } else if a.high <= 0.0 { exact_span(0.0 - a.high, 0.0 - a.low, a.smooth) } else { exact_span(0.0, std.f64.max(0.0 - a.low, a.high), a.smooth) }
+    }
+}
+
+// One step works on a stack of spans. `n` is the power of "whole".
+struct SpanStep { op: str, fixed: Span, n: f64 }
+
+fn span_step(step: SpanStep, a: Span, b: Span) -> Span {
+    if !a.ok || !b.ok { return no_span() }
+    match step.op {
+        "+" => span(a.low + b.low, a.high + b.high, a.smooth && b.smooth),
+        "-" => span(a.low - b.high, a.high - b.low, a.smooth && b.smooth),
+        "*" => span_times(a, b),
+        "/" => span_over(a, b),
+        "neg" => exact_span(0.0 - a.high, 0.0 - a.low, a.smooth),
+        "whole" => whole_power(a, step.n),
+        "natural" => span_exp(b),
+        "real" => real_power(a, b),
+        "general" => general_power(a, b),
+        _ => span_call(step.op, a)
+    }
+}
+
+// Adds the steps for a tree. Gives its value when no letter is in it.
+fn add_spans(tree: Tree, mut steps: Vec<SpanStep>) -> Option<Span> {
+    if tree.op == "letter" { steps.push(SpanStep { op: "letter", fixed: no_span(), n: 0.0 }); return .None }
+    let from = steps.len()
+    let value = no_span()
+    if tree.op == "number" { value = if whole_f64(tree.n) { exact_span(tree.n, tree.n, true) } else { span(tree.n, tree.n, true) } }
+    else if tree.op == "constant" { let n = if tree.name == "e" { std.f64.E } else { std.f64.PI }; value = span(n, n, true) }
+    else {
+        let a = add_spans(tree.parts[0], mut steps)
+        let two = tree.parts.len() == 2
+        let b: Option<Span> = .Some(any_span())
+        if two { b = add_spans(tree.parts[1], mut steps) }
+        let step = SpanStep { op: if tree.op == "call" { tree.name.clone() } else { tree.op.clone() }, fixed: no_span(), n: 0.0 }
+        if tree.op == "^" {
+            let natural = tree.parts[0].op == "constant" && tree.parts[0].name == "e"
+            step.op = if natural { "natural" } else { "general" }
+            if b is .Some(q) {
+                step.n = std.f64.floor(q.low + 0.5)
+                if q.ok { step.op = if step.n >= q.low && step.n <= q.high { "whole" } else if natural { "natural" } else { "real" } }
+            }
+        }
+        let known = false
+        if a is .Some(p) { if b is .Some(q) { value = span_step(step, p, q); value.smooth = true; known = true } }
+        if !known { steps.push(step); return .None }
+        steps.truncate(from)
+    }
+    steps.push(SpanStep { op: "fixed", fixed: value, n: 0.0 })
+    .Some(value)
+}
+
+fn span_steps(tree: Tree) -> Vec<SpanStep> {
+    let steps = Vec.new<SpanStep>()
+    let _ = add_spans(tree, mut steps)
+    steps
+}
+
+fn two_spans(op: str) -> bool { op == "+" || op == "-" || op == "*" || op == "/" || op == "whole" || op == "natural" || op == "real" || op == "general" }
+
+fn span_value(steps: Vec<SpanStep>, x: Span) -> Span {
+    let stack = Vec.new<Span>()
+    for step in steps {
+        if step.op == "letter" { stack.push(x); continue }
+        if step.op == "fixed" { stack.push(step.fixed); continue }
+        let two = two_spans(step.op)
+        let from = stack.len() - (if two { 2 } else { 1 })
+        let value = span_step(step, stack[from], if two { stack[from + 1] } else { x })
+        stack.truncate(from)
+        stack.push(value)
+    }
+    stack[0]
+}
+
+fn span_at(steps: Vec<SpanStep>, x: f64) -> Span { span_value(steps, exact_span(x, x, true)) }
+fn span_middle(s: Span) -> f64 { if s.ok { (s.low + s.high) / 2.0 } else { std.f64.NAN } }
+fn middle_at(steps: Vec<SpanStep>, x: f64) -> f64 { span_middle(span_at(steps, x)) }
+
+fn zero_at(steps: Vec<SpanStep>, x: f64) -> bool {
+    let y = span_at(steps, x)
+    y.ok && y.low <= 0.0 && y.high >= 0.0 && std.f64.is_finite(y.high - y.low)
+}
+
+// Halves until the two ends of a sign change are neighbours.
+fn halve(steps: Vec<SpanStep>, from: f64, to: f64) -> Option<(f64, f64)> {
+    let (low, high) = (from, to)
+    let side = sign_of(middle_at(steps, high))
+    loop {
+        let mid = low + (high - low) / 2.0
+        if mid <= low || mid >= high { return .Some((low, high)) }
+        let y = middle_at(steps, mid)
+        if y == 0.0 { return .Some((mid, mid)) }
+        if std.f64.is_nan(y) { return .None }
+        if sign_of(y) == side { high = mid } else { low = mid }
+    }
+    .None
+}
+
+const LISTED: u64 = 200
+
+struct Marks { list: Vec<(f64, f64)>, crossings: u64 }
+
+// Marks the root between two ends of opposite sign, unless it is a jump such as tan(x).
+fn mark_crossing(whole: Vec<SpanStep>, low: f64, high: f64, mut marks: Marks) {
+    marks.crossings += 1
+    let .Some(ends) = halve(whole, low, high) else { return }
+    let y = span_value(whole, exact_span(ends.0, ends.1, true))
+    if zero_at(whole, ends.0) { marks.list.push((ends.0, ends.0)) }
+    else if zero_at(whole, ends.1) { marks.list.push((ends.1, ends.1)) }
+    else if y.ok && y.smooth && std.f64.is_finite(y.high - y.low) {
+        let x = if std.f64.abs(middle_at(whole, ends.0)) < std.f64.abs(middle_at(whole, ends.1)) { ends.0 } else { ends.1 }
+        marks.list.push((x, x))
+    }
+}
+
+fn mark_ends(whole: Vec<SpanStep>, low: f64, high: f64, mut marks: Marks) {
+    if middle_at(whole, low) * middle_at(whole, high) < 0.0 { mark_crossing(whole, low, high, mut marks); return }
+    for x in [low, high] { if zero_at(whole, x) { marks.list.push((x, x)) } }
+}
+
+// Whether the value is zero all over a box, as far as rounding can tell.
+fn zero_over(whole: Vec<SpanStep>, low: f64, high: f64) -> bool {
+    for part in [0.0f64, 1.0, 0.0713, 0.1931, 0.3719, 0.5, 0.6373, 0.8117, 0.9511] {
+        let x = low + (high - low) * part
+        if !zero_at(whole, x) && !((part == 0.0 || part == 1.0) && !span_at(whole, x).ok) { return false }
+    }
+    true
+}
+
+// ln(x) / (x - 1) is only noise near 1: the error there is larger than the value beside it.
+fn is_noise(whole: Vec<SpanStep>, x: f64) -> bool {
+    let here = span_at(whole, x)
+    let width = here.high - here.low
+    let step = 1e-6 * std.f64.max(1.0, std.f64.abs(x))
+    for beside in [x - step, x + step] {
+        let r = span_at(whole, beside)
+        if r.ok && width > std.f64.abs(span_middle(r)) && width > 1e3 * (r.high - r.low) { return true }
+    }
+    false
+}
+
+fn has_bend(tree: Tree) -> bool {
+    if tree.op == "call" && " abs sqrt asin acos atan ".contains(" ${tree.name} ") { return true }
+    if tree.op == "^" { if ratio_of(tree.parts[1]) is .Some(r) { if r.1 != 1.0 { return true } } else if tree.parts[1].op == "number" { return true } }
+    for part in tree.parts { if has_bend(part) { return true } }
+    false
+}
+
+struct Found { roots: Vec<f64>, spans: Vec<Vec<f64>>, unclear: Vec<Vec<f64>>, cut: bool, many: bool, all: bool }
+
+// Searches for the zeros of a tree by cutting the bounds into boxes, dropping each box that cannot hold one.
+// `spans` are stretches where every x works. `unclear` are stretches where the value is too small to tell from rounding error.
+fn search_roots(tree: Tree, letter: str, first: f64, last: f64) -> Found fails { ExportProblem } {
+    if !(last > first) || !std.f64.is_finite(last - first) { fail problem("Enter a lower bound smaller than the upper bound.") }
+    let whole = span_steps(tree)
+    let slope = span_steps(derivative(tree, letter))
+    // A bound such as pi is rounded, so look a hair beyond it.
+    let a = first - std.f64.abs(first) * SPAN_EPS
+    let b = last + std.f64.abs(last) * SPAN_EPS
+    let finest = (b - a) * std.f64.exp2(-70.0)
+    let marks = Marks { list: Vec.new<(f64, f64)>(), crossings: 0 }
+    // Enough boxes for hard equations, few enough that the page never waits long.
+    let left = std.num.min(20000, 600000 / (whole.len() + slope.len()) + 1)
+    let boxes = if a < 0.0 && b > 0.0 { [(a, 0.0f64), (0.0f64, b)].to_vec() } else { [(a, b)].to_vec() }
+    while !boxes.is_empty() && left > 0 && marks.crossings <= 2 * LISTED {
+        let next = Vec.new<(f64, f64)>()
+        for i in 0..boxes.len() {
+            let (low, high) = boxes[i]
+            if left == 0 { next.push((low, high)); continue }
+            left -= 1
+            let y = span_value(whole, exact_span(low, high, true))
+            if !y.ok || y.low > 0.0 || y.high < 0.0 { continue }
+            let rise = if y.smooth { span_value(slope, exact_span(low, high, true)) } else { no_span() }
+            // It only rises or only falls: one root at most.
+            if rise.ok && (rise.low > 0.0 || rise.high < 0.0) { mark_ends(whole, low, high, mut marks); continue }
+            let mid = low + (high - low) / 2.0
+            let centre = if rise.ok { span_at(whole, mid) } else { rise }
+            if centre.ok {
+                // The value in the middle, plus the steepest change from there to an end.
+                let change = span_times(rise, exact_span(low - mid, high - mid, true))
+                if centre.low + change.low > 0.0 || centre.high + change.high < 0.0 { continue }
+            }
+            if zero_over(whole, low, high) { marks.list.push((low, high)); continue }
+            if high - low <= std.f64.max(finest, 2.0 * SPAN_EPS * std.f64.max(std.f64.abs(low), std.f64.abs(high))) {
+                // sqrt(x - 2) is only zero exactly at its edge.
+                let short = significant(mid, 14)
+                if zero_at(whole, short) { marks.list.push((short, short)) } else { mark_ends(whole, low, high, mut marks) }
+            } else { next.push((low, mid)); next.push((mid, high)) }
+        }
+        boxes = next
+    }
+    for i in 0..boxes.len() { if marks.crossings <= 2 * LISTED { mark_ends(whole, boxes[i].0, boxes[i].1, mut marks) } }
+
+    // Marks with nothing but zeros between them are one solution or one stretch.
+    marks.list.sort_by { p, q => if p.0 == q.0 { order_number(p.1, q.1) } else { order_number(p.0, q.0) } }
+    let groups = Vec.new<(f64, f64)>()
+    for i in 0..marks.list.len() {
+        let (low, high) = marks.list[i]
+        if !groups.is_empty() {
+            let group = groups[groups.len() - 1]
+            let joined = true
+            if low > group.1 { for part in [0.25f64, 0.5, 0.75] { joined = joined && zero_at(whole, group.1 + (low - group.1) * part) } }
+            if joined { groups[groups.len() - 1] = (group.0, std.f64.max(group.1, high)); continue }
+        }
+        groups.push((low, high))
+    }
+    let out = Found { roots: Vec.new<f64>(), spans: Vec.new<Vec<f64>>(), unclear: Vec.new<Vec<f64>>(), cut: !boxes.is_empty(), many: false, all: false }
+    let edged = false
+    let bends = has_bend(tree)
+    for i in 0..groups.len() {
+        let (low, high) = groups[i]
+        let width = high - low
+        let size = std.f64.max(1.0, std.f64.max(std.f64.abs(low), std.f64.abs(high)))
+        let stretch = [clamp(low, first, last), clamp(high, first, last)].to_vec()
+        // Past the end of a true stretch the value is at once far above rounding error. Near a touching root it grows slowly.
+        let (sharp, slow) = (false, width <= 1e-6 * size)
+        if !slow {
+            for x in [low - 0.001 * width, high + 0.001 * width] {
+                let y = span_at(whole, x)
+                if x < a || x > b || !y.ok { continue }
+                if std.f64.abs(span_middle(y)) > 1e6 * (y.high - y.low) { sharp = true } else { slow = true }
+            }
+        }
+        let steady = !slow && (sharp || bends)
+        if !slow && !steady {
+            steady = true
+            for x in [0.37f64, -0.37, 1.7, -1.7, 5.3, -5.3, 23.0, -23.0] { steady = steady && (!span_at(whole, x).ok || zero_at(whole, x)) }
+        }
+        if steady { out.spans.push(stretch); edged = edged || sharp }
+        else if width > 0.02 * size { out.unclear.push(stretch) }
+        else {
+            let x = low + width / 2.0
+            if low <= 0.0 && high >= 0.0 && zero_at(whole, 0.0) { x = 0.0 }
+            else if middle_at(slope, low) * middle_at(slope, high) < 0.0 {
+                if halve(slope, low, high) is .Some(turn) { if zero_at(whole, turn.0) { x = turn.0 } }
+            }
+            if span_at(whole, x).ok && !is_noise(whole, x) { out.roots.push(clamp(x, first, last)) }
+        }
+    }
+    out.many = out.roots.len() > LISTED
+    out.all = !out.spans.is_empty() && out.roots.is_empty() && out.unclear.is_empty() && !edged
+    if out.many { out.roots.truncate(LISTED) }
+    out
+}
+
+// ── Exact polynomials ──
+// A polynomial is a list of whole coefficients, constant first, with no zero at the end. An equation of
+// polynomials becomes top / bottom, so its solutions can be counted and none can be missed.
+
+const DEGREE: u64 = 24
+
+fn big(n: i64) -> std.bigint.BigInt { std.bigint.BigInt.from_i64(n) }
+
+fn big_quotient(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt { std.bigint.BigInt.div(a, b) catch { _ => big(0) } }
+
+fn shorten(mut p: Vec<std.bigint.BigInt>) { while !p.is_empty() && p[p.len() - 1].is_zero() { p.truncate(p.len() - 1) } }
+
+fn whole_add(p: Vec<std.bigint.BigInt>, q: Vec<std.bigint.BigInt>, subtract: bool) -> Vec<std.bigint.BigInt> {
+    let out = Vec.new<std.bigint.BigInt>()
+    for i in 0..std.num.max(p.len(), q.len()) {
+        let x = if i < p.len() { p[i].clone() } else { big(0) }
+        let y = if i < q.len() { q[i].clone() } else { big(0) }
+        out.push(if subtract { x.sub(y) } else { x.add(y) })
+    }
+    shorten(mut out)
+    out
+}
+
+fn whole_times(p: Vec<std.bigint.BigInt>, q: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let out = Vec.new<std.bigint.BigInt>()
+    if p.is_empty() || q.is_empty() { return out }
+    for i in 0..(p.len() + q.len() - 1) { out.push(big(0)) }
+    for i in 0..p.len() { for j in 0..q.len() { out[i + j] = out[i + j].add(p[i].mul(q[j])) } }
+    shorten(mut out)
+    out
+}
+
+fn negated(p: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let out = Vec.new<std.bigint.BigInt>()
+    for n in p { out.push(n.neg()) }
+    out
+}
+
+// Divides out the greatest common factor of the coefficients.
+fn primitive(p: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let shared = big(0)
+    for n in p {
+        let other = n.abs()
+        while !other.is_zero() { let rest = std.bigint.BigInt.rem(shared, other) catch { _ => big(0) }; shared = other; other = rest }
+    }
+    if shared <= big(1) { return p.clone() }
+    let out = Vec.new<std.bigint.BigInt>()
+    for n in p { out.push(big_quotient(n, shared)) }
+    out
+}
+
+// The remainder of p / q, times a positive number that keeps it whole.
+fn whole_remainder(start: Vec<std.bigint.BigInt>, q: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let lead = q[q.len() - 1].clone()
+    let p = start.clone()
+    while p.len() >= q.len() {
+        let top = if lead.is_neg() { p[p.len() - 1].neg() } else { p[p.len() - 1].clone() }
+        let shift = p.len() - q.len()
+        for i in 0..p.len() {
+            let scaled = p[i].mul(lead.abs())
+            p[i] = if i >= shift { scaled.sub(top.mul(q[i - shift])) } else { scaled }
+        }
+        shorten(mut p)
+    }
+    p
+}
+
+// Sturm's chain. Its last polynomial is the greatest common divisor of the first two.
+fn sturm_chain(p: Vec<std.bigint.BigInt>, q: Vec<std.bigint.BigInt>) -> Vec<Vec<std.bigint.BigInt>> {
+    let list = [p.clone()].to_vec()
+    let next = primitive(q)
+    while !next.is_empty() {
+        let before = list[list.len() - 1].clone()
+        let after = primitive(negated(whole_remainder(before, next)))
+        list.push(next)
+        next = after
+    }
+    list
+}
+
+fn whole_divide(start: Vec<std.bigint.BigInt>, q: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let out = Vec.new<std.bigint.BigInt>()
+    if start.len() < q.len() { return out }
+    let p = start.clone()
+    for i in 0..(p.len() - q.len() + 1) { out.push(big(0)) }
+    for k in 0..out.len() {
+        let i = out.len() - 1 - k
+        out[i] = big_quotient(p[i + q.len() - 1], q[q.len() - 1])
+        for j in 0..q.len() { p[i + j] = p[i + j].sub(out[i].mul(q[j])) }
+    }
+    out
+}
+
+fn whole_slope(p: Vec<std.bigint.BigInt>) -> Vec<std.bigint.BigInt> {
+    let out = Vec.new<std.bigint.BigInt>()
+    for i in 1..p.len() { out.push(p[i].mul(std.bigint.BigInt.from_u64(i))) }
+    out
+}
+
+struct Quotient { top: Vec<std.bigint.BigInt>, bottom: Vec<std.bigint.BigInt> }
+
+fn one_poly() -> Vec<std.bigint.BigInt> { [big(1)].to_vec() }
+
+fn kept(q: Quotient) -> Option<Quotient> { if q.top.len() <= DEGREE + 1 && q.bottom.len() <= DEGREE + 1 { .Some(q.clone()) } else { .None } }
+
+// Every divisor stays in the bottom, so (x^2 - 1) / (x - 1) is still undefined at 1.
+fn quotient_over(a: Quotient, b: Quotient) -> Quotient {
+    if b.bottom.len() > 1 { Quotient { top: whole_times(whole_times(a.top, b.bottom), b.bottom), bottom: whole_times(whole_times(a.bottom, b.top), b.bottom) } }
+    else { Quotient { top: whole_times(a.top, b.bottom), bottom: whole_times(a.bottom, b.top) } }
+}
+
+fn number_quotient(n: f64) -> Quotient {
+    let words = number_words(n).split("e")
+    let digits = words[0].split(".")
+    let part = if digits.len() == 2 { digits[1].clone() } else { "" }
+    let value = std.bigint.BigInt.parse("${digits[0]}$part") ?? big(0)
+    let shift = (if words.len() == 2 { std.num.parse_i64(words[1].replace("+", "")) ?? 0 } else { 0 }) - part.len().to_i64()
+    let scale = big(10).pow((if shift < 0 { 0 - shift } else { shift }).to_u32())
+    let top = [if shift > 0 { value.mul(scale) } else { value }].to_vec()
+    shorten(mut top)
+    Quotient { top, bottom: if shift < 0 { [scale].to_vec() } else { one_poly() } }
+}
+
+// None when the tree is not made of polynomials.
+fn as_quotient(tree: Tree) -> Option<Quotient> {
+    match tree.op {
+        "number" => return if std.f64.is_finite(tree.n) && tree.n >= 0.0 { .Some(number_quotient(tree.n)) } else { .None },
+        "letter" => return .Some(Quotient { top: [big(0), big(1)].to_vec(), bottom: one_poly() }),
+        "constant" | "call" => return .None,
+        _ => {}
+    }
+    let .Some(a) = as_quotient(tree.parts[0]) else { return .None }
+    if tree.op == "neg" { return .Some(Quotient { top: negated(a.top), bottom: a.bottom }) }
+    let .Some(b) = as_quotient(tree.parts[1]) else { return .None }
+    if tree.op == "*" { return kept(Quotient { top: whole_times(a.top, b.top), bottom: whole_times(a.bottom, b.bottom) }) }
+    if tree.op == "/" { return kept(quotient_over(a, b)) }
+    if tree.op != "^" {
+        return kept(Quotient { top: whole_add(whole_times(a.top, b.bottom), whole_times(b.top, a.bottom), tree.op == "-"), bottom: whole_times(a.bottom, b.bottom) })
+    }
+    if b.top.len() > 1 || b.bottom.len() != 1 { return .None }
+    if b.top.is_empty() { return .Some(Quotient { top: a.bottom.clone(), bottom: a.bottom }) }
+    let count = big_quotient(b.top[0], b.bottom[0])
+    if count.mul(b.bottom[0]) != b.top[0] || count.abs() > big(DEGREE.to_i64()) { return .None }
+    let out = Quotient { top: one_poly(), bottom: one_poly() }
+    for i in 0i64..(count.abs().to_i64_wrapping()) {
+        let .Some(next) = kept(Quotient { top: whole_times(out.top, a.top), bottom: whole_times(out.bottom, a.bottom) }) else { return .None }
+        out = next
+    }
+    if count.is_neg() { kept(quotient_over(Quotient { top: one_poly(), bottom: one_poly() }, out)) } else { .Some(out) }
+}
+
+// The sign at y = m / 2^k.
+fn whole_sign(p: Vec<std.bigint.BigInt>, m: std.bigint.BigInt, k: u64) -> i64 {
+    let sum = p[p.len() - 1].clone()
+    for back in 1..p.len() { sum = sum.mul(m).add(p[p.len() - 1 - back].shl(k * back)) }
+    if sum.is_pos() { 1 } else if sum.is_neg() { -1 } else { 0 }
+}
+
+fn sign_changes(chain: Vec<Vec<std.bigint.BigInt>>, m: std.bigint.BigInt, k: u64) -> u64 {
+    let last: i64 = 0
+    let count: u64 = 0
+    for p in chain {
+        let s = whole_sign(p, m, k)
+        if s == 0 { continue }
+        if last != 0 && s != last { count += 1 }
+        last = s
+    }
+    count
+}
+
+fn whole_f64_at(m: std.bigint.BigInt, power: i64) -> f64 { m.to_f64() * std.f64.exp2(power.to_f64()) }
+
+// Looks above m / 2^k, up to and including (m + 1) / 2^k. Sturm: the changes lost there count the roots.
+fn look_between(chain: Vec<Vec<std.bigint.BigInt>>, e: i64, start: std.bigint.BigInt, from: u64, before: u64, after: u64, mut found: Vec<f64>) {
+    if before <= after { return }
+    let (m, k) = (start.clone(), from)
+    let (one, two) = (big(1), big(2))
+    if before - after > 1 {
+        let next = m.mul(two).add(one)
+        let mid = sign_changes(chain, next, k + 1)
+        look_between(chain, e, m.mul(two), k + 1, before, mid, mut found)
+        look_between(chain, e, next, k + 1, mid, after, mut found)
+        return
+    }
+    let side = whole_sign(chain[0], m.add(one), k)
+    if side == 0 { found.push(whole_f64_at(m.add(one), e - k.to_i64())); return }
+    while m.bit_len() < 60 && k < 1100 {
+        m = m.mul(two)
+        k += 1
+        let here = whole_sign(chain[0], m.add(one), k)
+        if here == 0 { found.push(whole_f64_at(m.add(one), e - k.to_i64())); return }
+        if here != side { m = m.add(one) }
+    }
+    found.push(whole_f64_at(m.mul(two).add(one), e - k.to_i64() - 1))
+}
+
+// Every real root of a polynomial with no repeated roots, smallest first.
+fn polynomial_roots(poly: Vec<std.bigint.BigInt>) -> Vec<f64> {
+    let found = Vec.new<f64>()
+    if poly.len() < 2 { return found }
+    // With x = 2^e y, every root has y between -1 and 1.
+    let degree = poly.len() - 1
+    let lead = poly[degree].bit_len().to_f64()
+    let e: i64 = -1100
+    for i in 0..degree {
+        if !poly[i].is_zero() { e = std.num.max(e, std.f64.ceil((poly[i].bit_len().to_f64() - lead + 1.0) / (degree - i).to_f64()).to_i64()) }
+    }
+    e += 1
+    let chain = Vec.new<Vec<std.bigint.BigInt>>()
+    for p in sturm_chain(poly, whole_slope(poly)) {
+        let scaled = Vec.new<std.bigint.BigInt>()
+        for i in 0..p.len() { scaled.push(p[i].shl(if e < 0 { (0 - e).to_u64() * (p.len() - 1 - i) } else { e.to_u64() * i })) }
+        chain.push(scaled)
+    }
+    let start = sign_changes(chain, big(-1), 0)
+    let middle = sign_changes(chain, big(0), 0)
+    look_between(chain, e, big(-1), 0, start, middle, mut found)
+    look_between(chain, e, big(0), 0, middle, sign_changes(chain, big(1), 0), mut found)
+    found
+}
+
+struct Solutions { found: Found, complete: bool, from: Option<f64>, to: Option<f64> }
+
+// None when the equation is not made of polynomials. Otherwise the answer is complete.
+fn exact_solutions(tree: Tree) -> Option<Found> {
+    let .Some(parts) = as_quotient(tree) else { return .None }
+    let out = Found { roots: Vec.new<f64>(), spans: Vec.new<Vec<f64>>(), unclear: Vec.new<Vec<f64>>(), cut: false, many: false, all: false }
+    if parts.top.is_empty() || parts.bottom.is_empty() { out.all = !parts.bottom.is_empty(); return .Some(out) }
+    let repeated = sturm_chain(parts.top, whole_slope(parts.top))
+    let single = whole_divide(primitive(parts.top), repeated[repeated.len() - 1])
+    let shared = sturm_chain(single, parts.bottom)
+    out.roots = polynomial_roots(whole_divide(single, shared[shared.len() - 1]))
+    .Some(out)
+}
+
+// The solutions between the bounds. With no bounds, everywhere if that can be worked out exactly,
+// otherwise from -10 to 10, or from -1000 to 1000 if nothing is there.
+fn solve_tree(tree: Tree, letter: str, bounds: Option<(f64, f64)>) -> Solutions fails { ExportProblem } {
+    if exact_solutions(tree) is .Some(exact) {
+        let .Some(given) = bounds else { return Solutions { found: exact, complete: true, from: .None, to: .None } }
+        let (from, to) = given
+        // A bound such as 1/3 is rounded.
+        let slack = 1e-15 * std.f64.max(std.f64.abs(from), std.f64.abs(to))
+        let inside = Vec.new<f64>()
+        for x in exact.roots { if x >= from - slack && x <= to + slack { inside.push(x) } }
+        return Solutions { found: Found { roots: inside, spans: exact.spans, unclear: exact.unclear, cut: false, many: false, all: exact.all }, complete: true, from: .Some(from), to: .Some(to) }
+    }
+    if bounds is .Some(given) { return Solutions { found: search_roots(tree, letter, given.0, given.1)?, complete: false, from: .Some(given.0), to: .Some(given.1) } }
+    let near = search_roots(tree, letter, -10.0, 10.0)?
+    if near.all { near.all = search_roots(tree, letter, -1e6, 1e6)?.all }
+    else if near.roots.is_empty() && near.spans.is_empty() && near.unclear.is_empty() {
+        return Solutions { found: search_roots(tree, letter, -1000.0, 1000.0)?, complete: false, from: .Some(-1000.0), to: .Some(1000.0) }
+    }
+    Solutions { found: near, complete: false, from: .Some(-10.0), to: .Some(10.0) }
+}
+
+test "roots" {
+    let none = Vec.new<f64>()
+    let tree = parse_free("(x^2-1)/(x-1)") ?? t_num(0.0)
+    let exact = solve_tree(tree, "x", .None) catch { _ => return }
+    assert exact.complete && exact.found.roots.len() == 1 && exact.found.roots[0] == -1.0
+    let wave = solve_tree(parse_free("cos x - x") ?? t_num(0.0), "x", .None) catch { _ => return }
+    assert !wave.complete && wave.found.roots.len() == 1 && std.f64.abs(wave.found.roots[0] - 0.7390851332151607) < 1e-14
+}

@@ -1,0 +1,121 @@
+namespace planner
+
+@derive(std.Json)
+struct PlanSelection {
+    index: u64
+    done: Vec<i64>
+}
+
+@derive(std.Json)
+struct Preferences {
+    changes: Vec<u64>
+    plans: Vec<PlanSelection>
+    grades: Vec<u64>
+    reminders: Map<str, bool>
+}
+
+fn string_field(row: std.json.Cursor, key: str) -> bool {
+    let value = row.opt_str(key) ?? .None
+    value is .Some(_)
+}
+
+fn is_change(row: std.json.Cursor) -> bool {
+    if !string_field(row, "sem") || !string_field(row, "id") || !valid_day(field_text(row, "originalDate")) { return false }
+    if (row.bool_or("cancelled", false) ?? false) { return true }
+    let start = field_text(row, "start")
+    let end = field_text(row, "end")
+    valid_day(field_text(row, "date")) && valid_clock(start) && valid_clock(end) &&
+        start < end && string_field(row, "place")
+}
+
+fn retained_plan(row: std.json.Cursor, index: u64) -> Option<PlanSelection> fails { std.json.Bad } {
+    if !string_field(row, "sem") || !string_field(row, "event") || !string_field(row, "course") { return .None }
+    let days = row.i64_or("days", 0)?
+    let minutes = row.i64_or("minutes", 0)?
+    if days < 1 || days > 14 || minutes < 10 || minutes > 120 { return .None }
+    let files = row.field("files")?.decode<Vec<str>>()?
+    if files.is_empty() { return .None }
+    let progress = row.field("done")?
+    let done = Vec.new<i64>()
+    loop {
+        let .Some(value) = progress.next_elem()? else { break }
+        let n = value.as_i64() ?? -1
+        if n >= 0 && n < days { done.push(n) }
+    }
+    .Some(PlanSelection { index, done })
+}
+
+fn select_preferences(input: [u8]) -> Preferences {
+    let root = std.json.Cursor.new(input)
+    let prefs = Preferences { changes: [], plans: [], grades: [], reminders: Map.new<str, bool>() }
+    for field in ["changes", "plans", "grades"] {
+        let source = root.get_field(field) ?? .None
+        let .Some(values) = source else { continue }
+        let index: u64 = 0
+        loop {
+            let item = values.next_elem() ?? .None
+            let .Some(row) = item else { break }
+            if field == "changes" {
+                if is_change(row) { prefs.changes.push(index) }
+            } else if field == "plans" {
+                if (retained_plan(row, index) ?? .None) is .Some(plan) { prefs.plans.push(plan.clone()) }
+            } else {
+                let best = row.i64_or("bestCt", -1) ?? -1
+                if best >= 0 && best <= 4 && string_field(row, "sem") && string_field(row, "course") {
+                    prefs.grades.push(index)
+                }
+            }
+            index += 1
+        }
+    }
+    let reminders = root.get_field("reminders") ?? .None
+    for key in ["classes", "tests", "assignments", "tuitions"] {
+        let enabled = match reminders { .Some(row) => row.bool_or(key, false) ?? false, _ => false }
+        prefs.reminders.insert(key.clone(), enabled)
+    }
+    prefs
+}
+
+@export("planner_preferences")
+pub fn planner_preferences(input: [u8], mut output: [u8]) -> u32 {
+    write_json(std.json.encode(select_preferences(input)), mut output)
+}
+
+// Only return indices. The host retains unknown metadata and source object identity.
+fn retain_indices(input: [u8]) -> Vec<u64> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let items = root.field("items")?
+    let sem = field_text(root, "sem")
+    let field = field_text(root, "field")
+    let course = field_text(root, "course")
+    let original = field_text(root, "originalDate")
+    let ids = root.field("ids")?.decode<Vec<str>>()?
+    let kept = Vec.new<u64>()
+    let i: u64 = 0
+    loop {
+        let .Some(row) = items.next_elem()? else { break }
+        let replace = if field == "grades" {
+            course == field_text(row, "course")
+        } else {
+            ids.contains(field_text(row, "id")) &&
+                (original.is_empty() || original == field_text(row, "originalDate"))
+        }
+        if field_text(row, "sem") != sem || !replace { kept.push(i) }
+        i += 1
+    }
+    kept
+}
+
+@export("retain_indices")
+pub fn keep_rows(input: [u8], mut output: [u8]) -> u32 {
+    let indices = retain_indices(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(indices), mut output)
+}
+
+test "preferences exclude invalid grade counts and nonboolean reminders" {
+    let raw = std.bytes.of_str("{\"grades\":[{\"sem\":\"a\",\"course\":\"b\",\"bestCt\":4},{\"sem\":\"a\",\"course\":\"b\",\"bestCt\":5}],\"reminders\":{\"tests\":1,\"classes\":true}}")
+    let result = select_preferences(raw)
+    assert result.grades.len() == 1
+    assert (result.reminders.get("classes") ?? false)
+    assert !(result.reminders.get("tests") ?? true)
+}

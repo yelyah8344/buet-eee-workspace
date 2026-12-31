@@ -1,0 +1,646 @@
+namespace planner
+
+// Numeric Lab functions for matrices, polynomials, signals, whole numbers and transfer functions.
+
+const MATHS_FUNCTIONS: str = " norm det inv pinv rank chol kron null dot cross mldivide mrdivide polyfit polyval roots poly conv deconv interp1 cumtrapz trapz diff pi e Inf NaN eps i j atan2 mod rem eig lu qr fft ifft magic svd gradient filter residue expm orth cond nthroot hypot deg2rad rad2deg factorial nchoosek primes isprime gcd lcm heaviside sinc sawtooth square idivide bitand bitor bitxor bitshift tf series parallel feedback pole zero dcgain "
+const CAST_FUNCTIONS: str = " int8 int16 int32 uint8 uint16 uint32 double single logical char "
+
+fn built_in(name: str) -> bool {
+    in_list(MATHS_FUNCTIONS, name) || in_list(ENTRY_FUNCTIONS, name) || in_list(SHAPE_FUNCTIONS, name) || in_list(SESSION_FUNCTIONS, name) || in_list(TEXT_FUNCTIONS, name) || in_list(CAST_FUNCTIONS, name) || in_list(CALLING_FUNCTIONS, name)
+}
+
+fn plain_function(name: str, move args: Vec<Val>, count: u64) -> Val fails { ExportProblem } {
+    let given = args.len()
+    while args.len() < 7 { args.push(.Nothing) }
+    if in_list(ENTRY_FUNCTIONS, name) { let places = places_of(args[1])?; return on_entries(args[0], { x => from_z(entry_function(name, number_of(x, name)?, places)) })? }
+    if in_list(SHAPE_FUNCTIONS, name) { return shape_function(name, args, given, count)? }
+    if in_list(TEXT_FUNCTIONS, name) { return text_function(name, args, given)? }
+    if in_list(CAST_FUNCTIONS, name) { return cast(named_kind(name), args[0])? }
+    maths_function(name, args, given, count)?
+}
+
+// Runs a function on every number of an array, or on one number.
+fn on_entries(v: Val, f: (Val) -> Val fails E) -> Val fails E {
+    if !(v is .Chars(_)) && (!(v is .Table(_)) || is_cell(v)) { return f(v)? }
+    let out = no_values()
+    for x in entries(v) { out.push(f(x)?) }
+    array_of(rows_in(v), cols_in(v), out)
+}
+fn on_reals(v: Val, f: f64 -> f64 fails E) -> Val fails { ExportProblem, E } { on_entries(v, { x => .Num(f(real_of(x)?)?) })? }
+
+// ── Matrices ──
+
+fn echelon(a: Mat) -> (Mat, Vec<u64>) {
+    let d = a.clone()
+    let top = 0.0f64
+    for x in a.d { top = std.f64.max(top, zabs(x)) }
+    let least = 2.220446049250313e-16 * std.num.max(a.m, a.n).to_f64() * top
+    let pivots = Vec.new<u64>()
+    let r: u64 = 0
+    for c in 0..a.n {
+        if r >= a.m { break }
+        let at = r
+        for i in (r + 1)..a.m { if zabs(e_at(d, i, c)) > zabs(e_at(d, at, c)) { at = i } }
+        if zabs(e_at(d, at, c)) <= least { continue }
+        swap_rows(mut d, r, at)
+        let p = e_at(d, r, c)
+        for j in 0..a.n { put_at(mut d, r, j, zd(e_at(d, r, j), p)) }
+        for i in 0..a.m {
+            if i == r { continue }
+            let f = e_at(d, i, c)
+            for j in 0..a.n { put_at(mut d, i, j, zs(e_at(d, i, j), zm(f, e_at(d, r, j)))) }
+        }
+        pivots.push(c)
+        r += 1
+    }
+    (d, pivots)
+}
+
+fn z_dot(x: Vec<Z>, y: Vec<Z>) -> Z { let s = z(0.0); for i in 0..x.len() { s = za(s, zm(zconj(x[i]), y[i])) }; s }
+fn z_size(v: Vec<Z>) -> f64 { let n = 0.0f64; for x in v { n = std.f64.hypot(n, zabs(x)) }; n }
+fn z_scaled(v: Vec<Z>, k: Z) -> Vec<Z> { let out = Vec.new<Z>(); for x in v { out.push(zm(x, k)) }; out }
+fn from_columns(cols: Vec<Vec<Z>>) -> Val {
+    if cols.is_empty() || cols[0].is_empty() { return empty_array() }
+    let a = zmat(cols[0].len(), cols.len())
+    for c in 0..cols.len() { for r in 0..a.m { put_at(mut a, r, c, cols[c][r]) } }
+    mat_val(a)
+}
+
+fn null_space(v: Val) -> Val fails { ExportProblem } {
+    let (d, pivots) = echelon(mat_of(v, "null")?)
+    let out = Vec.new<Vec<Z>>()
+    for c in 0..d.n {
+        if pivots.contains(c) { continue }
+        let next = Vec.filled<Z>(d.n, z(0.0))
+        next[c] = z(1.0)
+        for i in 0..pivots.len() { next[pivots[i]] = zneg(e_at(d, i, c)) }
+        for q in out { let p = z_dot(q, next); for k in 0..d.n { next[k] = zs(next[k], zm(q[k], p)) } }
+        out.push(z_scaled(next, z(1.0 / z_size(next))))
+    }
+    if out.is_empty() { table(Kind.Array, d.n, 0, no_values()) } else { from_columns(out) }
+}
+
+// sigma, left vectors and right vectors. One-sided Jacobi turns make the columns of A square to each other.
+struct Singular { sigma: Vec<f64>, left: Vec<Vec<Z>>, right: Vec<Vec<Z>> }
+fn singular_values(a: Mat) -> Singular fails { ExportProblem } {
+    let k = std.num.min(a.m, a.n)
+    let none = Singular { sigma: Vec.new<f64>(), left: Vec.new<Vec<Z>>(), right: Vec.new<Vec<Z>>() }
+    if k == 0 { return none }
+    let top = 0.0f64
+    for x in a.d { let size = zabs(x); if !std.f64.is_finite(size) { fail problem("SVD requires finite matrix entries") }; top = std.f64.max(top, size) }
+    if a.m < a.n { let f = singular_values(turned(a, true))?; return Singular { sigma: f.sigma.clone(), left: f.right.clone(), right: f.left.clone() } }
+    let (work, right, eye) = (Vec.new<Vec<Z>>(), Vec.new<Vec<Z>>(), unit_mat(a.n))
+    for c in 0..a.n { let col = col_of(a, c); if top > 0.0 { for i in 0..col.len() { col[i] = zd(col[i], z(top)) } }; work.push(col); right.push(col_of(eye, c)) }
+    for sweep in 0..80 {
+        let changed = false
+        for p in 0..a.n { for q in (p + 1)..a.n {
+            let (u, w) = (z_size(work[p]), z_size(work[q]))
+            let across = z_dot(work[p], work[q])
+            let size = zabs(across)
+            if size <= 4.0 * 2.220446049250313e-16 * u * w { continue }
+            let tau = (w * w - u * u) / (2.0 * size)
+            let tangent = (if tau < 0.0 { -1.0 } else { 1.0 }) / (std.f64.abs(tau) + std.f64.hypot(1.0, tau))
+            let c = 1.0 / std.f64.hypot(1.0, tangent)
+            let phase = zconj(zd(across, z(size)))
+            jacobi_turn(mut work, p, q, c, tangent * c, phase)
+            jacobi_turn(mut right, p, q, c, tangent * c, phase)
+            changed = true
+        } }
+        if !changed { break }
+    }
+    let (sizes, order) = (Vec.new<f64>(), Vec.new<u64>())
+    for i in 0..a.n { sizes.push(z_size(work[i])); order.push(i) }
+    order.sort_by({ i, j => as_ordering(sizes[j] - sizes[i], i, j) })
+    let out = none
+    let least = 2.220446049250313e-16 * a.m.to_f64() * sizes[order[0]]
+    for i in order {
+        out.sigma.push(sizes[i] * top)
+        out.right.push(right[i].clone())
+        if sizes[i] > least { let col = Vec.new<Z>(); for x in work[i] { col.push(zd(x, z(sizes[i]))) }; out.left.push(col) }
+    }
+    // Fill the left side up for zero singular values and tall matrices.
+    for i in 0..a.m {
+        if out.left.len() >= a.m { break }
+        let basis = Vec.filled<Z>(a.m, z(0.0))
+        basis[i] = z(1.0)
+        for pass in 0..2 { for u in out.left { let p = z_dot(u, basis); for j in 0..a.m { basis[j] = zs(basis[j], zm(u[j], p)) } } }
+        let size = z_size(basis)
+        if size > 1e-10 { out.left.push(z_scaled(basis, z(1.0 / size))) }
+    }
+    out
+}
+fn jacobi_turn(mut cols: Vec<Vec<Z>>, p: u64, q: u64, c: f64, s: f64, phase: Z) {
+    for i in 0..cols[p].len() {
+        let (a, b) = (cols[p][i], zm(cols[q][i], phase))
+        cols[p][i] = zs(zscale(a, c), zscale(b, s))
+        cols[q][i] = za(zscale(a, s), zscale(b, c))
+    }
+}
+
+fn norm_of(v: Val, kind: Val) -> f64 fails { ExportProblem } {
+    let a = mat_of(v, "norm")?
+    let frame = words_of(kind) == "fro"
+    let p = if kind is .Nothing || frame { 2.0 } else { real_of(kind)? }
+    if vector_shape(v) || frame {
+        let (total, high, low) = (0.0f64, 0.0f64, std.f64.INFINITY)
+        for x in a.d { let size = zabs(x); total += js_pow(size, p); high = std.f64.max(high, size); low = std.f64.min(low, size) }
+        if p == std.f64.INFINITY { return high }
+        if p == 0.0 - std.f64.INFINITY { return low }
+        if p == 0.0 || p != p { return if p == 0.0 { std.f64.INFINITY } else { p } }
+        return if p == 2.0 { std.f64.sqrt(total) } else { js_pow(total, 1.0 / p) }
+    }
+    if p == 1.0 || p == std.f64.INFINITY { return slice_norm(a, p == 1.0) }
+    if p != 2.0 { fail problem("Unsupported parameter value") }
+    if a.d.is_empty() { return 0.0 }
+    singular_values(a)?.sigma[0]
+}
+fn slice_norm(a: Mat, columns: bool) -> f64 {
+    let sums = Vec.filled<f64>(if columns { a.n } else { a.m }, 0.0)
+    for r in 0..a.m { for c in 0..a.n { sums[if columns { c } else { r }] += zabs(e_at(a, r, c)) } }
+    let top = 0.0f64
+    for s in sums { top = std.f64.max(top, s) }
+    top
+}
+
+fn cross_of(a: Vec<Z>, b: Vec<Z>) -> Vec<Z> fails { ExportProblem } {
+    if a.len() != 3 || b.len() != 3 { fail problem("Vectors with length 3 expected (Size A = [${a.len()}], B = [${b.len()}])") }
+    [zs(zm(a[1], b[2]), zm(a[2], b[1])), zs(zm(a[2], b[0]), zm(a[0], b[2])), zs(zm(a[0], b[1]), zm(a[1], b[0]))].to_vec()
+}
+
+// ── Polynomials ──
+
+fn horner_at(p: Vec<Z>, x: Z) -> Z { let s = z(0.0); for c in p { s = za(zm(s, x), c) }; s }
+fn root_list(p: Vec<Z>) -> Vec<Z> fails { ExportProblem } {
+    let from: u64 = 0
+    while from < p.len() && zabs(p[from]) == 0.0 { from += 1 }
+    if p.len() - from < 2 { return Vec.new<Z>() }
+    let n = p.len() - from - 1
+    let a = zmat(n, n)
+    for c in 0..n { put_at(mut a, 0, c, zd(zneg(p[from + c + 1]), p[from])); if c > 0 { put_at(mut a, c, c - 1, z(1.0)) } }
+    if n == 1 { a.d } else { mat_eigen(a, false)?.values }
+}
+fn z_conv(x: Vec<Z>, y: Vec<Z>) -> Vec<Z> {
+    if x.len() + y.len() < 2 { return Vec.new<Z>() }
+    let out = Vec.filled<Z>(x.len() + y.len() - 1, z(0.0))
+    for i in 0..x.len() { for j in 0..y.len() { out[i + j] = za(out[i + j], zm(x[i], y[j])) } }
+    out
+}
+fn z_row(v: Vec<Z>) -> Val { row_of(z_vals(v)) }
+fn z_column(v: Vec<Z>) -> Val { column_of(z_vals(v)) }
+
+// The quotient, and everything left over at full length.
+fn z_divided(a: Vec<Z>, b: Vec<Z>) -> (Vec<Z>, Vec<Z>) {
+    let (rest, out) = (a.clone(), Vec.new<Z>())
+    if a.len() >= b.len() { for i in 0..(a.len() - b.len() + 1) {
+        let f = zd(rest[i], b[0])
+        out.push(f)
+        for j in 0..b.len() { rest[i + j] = zs(rest[i + j], zm(f, b[j])) }
+    } }
+    (out, rest)
+}
+
+fn fitted(x: Val, y: Val, degree: Val) -> Val fails { ExportProblem } {
+    let (xs, ys, n) = (reals(x)?, zs_of(y, "polyfit")?, real_of(degree)?)
+    check_size(xs.len().to_f64(), n + 1.0)?
+    let k = n.to_u64() + 1
+    if xs.len() != ys.len() || xs.len() < k { fail problem("Polynomial fit requires matching samples and more points than the degree") }
+    let a = zmat(xs.len(), k)
+    for r in 0..a.m { for c in 0..k { put_at(mut a, r, c, z(js_pow(xs[r], (k - 1 - c).to_f64()))) } }
+    let (q, r) = mat_qr(a)
+    let right = Vec.new<Z>()
+    for c in 0..k { let s = z(0.0); for i in 0..a.m { s = za(s, zm(e_at(q, i, c), ys[i])) }; right.push(s) }
+    z_row(solve_upper(Mat { m: k, n: k, d: r.d.slice(0, k * k) }, right)?)
+}
+
+fn interpolated(args: Vec<Val>) -> Val fails { ExportProblem } {
+    let (xs, ys) = (reals(args[0])?, zs_of(args[1], "interp1")?)
+    if xs.len() < 2 || xs.len() != ys.len() { fail problem("Interpolation requires matching vectors with at least two samples") }
+    let method = if args[3] is .Nothing { "linear" } else { words_of(args[3]) }
+    if !in_list(" linear nearest previous next ", method) { fail problem("Unsupported interpolation method") }
+    let order = Vec.new<u64>()
+    for i in 0..xs.len() { order.push(i) }
+    order.sort_by({ a, b => as_ordering(xs[a] - xs[b], a, b) })
+    let outside = or_value(args[4], .Num(std.f64.NAN))
+    on_entries(args[2], { v =>
+        let q = real_of(v)?
+        let k: u64 = 0
+        while k < order.len() && !(xs[order[k]] >= q) { k += 1 }
+        if k == order.len() || q < xs[order[0]] {
+            if words_of(outside) != "extrap" { return outside.clone() }
+            k = if k == order.len() { k - 1 } else { 1 }
+        }
+        let (b, w) = (xs[order[k]], ys[order[k]])
+        if b == q { return from_z(w) }
+        let (a, u) = (xs[order[k - 1]], ys[order[k - 1]])
+        let part = (q - a) / (b - a)
+        from_z(match method { "nearest" => if part < 0.5 { u } else { w }, "previous" => u, "next" => w, _ => za(u, zscale(zs(w, u), part)) })
+    })?
+}
+
+fn running_area(x: Val, y: Val, way: u64) -> Val fails { ExportProblem } {
+    let steps = if x is .Nothing { [1.0f64].to_vec() } else { reals(x)? }
+    by_slices(y, way, { list =>
+        let (area, out) = (z(0.0), no_values())
+        for i in 0..list.len() {
+            if i > 0 {
+                let h = if steps.len() == 1 { steps[0] } else if i < steps.len() { steps[i] - steps[i - 1] } else { std.f64.NAN }
+                area = za(area, zscale(za(number_of(list[i - 1], "trapz")?, number_of(list[i], "trapz")?), h / 2.0))
+            }
+            out.push(from_z(area))
+        }
+        out
+    })?
+}
+
+// ── Signals ──
+
+fn slope_of(list: Vec<Val>, spacing: Vec<f64>) -> Vec<Val> fails { ExportProblem } {
+    let (n, out) = (list.len(), no_values())
+    if n < 2 { return Vec.filled<Val>(n, .Num(0.0)) }
+    if spacing.len() != 1 && spacing.len() != n { fail problem("Spacing must match the dimension") }
+    for i in 0..n {
+        let (lo, hi) = (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, n - 1))
+        let gap = if spacing.len() == 1 { (hi - lo).to_f64() * spacing[0] } else { spacing[hi] - spacing[lo] }
+        out.push(from_z(zd(zs(number_of(list[hi], "gradient")?, number_of(list[lo], "gradient")?), z(gap))))
+    }
+    out
+}
+
+fn filtered_signal(args: Vec<Val>, count: u64) -> Val fails { ExportProblem } {
+    let (num, den, signal) = (zs_of(args[0], "filter")?, zs_of(args[1], "filter")?, args[2].clone())
+    if num.is_empty() || den.is_empty() || zabs(den[0]) == 0.0 { fail problem("Filter requires coefficients and nonzero a(1)") }
+    let order = std.num.max(num.len(), den.len()) - 1
+    let (b, a) = (Vec.new<Z>(), Vec.new<Z>())
+    for i in 0..(order + 1) { b.push(zd(if i < num.len() { num[i] } else { z(0.0) }, den[0])); a.push(zd(if i < den.len() { den[i] } else { z(0.0) }, den[0])) }
+    let way = direction_of(signal, args[4])?
+    let start = if args[3] is .Nothing { Vec.new<Z>() } else { zs_of(args[3], "filter")? }
+    let channels = if way == 1 { cols_in(signal) } else if way == 2 { rows_in(signal) } else { count_in(signal) }
+    if !start.is_empty() && start.len() != order && start.len() != order * channels { fail problem("Initial conditions must match the filter order and channels") }
+    let finals = Vec.new<Vec<Z>>()
+    let out = by_slices(signal, way, { list =>
+        let from = if start.len() == order * channels && channels > 1 { finals.len() * order } else { 0 }
+        let (state, ys) = (Vec.new<Z>(), no_values())
+        for i in 0..order { state.push(if from + i < start.len() { start[from + i] } else { z(0.0) }) }
+        for v in list {
+            let x = number_of(v, "filter")?
+            let y = za(zm(b[0], x), if order > 0 { state[0] } else { z(0.0) })
+            for i in 0..order { state[i] = zs(za(if i + 1 < order { state[i + 1] } else { z(0.0) }, zm(b[i + 1], x)), zm(a[i + 1], y)) }
+            ys.push(from_z(y))
+        }
+        finals.push(state)
+        ys
+    })?
+    let ends = from_columns(finals)
+    many(count, [out, if way == 1 { ends } else { flip_table(ends, false)? }].to_vec())
+}
+
+struct PoleGroup { pole: Z, copies: u64 }
+fn residues(args: Vec<Val>, count: u64) -> Val fails { ExportProblem } {
+    let (num, all) = (zs_of(args[0], "residue")?, zs_of(args[1], "residue")?)
+    let from: u64 = 0
+    while from < all.len() && zabs(all[from]) == 0.0 { from += 1 }
+    if from == all.len() { fail problem("Denominator must be nonzero") }
+    let den = all.slice(from, all.len())
+    let (direct, rest) = z_divided(num, den)
+    if den.len() == 1 { return many(count, [empty_array(), empty_array(), z_row(direct)].to_vec()) }
+    let groups = Vec.new<PoleGroup>()
+    for p in root_list(den)? {
+        let known = false
+        for i in 0..groups.len() {
+            let g = groups[i].pole
+            if known || !(zabs(zs(p, g)) <= 2e-5 * std.f64.max(1.0, std.f64.max(zabs(p), zabs(g)))) { continue }
+            groups[i] = PoleGroup { pole: zd(za(zscale(g, groups[i].copies.to_f64()), p), z((groups[i].copies + 1).to_f64())), copies: groups[i].copies + 1 }
+            known = true
+        }
+        if !known { groups.push(PoleGroup { pole: p, copies: 1 }) }
+    }
+    let n = den.len() - 1
+    let (basis, poles, c) = (zmat(n, n), Vec.new<Z>(), 0u64)
+    for g in groups {
+        let p = den.clone()
+        for i in 0..g.copies {
+            let (q, _) = z_divided(p, [z(1.0), zneg(g.pole)].to_vec())
+            p = q
+            for j in 0..p.len() { put_at(mut basis, n - p.len() + j, c, p[j]) }
+            poles.push(g.pole)
+            c += 1
+        }
+    }
+    let left = rest.slice(direct.len(), rest.len())
+    let right = zmat(n, 1)
+    for j in 0..left.len() { put_at(mut right, n - left.len() + j, 0, left[j]) }
+    many(count, [mat_val(mat_solve_lu(basis, right)?), z_column(poles), z_row(direct)].to_vec())
+}
+
+// ── Whole numbers ──
+
+fn magic_square(size: f64) -> Val fails { ExportProblem } {
+    let whole_size = std.f64.floor(size)
+    if !(whole_size >= 1.0) { return empty_array() }
+    check_size(whole_size, whole_size)?
+    let n = whole_size.to_u64()
+    if n == 2 { return array_of(2, 2, nums([1.0f64, 3.0, 4.0, 2.0].to_vec())) }
+    let out = Vec.filled<u64>(n * n, 0)
+    if n % 2 == 1 { for r in 0..n { for c in 0..n { out[r * n + c] = n * ((r + c + (n + 1) / 2) % n) + (r + 2 * c + 1) % n + 1 } } }
+    else if n % 4 == 0 { for r in 0..n { for c in 0..n { let v = n * r + c + 1; out[r * n + c] = if r % 4 == c % 4 || r % 4 + c % 4 == 3 { n * n + 1 - v } else { v } } } }
+    else {
+        let half = n / 2
+        let (k, block, seed) = ((half - 1) / 2, half * half, reals(flip_table(magic_square(half.to_f64())?, false)?)?)
+        for r in 0..half { for c in 0..half {
+            let v = seed[r * half + c].to_u64()
+            out[r * n + c] = v
+            out[r * n + c + half] = v + 2 * block
+            out[(r + half) * n + c] = v + 3 * block
+            out[(r + half) * n + c + half] = v + block
+        } }
+        for r in 0..half { for c in 0..n { if (c < k && !(r == k && c == 0)) || (r == k && c == k) || c > n - k { out.swap(r * n + c, (r + half) * n + c) } } }
+    }
+    let list = no_values()
+    for v in out { list.push(whole(v)) }
+    array_of(n, n, list)
+}
+
+fn chosen_ways(n: f64, k: f64) -> f64 fails { ExportProblem } {
+    if !is_whole(n) || n < 0.0 { fail problem("Positive integer value expected in function combinations") }
+    if k > n { fail problem("k must be less than or equal to n") }
+    let (out, least) = (1.0f64, std.f64.min(k, n - k))
+    let i = 1.0f64
+    while i <= least && std.f64.is_finite(out) { out = out * (n - least + i) / i; i += 1.0 }
+    if out < 9007199254740992.0 { std.f64.floor(out + 0.5) } else { out }
+}
+fn selections(v: Val, size: Val) -> Val fails { ExportProblem } {
+    let k = real_scalar(size)?
+    if !safe_whole(k) || k < 0.0 { fail problem("Selection size must be a nonnegative integer") }
+    let values = flat(v)
+    if values.len() == 1 { return .Num(chosen_ways(real_of(values[0])?, k)?) }
+    let n = values.len()
+    if k > n.to_f64() { return empty_array() }
+    let ways = chosen_ways(n.to_f64(), k)?
+    check_size(ways, k)?
+    let (take, out, at) = (k.to_u64(), no_values(), Vec.new<u64>())
+    for i in 0..take { at.push(i) }
+    if take == 0 { return table(Kind.Array, 1, 0, out) }
+    while true {
+        for i in at { out.push(values[i].clone()) }
+        let i = take
+        while i > 0 && at[i - 1] == n - take + i - 1 { i -= 1 }
+        if i == 0 { break }
+        at[i - 1] += 1
+        for j in i..take { at[j] = at[j - 1] + 1 }
+    }
+    array_of(out.len() / take, take, out)
+}
+
+fn primes_to(limit: Val) -> Val fails { ExportProblem } {
+    let top = std.f64.floor(real_scalar(limit)?)
+    if !safe_whole(top) || top > 1e7 { fail problem("Prime limit must be finite and at most 10000000") }
+    let out = no_values()
+    if top < 2.0 { return row_of(out) }
+    let n = top.to_u64()
+    let sieve = Vec.filled<bool>(n + 1, false)
+    for i in 2..(n + 1) { if !sieve[i] { out.push(whole(i)); let j = i * i; while j <= n { sieve[j] = true; j += i } } }
+    check_counts(1, out.len())?
+    row_of(out)
+}
+fn is_prime(x: f64) -> bool {
+    if !safe_whole(x) || x < 2.0 { return false }
+    let n = x.to_u64()
+    if n < 4 { return true }
+    if n % 2 == 0 || n % 3 == 0 { return false }
+    let d: u64 = 5
+    while d * d <= n { if n % d == 0 || n % (d + 2) == 0 { return false }; d += 6 }
+    true
+}
+
+fn kind_of_pair(a: Val, b: Val) -> Kind { if a is .Table(g) { if typed_kind(g.kind) { return g.kind } }; if b is .Table(g) { if typed_kind(g.kind) { return g.kind } }; Kind.Array }
+fn kept_kind(a: Val, b: Val, v: Val) -> Val fails { ExportProblem } { let k = kind_of_pair(a, b); if k == Kind.Array { v.clone() } else { cast(k, v)? } }
+fn bit_operation(name: str, a: Val, b: Val) -> Val fails { ExportProblem } {
+    let k = if a is .Table(g) { g.kind } else { Kind.Array }
+    let width = if typed_kind(k) { type_bits(k) } else { 53 }
+    let made = paired(a, b, name)?
+    if name != "bitshift" { return kept_kind(a, b, made)? }
+    let signed_kind = k == Kind.Int8 || k == Kind.Int16 || k == Kind.Int32
+    let size = js_pow(2.0, width.to_f64())
+    let fitted_value = on_reals(made, { x => let low = x - size * std.f64.floor(x / size); if signed_kind && low >= size / 2.0 { low - size } else { low } })?
+    kept_kind(a, b, fitted_value)?
+}
+fn bit_answer(op: str, p: f64, q: f64) -> f64 fails { ExportProblem } {
+    if !safe_whole(p) || !safe_whole(q) { fail problem("Expected integer operands") }
+    let (x, y) = (p.to_i64(), q.to_i64())
+    match op {
+        "bitand" => (x & y).to_f64(), "bitor" => (x | y).to_f64(), "bitxor" => (x ^ y).to_f64(),
+        // The caller keeps the low bits, so only those that fit the widest type matter here.
+        _ => if q >= 53.0 { 0.0 } else if q >= 0.0 { let top = js_pow(2.0, 53.0 - q); (p - top * std.f64.floor(p / top)) * js_pow(2.0, q) } else { std.f64.floor(p / js_pow(2.0, std.f64.min(0.0 - q, 1000.0))) }
+    }
+}
+
+// ── Transfer functions ──
+
+fn cut_zeros(p: Vec<f64>) -> Vec<f64> { let from: u64 = 0; while from + 1 < p.len() && p[from] == 0.0 { from += 1 }; p.slice(from, p.len()) }
+const TRANSFER_PROBLEM: str = "Transfer functions require finite real coefficient vectors and a nonzero denominator"
+fn made_transfer(num: Vec<f64>, den: Vec<f64>) -> Transfer fails { ExportProblem } {
+    let (p, q) = (cut_zeros(num), cut_zeros(den))
+    let good = !p.is_empty() && !q.is_empty() && q[0] != 0.0
+    for x in p { good = good && std.f64.is_finite(x) }
+    for x in q { good = good && std.f64.is_finite(x) }
+    if !good { fail problem(TRANSFER_PROBLEM) }
+    Transfer { num: p, den: q }
+}
+fn transfer_from(num: Val, den: Val) -> Transfer fails { ExportProblem } {
+    if !vector_shape(num) || !vector_shape(den) { fail problem(TRANSFER_PROBLEM) }
+    made_transfer(reals(num) catch { _ => fail problem(TRANSFER_PROBLEM) }, reals(den) catch { _ => fail problem(TRANSFER_PROBLEM) })?
+}
+fn as_transfer(v: Val) -> Transfer fails { ExportProblem } { if v is .Tf(t) { t.clone() } else { made_transfer([real_scalar(v)?].to_vec(), [1.0f64].to_vec())? } }
+fn added(p: Vec<f64>, q: Vec<f64>, k: f64) -> Vec<f64> {
+    let n = std.num.max(p.len(), q.len())
+    let out = Vec.filled<f64>(n, 0.0)
+    for i in 0..p.len() { out[n - p.len() + i] += p[i] }
+    for i in 0..q.len() { out[n - q.len() + i] += k * q[i] }
+    out
+}
+fn as_zs(p: Vec<f64>) -> Vec<Z> { let out = Vec.new<Z>(); for x in p { out.push(z(x)) }; out }
+
+fn tf_function(name: str, args: Vec<Val>) -> Val fails { ExportProblem } {
+    if name == "tf" { return .Tf(transfer_from(args[0], args[1])?) }
+    let a = as_transfer(args[0])?
+    match name {
+        "pole" => z_column(root_list(as_zs(a.den))?), "zero" => z_column(root_list(as_zs(a.num))?),
+        "dcgain" => {
+            let (p, q) = (a.num.len(), a.den.len())
+            while p > 1 && q > 1 && a.num[p - 1] == 0.0 && a.den[q - 1] == 0.0 { p -= 1; q -= 1 }
+            let nothing = true
+            for i in 0..p { nothing = nothing && a.num[i] == 0.0 }
+            .Num(if nothing { 0.0 } else { a.num[p - 1] / a.den[q - 1] })
+        },
+        _ => {
+            let b = if name == "feedback" && args[1] is .Nothing { Transfer { num: [1.0f64].to_vec(), den: [1.0f64].to_vec() } } else { as_transfer(args[1])? }
+            if name == "series" { return .Tf(made_transfer(poly_mul(a.num, b.num), poly_mul(a.den, b.den))?) }
+            if name == "parallel" { return .Tf(made_transfer(added(poly_mul(a.num, b.den), poly_mul(b.num, a.den), 1.0), poly_mul(a.den, b.den))?) }
+            let sign = real_or(args[2], -1.0)?
+            if sign != 1.0 && sign != -1.0 { fail problem("Feedback sign must be +1 or -1") }
+            .Tf(made_transfer(poly_mul(a.num, b.den), added(poly_mul(a.den, b.den), poly_mul(a.num, b.num), 0.0 - sign))?)
+        }
+    }
+}
+
+fn maths_function(name: str, args: Vec<Val>, given: u64, count: u64) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    let b: view Val = args[1]
+    match name {
+        "pi" => .Num(std.f64.PI), "e" => .Num(std.f64.exp(1.0)), "Inf" => .Num(std.f64.INFINITY), "NaN" => .Num(std.f64.NAN),
+        "i" => .Com(0.0, 1.0), "j" => .Com(0.0, 1.0),
+        "eps" => { let x = std.f64.abs(real_or(a, 1.0)?); .Num(2.220446049250313e-16 * js_pow(2.0, std.f64.floor(std.f64.log2(if x == 0.0 || x != x { 1.0 } else { x })))) },
+        "norm" => .Num(norm_of(a, b)?), "det" => from_z(mat_det(mat_of(a, name)?)?), "inv" => mat_val(mat_inv(mat_of(a, name)?)?), "pinv" => mat_val(mat_pinv(mat_of(a, name)?)?),
+        "rank" => { let (_, pivots) = echelon(mat_of(a, name)?); whole(pivots.len()) },
+        "null" => null_space(a)?,
+        "chol" => {
+            let x = mat_of(a, name)?
+            if x.m != x.n { fail problem("Matrix must be square") }
+            let r = zmat(x.n, x.n)
+            for i in 0..x.n { for j in i..x.n {
+                let v = e_at(x, i, j)
+                for k in 0..i { v = zs(v, zm(zconj(e_at(r, k, i)), e_at(r, k, j))) }
+                if i == j && !(v.re > 0.0) { fail problem("Matrix must be positive definite") }
+                put_at(mut r, i, j, if i == j { z(std.f64.sqrt(v.re)) } else { zd(v, e_at(r, i, i)) })
+            } }
+            mat_val(r)
+        },
+        "kron" => {
+            let (x, y) = (mat_of(a, name)?, mat_of(b, name)?)
+            check_counts(x.m * y.m, x.n * y.n)?
+            let out = zmat(x.m * y.m, x.n * y.n)
+            for r in 0..out.m { for c in 0..out.n { put_at(mut out, r, c, zm(e_at(x, r / y.m, c / y.n), e_at(y, r % y.m, c % y.n))) } }
+            mat_val(out)
+        },
+        "dot" => {
+            if vector_shape(a) && vector_shape(b) {
+                let (x, y) = (zs_of(a, name)?, zs_of(b, name)?)
+                if x.len() != y.len() { fail problem("Vectors must have equal length (${x.len()} != ${y.len()})") }
+                return from_z(z_dot(x, y))
+            }
+            let s = paired(on_entries(a, { x => from_z(zconj(number_of(x, name)?)) })?, b, "*")?
+            by_slices(s, direction_of(s, .Nothing)?, { list => reduced("sum", list, false)? })?
+        },
+        "cross" => {
+            if vector_shape(a) && vector_shape(b) { let v = cross_of(zs_of(a, name)?, zs_of(b, name)?)?; return if rows_in(a) == 1 { z_row(v) } else { z_column(v) } }
+            let same = rows_in(a) == rows_in(b) && cols_in(a) == cols_in(b)
+            if !same || (rows_in(a) != 3 && cols_in(a) != 3) { fail problem("Cross product requires a dimension of length three") }
+            let down = rows_in(a) == 3
+            let (x, y) = (turned(mat_of(a, name)?, false), turned(mat_of(b, name)?, false))
+            if !down { x = turned(x, false); y = turned(y, false) }
+            let out = zmat(x.m, 3)
+            for r in 0..x.m { let v = cross_of(x.d.slice(r * 3, r * 3 + 3), y.d.slice(r * 3, r * 3 + 3))?; for c in 0..3 { put_at(mut out, r, c, v[c]) } }
+            mat_val(if down { turned(out, false) } else { out })
+        },
+        "mldivide" => left_solve(a, b)?, "mrdivide" => combined("/", a, b)?,
+        "polyfit" => fitted(a, b, args[2])?,
+        "polyval" => { let p = zs_of(a, name)?; on_entries(b, { x => from_z(horner_at(p, number_of(x, name)?)) })? },
+        "roots" => z_column(root_list(zs_of(a, name)?)?),
+        "poly" => { let p = [z(1.0)].to_vec(); for x in zs_of(a, name)? { p = z_conv(p, [z(1.0), zneg(x)].to_vec()) }; z_row(p) },
+        "conv" => { let v = z_conv(zs_of(a, name)?, zs_of(b, name)?); if cols_in(a) == 1 && cols_in(b) == 1 { z_column(v) } else { z_row(v) } },
+        "deconv" => {
+            let (x, y) = (zs_of(a, name)?, zs_of(b, name)?)
+            if y.is_empty() || zabs(y[0]) == 0.0 { fail problem("Invalid divisor polynomial") }
+            let (q, r) = z_divided(x, y)
+            many(count, [z_row(q), z_row(r)].to_vec())
+        },
+        "interp1" => interpolated(args)?,
+        "cumtrapz" => if b is .Nothing { running_area(b, a, direction_of(a, args[2])?)? } else { running_area(a, b, direction_of(b, args[2])?)? },
+        "trapz" => {
+            let y: view Val = if b is .Nothing { a } else { b }
+            let way = direction_of(y, args[2])?
+            let area = if b is .Nothing { running_area(.Nothing, y, way)? } else { running_area(a, y, way)? }
+            by_slices(area, way, { list => [if list.is_empty() { Val.Num(0.0) } else { list[list.len() - 1].clone() }].to_vec() })
+        },
+        "diff" => {
+            let (v, way) = (a.to_owned(), direction_of(a, args[2])?)
+            for k in 0..whole_count(b, 1)? { v = by_slices(v, way, { list => let out = no_values(); for i in 1..list.len() { out.push(from_z(zs(number_of(list[i], name)?, number_of(list[i - 1], name)?))) }; out })? }
+            v
+        },
+        "eig" => {
+            let e = mat_eigen(mat_of(a, name)?, count > 1)?
+            if count <= 1 { return z_column(e.values) }
+            let d = zmat(e.values.len(), e.values.len())
+            for i in 0..d.n { put_at(mut d, i, i, e.values[i]) }
+            .Multi([from_columns(e.vectors), mat_val(d)].to_vec())
+        },
+        "lu" => {
+            let f = mat_lup(mat_of(a, name)?)
+            let (left, p) = (f.l.clone(), zmat(f.p.len(), f.p.len()))
+            for i in 0..f.p.len() { put_at(mut p, i, f.p[i], z(1.0)); if count < 3 { for c in 0..f.l.n { put_at(mut left, f.p[i], c, e_at(f.l, i, c)) } } }
+            many(count, [mat_val(left), mat_val(f.u), mat_val(p)].to_vec())
+        },
+        "qr" => { let (q, r) = mat_qr(mat_of(a, name)?); if count > 1 { .Multi([mat_val(q), mat_val(r)].to_vec()) } else { mat_val(r) } },
+        "fft" => fourier(args, false)?, "ifft" => fourier(args, true)?,
+        "magic" => magic_square(number_of(flat(a)[0], name)?.re)?,
+        "svd" => {
+            let x = mat_of(a, name)?
+            let s = singular_values(x)?
+            if count <= 1 { return num_column(s.sigma) }
+            let k = s.sigma.len()
+            let short = words_of(b) == "econ" || words_of(b) == "0"
+            let d = zmat(if short { k } else { x.m }, if short { k } else { x.n })
+            for i in 0..k { put_at(mut d, i, i, z(s.sigma[i])) }
+            many(count, [from_columns(if short { s.left.slice(0, k) } else { s.left }), mat_val(d), from_columns(if short { s.right.slice(0, k) } else { s.right })].to_vec())
+        },
+        "orth" => {
+            let s = singular_values(mat_of(a, name)?)?
+            let least = if b is .Nothing { std.num.max(rows_in(a), cols_in(a)).to_f64() * 2.220446049250313e-16 * (if s.sigma.is_empty() { 0.0 } else { s.sigma[0] }) } else { real_of(b)? }
+            let kept = Vec.new<Vec<Z>>()
+            for i in 0..std.num.min(s.left.len(), s.sigma.len()) { if s.sigma[i] > least { kept.push(s.left[i].clone()) } }
+            if kept.is_empty() { table(Kind.Array, rows_in(a), 0, no_values()) } else { from_columns(kept) }
+        },
+        "cond" => {
+            let x = mat_of(a, name)?
+            let p = if b is .Nothing { "2" } else if b is .Num(v) { number_words(v) } else { words_of(b) }
+            if p == "2" { let s = singular_values(x)?.sigma; if s.is_empty() { return .Num(0.0) }; let c = s[0] / s[s.len() - 1]; return .Num(if c > 0.0 { c } else { std.f64.INFINITY }) }
+            if p == "Inf" { p = "Infinity" }
+            if p != "1" && p != "Infinity" && p != "fro" { fail problem("Unsupported condition-number norm") }
+            let y = mat_inv(x) catch { _ => return .Num(std.f64.INFINITY) }
+            .Num(if p == "fro" { z_size(x.d) * z_size(y.d) } else { slice_norm(x, p == "1") * slice_norm(y, p == "1") })
+        },
+        "gradient" => {
+            let h = if b is .Nothing { [1.0f64].to_vec() } else { reals(b)? }
+            let k = if args[2] is .Nothing { h.clone() } else { reals(args[2])? }
+            let (m, n) = (rows_in(a), cols_in(a))
+            if vector_shape(a) { return many(count, [by_slices(a, direction_of(a, .Nothing)?, { list => slope_of(list, h)? })?, array_of(m, n, Vec.filled<Val>(m * n, .Num(0.0)))].to_vec()) }
+            many(count, [by_slices(a, 2, { list => slope_of(list, h)? })?, by_slices(a, 1, { list => slope_of(list, k)? })?].to_vec())
+        },
+        "filter" => filtered_signal(args, count)?, "residue" => residues(args, count)?,
+        "expm" => { let x = mat_of(a, name)?; if x.m != x.n { fail problem("Matrix must be square") }; if x.m == 0 { empty_array() } else { mat_val(mat_expm(x)?) } },
+        "deg2rad" => on_reals(a, { x => x * (std.f64.PI / 180.0) })?, "rad2deg" => on_reals(a, { x => x * (180.0 / std.f64.PI) })?,
+        "factorial" => on_reals(a, { x =>
+            if !(x >= 0.0) || !is_whole(x) { fail problem("Expected nonnegative integer values") }
+            if x > 170.0 { return std.f64.INFINITY }
+            let p = 1.0f64
+            for i in 2..(x.to_u64() + 1) { p *= i.to_f64() }
+            p
+        })?,
+        "nchoosek" => selections(a, b)?, "primes" => primes_to(a)?,
+        "isprime" => on_entries(a, { x => .Bool(if x is .Num(v) { is_prime(v) } else { false }) }),
+        "heaviside" => on_reals(a, { x => if x != x { x } else if x < 0.0 { 0.0 } else if x > 0.0 { 1.0 } else { 0.5 } })?,
+        "sinc" => on_reals(a, { x => if x == 0.0 { 1.0 } else if is_whole(x) { 0.0 } else { std.f64.sin(std.f64.PI * x) / (std.f64.PI * x) } })?,
+        "sawtooth" => paired(a, or_value(b, .Num(1.0)), name)?, "square" => paired(a, or_value(b, .Num(50.0)), name)?,
+        "idivide" => {
+            let mode = if args[2] is .Nothing { "fix" } else { words_of(args[2]) }
+            if !in_list(" fix floor ceil round ", mode) { fail problem("Invalid integer division rounding mode") }
+            kept_kind(a, b, on_reals(paired(a, b, "/")?, { x => match mode { "fix" => std.f64.trunc(x), "floor" => std.f64.floor(x), "ceil" => std.f64.ceil(x), _ => away_round(x) } })?)?
+        },
+        "bitand" => bit_operation(name, a, b)?, "bitor" => bit_operation(name, a, b)?, "bitxor" => bit_operation(name, a, b)?, "bitshift" => bit_operation(name, a, b)?,
+        "atan2" => paired(a, b, name)?, "mod" => paired(a, b, name)?, "rem" => paired(a, b, name)?, "nthroot" => paired(a, b, name)?, "hypot" => paired(a, b, name)?, "gcd" => paired(a, b, name)?, "lcm" => paired(a, b, name)?,
+        _ => tf_function(name, args)?
+    }
+}
+
+fn fourier(args: Vec<Val>, back: bool) -> Val fails { ExportProblem } {
+    let a: view Val = args[0]
+    let size: Option<u64> = if args[1] is .Nothing || count_in(args[1]) == 0 { .None } else { .Some(whole_count(args[1], 0)?) }
+    by_slices(a, direction_of(a, args[2])?, { list =>
+        let n = size ?? list.len()
+        let x = Vec.new<Z>()
+        for k in 0..n { let v = if k < list.len() { number_of(list[k], "fft")? } else { z(0.0) }; x.push(if back { zconj(v) } else { v }) }
+        let y = transform(x)
+        if back { for k in 0..n { y[k] = zscale(zconj(y[k]), 1.0 / n.to_f64()) } }
+        z_vals(y)
+    })?
+}

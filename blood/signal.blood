@@ -1,0 +1,317 @@
+namespace planner
+
+// Signals tools: convolution, sampling and aliasing, and windowed-sinc FIR design.
+
+// Commas, semicolons and any white space separate the values.
+fn split_words(raw: str) -> Vec<str> { space_words(raw.replace(";", " ")) }
+
+fn space_words(raw: str) -> Vec<str> { spaced(raw.replace(",", " ")) }
+
+fn spaced(raw: str) -> Vec<str> {
+    let result = Vec.new<str>()
+    let plain = raw.replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\u{a0}", " ")
+    for word in plain.split(" ") { if !word.is_empty() { result.push(word.clone()) } }
+    result
+}
+
+fn sequence(params: std.json.Value, key: str, label: str) -> Vec<f64> fails { ExportProblem } {
+    let tokens = Vec.new<str>()
+    let given = value_at(params, key)
+    if given is .List { items } { for i in 0..items.len() { tokens.push(items[i].as_str() ?? "") } }
+    else {
+        let raw = read_text(params, key)
+        if raw.trim().is_empty() { fail problem("Enter at least one sample for $label.") }
+        tokens = split_words(raw)
+    }
+    if tokens.is_empty() || tokens.len() > 256 { fail problem("$label must have between 1 and 256 samples.") }
+    let result = Vec.new<f64>()
+    for i in 0..tokens.len() { result.push(tool_number(tokens[i], "$label sample ${i + 1}")?) }
+    result
+}
+
+@derive(std.Json)
+struct IndexedSample { n: i64, y: f64 }
+
+@derive(std.Json)
+struct PeakSample { n: i64, value: f64 }
+
+@derive(std.Json)
+struct Convolution {
+    mode: str
+    nx0: i64
+    nh0: i64
+    ny0: i64
+    x: Vec<f64>
+    h: Vec<f64>
+    y: Vec<f64>
+    xPoints: Vec<Vec<f64>>
+    hPoints: Vec<Vec<f64>>
+    yPoints: Vec<Vec<f64>>
+    rows: Vec<IndexedSample>
+    sumX: f64
+    sumH: f64
+    sumY: f64
+    energyX: f64
+    energyH: f64
+    energyY: f64
+    peak: PeakSample
+}
+
+fn point(x: f64, y: f64) -> Vec<f64> { [x, y].to_vec() }
+
+fn indexed_points(values: Vec<f64>, first: i64) -> Vec<Vec<f64>> {
+    let result = Vec.new<Vec<f64>>()
+    for i in 0..values.len() { result.push(point((first + i.to_i64()).to_f64(), values[i])) }
+    result
+}
+
+fn sum_of(values: Vec<f64>) -> f64 { let sum: f64 = 0.0; for v in values { sum += v }; clean_zero(sum) }
+fn energy_of(values: Vec<f64>) -> f64 { let sum: f64 = 0.0; for v in values { sum += v * v }; clean_zero(sum) }
+
+fn convolution(params: std.json.Value) -> Convolution fails { ExportProblem } {
+    let mode = plain_text(given(params, "mode", "linear"))
+    if mode != "linear" && mode != "circular" { fail problem("Convolution mode must be linear or circular.") }
+    let x = sequence(params, "x", "Sequence x[n]")?
+    let h = sequence(params, "h", "Sequence h[n]")?
+    let nx0 = tool_integer(given(params, "nx0", "0"), -1000, 1000, "x[n] start index n_x0")?
+    let nh0 = tool_integer(given(params, "nh0", "0"), -1000, 1000, "h[n] start index n_h0")?
+    let circular = mode == "circular"
+    let longest = if x.len() > h.len() { x.len() } else { h.len() }
+    let size = if circular { longest } else { x.len() + h.len() - 1 }
+    let y = Vec.filled<f64>(size, 0.0)
+    for i in 0..x.len() {
+        for j in 0..h.len() { y[if circular { (i + j) % size } else { i + j }] += x[i] * h[j] }
+    }
+    let ny0: i64 = if circular { 0 } else { nx0 + nh0 }
+    let rows = Vec.new<IndexedSample>()
+    let peak = PeakSample { n: ny0, value: clean_zero(y[0]) }
+    for i in 0..size {
+        y[i] = clean_zero(y[i])
+        rows.push(IndexedSample { n: ny0 + i.to_i64(), y: y[i] })
+        if std.f64.abs(y[i]) > std.f64.abs(peak.value) { peak = PeakSample { n: ny0 + i.to_i64(), value: y[i] } }
+    }
+    Convolution {
+        mode, nx0, nh0, ny0, xPoints: indexed_points(x, nx0), hPoints: indexed_points(h, nh0), yPoints: indexed_points(y, ny0), rows,
+        sumX: sum_of(x), sumH: sum_of(h), sumY: sum_of(y), energyX: energy_of(x), energyH: energy_of(h), energyY: energy_of(y), peak, x, h, y
+    }
+}
+
+@derive(std.Json)
+struct SampleRow { n: i64, t: f64, value: f64 }
+
+@derive(std.Json)
+struct Sampling {
+    f0: f64
+    fs: f64
+    ts: f64
+    amplitude: f64
+    phaseDeg: f64
+    sampleCount: i64
+    duration: f64
+    fNyquist: f64
+    nyquistZone: f64
+    fAlias: f64
+    aliasPhaseDeg: f64
+    inverted: bool
+    isAliased: bool
+    atNyquist: bool
+    status: str
+    omegaNorm: f64
+    omegaAlias: f64
+    cyclesInWindow: f64
+    samplePoints: Vec<Vec<f64>>
+    sampleRows: Vec<SampleRow>
+    reconstructedPoints: Vec<Vec<f64>>
+    originalPoints: Option<Vec<Vec<f64>>>
+}
+
+fn cosine_curve(amplitude: f64, frequency: f64, phase: f64, duration: f64, count: i64) -> Vec<Vec<f64>> {
+    let result = Vec.new<Vec<f64>>()
+    for i in 0..count {
+        let t = if i == count - 1 { duration } else { duration * i.to_f64() / (count - 1).to_f64() }
+        result.push(point(t, clean_zero(amplitude * std.f64.cos(2.0 * std.f64.PI * frequency * t + phase))))
+    }
+    result
+}
+
+fn sampled(params: std.json.Value) -> Sampling fails { ExportProblem } {
+    let f0 = tool_positive(given(params, "signalFreq", "700"), "Signal frequency f0 (Hz)", 1e9, 1e15)?
+    let fs = tool_positive(given(params, "sampleRate", "1000"), "Sample rate fs (Hz)", 1e9, 1e15)?
+    let amplitude = tool_positive(given(params, "amplitude", "1"), "Amplitude A", 1e6, 1e15)?
+    let phase = tool_range(given(params, "phaseDeg", "0"), -360.0, 360.0, "Phase (deg)")?
+    let count = tool_integer(given(params, "sampleCount", "16"), 4, 120, "Number of samples")?
+    let nyquist = fs / 2.0
+    let folded = f0 - std.f64.floor(f0 / fs + 0.5) * fs
+    if std.f64.abs(folded) <= 1e-12 * fs { folded = 0.0 }
+    let inverted = folded < 0.0
+    let alias = std.f64.abs(folded)
+    let alias_phase = clean_zero(if inverted { 0.0 - phase } else { phase })
+    let at_nyquist = std.f64.abs(f0 - nyquist) <= 1e-12 * fs
+    let aliased = !at_nyquist && f0 > nyquist
+    let radians = phase * std.f64.PI / 180.0
+    let ts = 1.0 / fs
+    let duration = (count - 1).to_f64() * ts
+    let points = Vec.new<Vec<f64>>()
+    let rows = Vec.new<SampleRow>()
+    for n in 0..count {
+        let t = n.to_f64() * ts
+        let value = clean_zero(amplitude * std.f64.cos(2.0 * std.f64.PI * f0 * t + radians))
+        points.push(point(t, value))
+        rows.push(SampleRow { n, t, value })
+    }
+    let cycles = f0 * duration
+    let original: Option<Vec<Vec<f64>>> = .None
+    if cycles <= 30.0 { original = .Some(cosine_curve(amplitude, f0, radians, duration, if cycles > 15.0 { 601 } else { 401 })) }
+    Sampling {
+        f0, fs, ts, amplitude, phaseDeg: phase, sampleCount: count, duration, fNyquist: nyquist,
+        nyquistZone: std.f64.floor(f0 / nyquist) + 1.0, fAlias: alias, aliasPhaseDeg: alias_phase, inverted, isAliased: aliased, atNyquist: at_nyquist,
+        status: if at_nyquist { "At Nyquist rate (fs = 2 * f0, critical sampling)" } else if aliased { "Aliased (fs < 2 * f0)" }
+            else { "Sub-Nyquist (no aliasing)" },
+        omegaNorm: 2.0 * std.f64.PI * f0 / fs, omegaAlias: 2.0 * std.f64.PI * alias / fs, cyclesInWindow: cycles,
+        samplePoints: points, sampleRows: rows,
+        reconstructedPoints: cosine_curve(amplitude, alias, alias_phase * std.f64.PI / 180.0, duration, 401), originalPoints: original
+    }
+}
+
+@derive(std.Json)
+struct WindowSpec { label: str, mainLobe: str, peakSidelobeDb: f64, stopbandAttenDb: f64 }
+
+@derive(std.Json)
+struct FirDesign {
+    type: str
+    window: str
+    windowSpec: WindowSpec
+    taps: i64
+    order: i64
+    fs: f64
+    nyquist: f64
+    fc: f64
+    fc2: Option<f64>
+    groupDelaySamples: f64
+    groupDelaySeconds: f64
+    ideal: Vec<f64>
+    windowWeights: Vec<f64>
+    coefficients: Vec<f64>
+    impulsePoints: Vec<Vec<f64>>
+    magnitudePoints: Vec<Vec<f64>>
+    magnitudeDbPoints: Vec<Vec<f64>>
+    dcGain: f64
+    dcGainDb: f64
+    nyquistGain: f64
+    nyquistGainDb: f64
+    fcGainDb: f64
+    fc2GainDb: Option<f64>
+    energySum: f64
+}
+
+fn window_spec(name: str) -> Option<WindowSpec> {
+    match name {
+        "rectangular" => .Some(WindowSpec { label: "Rectangular", mainLobe: "4*pi / N", peakSidelobeDb: -13.3, stopbandAttenDb: 21.0 }),
+        "bartlett" => .Some(WindowSpec { label: "Bartlett (triangular)", mainLobe: "8*pi / N", peakSidelobeDb: -26.5, stopbandAttenDb: 25.0 }),
+        "hann" => .Some(WindowSpec { label: "Hann", mainLobe: "8*pi / N", peakSidelobeDb: -31.5, stopbandAttenDb: 44.0 }),
+        "hamming" => .Some(WindowSpec { label: "Hamming", mainLobe: "8*pi / N", peakSidelobeDb: -42.7, stopbandAttenDb: 53.0 }),
+        "blackman" => .Some(WindowSpec { label: "Blackman", mainLobe: "12*pi / N", peakSidelobeDb: -58.1, stopbandAttenDb: 74.0 }),
+        _ => .None
+    }
+}
+
+fn window_weight(name: str, x: f64) -> f64 {
+    let turn = 2.0 * std.f64.PI * x
+    match name {
+        "bartlett" => 1.0 - std.f64.abs(2.0 * x - 1.0),
+        "hann" => 0.5 * (1.0 - std.f64.cos(turn)),
+        "hamming" => 0.54 - 0.46 * std.f64.cos(turn),
+        "blackman" => 0.42 - 0.5 * std.f64.cos(turn) + 0.08 * std.f64.cos(2.0 * turn),
+        _ => 1.0
+    }
+}
+
+fn lowpass_tap(m: f64, wc: f64) -> f64 { if m == 0.0 { wc / std.f64.PI } else { std.f64.sin(wc * m) / (std.f64.PI * m) } }
+
+fn fir_magnitude(taps: Vec<f64>, omega: f64) -> f64 {
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    for n in 0..taps.len() {
+        let angle = omega * n.to_f64()
+        re += taps[n] * std.f64.cos(angle)
+        im -= taps[n] * std.f64.sin(angle)
+    }
+    std.f64.hypot(re, im)
+}
+
+fn gain_db(magnitude: f64) -> f64 { if magnitude > 1e-6 { 20.0 * std.f64.log10(magnitude) } else { -120.0 } }
+
+fn fir_filter(params: std.json.Value) -> FirDesign fails { ExportProblem } {
+    let kind = plain_text(given(params, "type", "lowpass"))
+    if !["lowpass", "highpass", "bandpass", "bandstop"].to_vec().contains(kind) {
+        fail problem("Filter type must be lowpass, highpass, bandpass, or bandstop.")
+    }
+    let window = plain_text(given(params, "window", "hamming"))
+    let .Some(spec) = window_spec(window) else {
+        fail problem("Choose a supported window function (rectangular, bartlett, hann, hamming, or blackman).")
+    }
+    let taps = tool_integer(given(params, "taps", "31"), 3, 201, "Number of taps N")?
+    if (kind == "highpass" || kind == "bandstop") && taps % 2 == 0 {
+        fail problem("High-pass and band-stop linear-phase FIR filters require an odd number of taps N (Type I).")
+    }
+    let fs = tool_positive(given(params, "fs", "1000"), "Sample rate fs (Hz)", 1e12, 1e15)?
+    let nyquist = fs / 2.0
+    let fc = tool_positive(given(params, "fc", "200"), "Cutoff frequency fc (Hz)", nyquist, 1e15)?
+    if fc >= nyquist { fail problem("Cutoff frequency fc must be strictly less than Nyquist (fs / 2 = ${number_words(nyquist)} Hz).") }
+    let banded = kind == "bandpass" || kind == "bandstop"
+    let fc2 = if banded { tool_positive(given(params, "fc2", "350"), "Upper cutoff frequency fc2 (Hz)", nyquist, 1e15)? } else { 0.0 }
+    if banded && !(fc2 > fc && fc2 < nyquist) { fail problem("Upper cutoff frequency fc2 must satisfy fc < fc2 < fs / 2.") }
+    let order = taps - 1
+    let half = order.to_f64() / 2.0
+    let wc1 = 2.0 * std.f64.PI * fc / fs
+    let wc2 = 2.0 * std.f64.PI * fc2 / fs
+    let ideal = Vec.new<f64>()
+    let weights = Vec.new<f64>()
+    let coefficients = Vec.new<f64>()
+    for n in 0..taps {
+        let m = n.to_f64() - half
+        let base = if banded { lowpass_tap(m, wc2) - lowpass_tap(m, wc1) } else { lowpass_tap(m, wc1) }
+        let tap = if kind == "highpass" || kind == "bandstop" { (if m == 0.0 { 1.0 } else { 0.0 }) - base } else { base }
+        let weight = window_weight(window, n.to_f64() / order.to_f64())
+        ideal.push(clean_zero(tap))
+        weights.push(clean_zero(weight))
+        coefficients.push(clean_zero(tap * weight))
+    }
+    let magnitudes = Vec.new<Vec<f64>>()
+    let decibels = Vec.new<Vec<f64>>()
+    for i in 0..257 {
+        let f = nyquist * i.to_f64() / 256.0
+        let magnitude = fir_magnitude(coefficients, 2.0 * std.f64.PI * f / fs)
+        let db = gain_db(magnitude)
+        magnitudes.push(point(f, magnitude))
+        decibels.push(point(f, if db > -100.0 { db } else { -100.0 }))
+    }
+    let dc = fir_magnitude(coefficients, 0.0)
+    let top = fir_magnitude(coefficients, std.f64.PI)
+    FirDesign {
+        type: kind, window, windowSpec: spec.clone(), taps, order, fs, nyquist, fc, fc2: if banded { .Some(fc2) } else { .None },
+        groupDelaySamples: half, groupDelaySeconds: half / fs, ideal, windowWeights: weights,
+        impulsePoints: indexed_points(coefficients, 0), magnitudePoints: magnitudes, magnitudeDbPoints: decibels,
+        dcGain: dc, dcGainDb: gain_db(dc), nyquistGain: top, nyquistGainDb: gain_db(top), fcGainDb: gain_db(fir_magnitude(coefficients, wc1)),
+        fc2GainDb: if banded { .Some(gain_db(fir_magnitude(coefficients, wc2))) } else { .None }, energySum: energy_of(coefficients), coefficients
+    }
+}
+
+fn signal_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    match read_text(root, "op") {
+        "convolve" => std.json.encode(convolution(params)?),
+        "sampling" => std.json.encode(sampled(params)?),
+        _ => std.json.encode(fir_filter(params)?)
+    }
+}
+
+@export("signal_tool")
+pub fn signal_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = signal_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

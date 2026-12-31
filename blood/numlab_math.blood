@@ -1,0 +1,700 @@
+namespace planner
+
+// Arithmetic and matrix methods of the Numeric Lab, for real and complex entries.
+// Two numbers count as equal when they agree to about twelve digits.
+
+struct Mat { m: u64, n: u64, d: Vec<Z> }
+
+fn za(a: Z, b: Z) -> Z { Z { re: a.re + b.re, im: a.im + b.im, c: a.c || b.c } }
+fn zs(a: Z, b: Z) -> Z { Z { re: a.re - b.re, im: a.im - b.im, c: a.c || b.c } }
+fn zm(a: Z, b: Z) -> Z {
+    if !a.c && !b.c { return z(a.re * b.re) }
+    if b.im == 0.0 { return zc(a.re * b.re, a.im * b.re) }
+    if a.im == 0.0 { return zc(a.re * b.re, a.re * b.im) }
+    zc(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+fn zd(a: Z, b: Z) -> Z {
+    if !a.c && !b.c { return z(a.re / b.re) }
+    if b.im == 0.0 {
+        if b.re == 0.0 { return if a.re == 0.0 && a.im == 0.0 { zc(std.f64.NAN, std.f64.NAN) } else { zc(std.f64.INFINITY, std.f64.INFINITY) } }
+        return zc(a.re / b.re, a.im / b.re)
+    }
+    if std.f64.abs(b.re) < std.f64.abs(b.im) { let x = b.re / b.im; let t = b.re * x + b.im; return zc((a.re * x + a.im) / t, (a.im * x - a.re) / t) }
+    let x = b.im / b.re
+    let t = b.im * x + b.re
+    zc((a.re + a.im * x) / t, (a.im - a.re * x) / t)
+}
+fn zneg(a: Z) -> Z { Z { re: -a.re, im: -a.im, c: a.c } }
+fn zconj(a: Z) -> Z { Z { re: a.re, im: -a.im, c: a.c } }
+fn zabs(a: Z) -> f64 { if a.c { std.f64.hypot(a.re, a.im) } else { std.f64.abs(a.re) } }
+fn zscale(a: Z, k: f64) -> Z { Z { re: a.re * k, im: a.im * k, c: a.c } }
+fn zero_z(a: Z) -> bool { near(a.re, 0.0) && near(a.im, 0.0) }
+fn zarg(a: Z) -> f64 { std.f64.atan2(a.im, a.re) }
+fn zexp(a: Z) -> Z { let r = std.f64.exp(a.re); if a.c { zc(r * std.f64.cos(a.im), r * std.f64.sin(a.im)) } else { z(r) } }
+fn zlog(a: Z) -> Z { if !a.c && !(a.re < 0.0) { z(std.f64.ln(a.re)) } else { zc(std.f64.ln(zabs(a)), zarg(a)) } }
+fn zsqrt(a: Z) -> Z {
+    if !a.c { return if a.re < 0.0 { zc(0.0, std.f64.sqrt(0.0 - a.re)) } else { z(std.f64.sqrt(a.re)) } }
+    if a.im == 0.0 { return if a.re >= 0.0 { zc(std.f64.sqrt(a.re), 0.0) } else { zc(0.0, std.f64.sqrt(0.0 - a.re)) } }
+    let big = std.f64.sqrt(0.5 * (zabs(a) + std.f64.abs(a.re)))
+    let small = std.f64.abs(a.im) / (2.0 * big)
+    if a.re >= 0.0 { zc(big, if a.im < 0.0 { 0.0 - small } else { small }) } else { zc(small, if a.im < 0.0 { 0.0 - big } else { big }) }
+}
+fn zpow(a: Z, b: Z) -> Z {
+    if !a.c && !b.c && (is_whole(b.re) || a.re >= 0.0 || a.re != a.re) { return z(js_pow(a.re, b.re)) }
+    if b.re == 0.0 && b.im == 0.0 { return zc(1.0, 0.0) }
+    if b.im == 0.0 {
+        if a.im == 0.0 && a.re > 0.0 { return zc(js_pow(a.re, b.re), 0.0) }
+        if a.re == 0.0 && is_whole(b.re) {
+            let p = js_pow(a.im, b.re)
+            let turn = b.re - 4.0 * std.f64.floor(b.re / 4.0)
+            return if turn == 0.0 { zc(p, 0.0) } else if turn == 1.0 { zc(0.0, p) } else if turn == 2.0 { zc(0.0 - p, 0.0) } else { zc(0.0, 0.0 - p) }
+        }
+    }
+    if a.re == 0.0 && a.im == 0.0 { return if b.re > 0.0 { zc(0.0, 0.0) } else { zc(std.f64.NAN, std.f64.NAN) } }
+    let (angle, size) = (zarg(a), std.f64.ln(zabs(a)))
+    zexp(zc(b.re * size - b.im * angle, b.im * size + b.re * angle))
+}
+fn js_pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 { return 1.0 }
+    if y == 2.0 { return x * x }
+    if y != y || (std.f64.abs(x) == 1.0 && !std.f64.is_finite(y)) { return std.f64.NAN }
+    std.f64.pow(x, y)
+}
+
+// Rounds the number as it is written in decimals, so 2.675 to two places is 2.68.
+fn round_places(x: f64, places: u64) -> f64 {
+    let size = std.f64.abs(x)
+    if !std.f64.is_finite(x) || is_whole(x) { return x }
+    if places == 0 {
+        let part = size - std.f64.floor(size)
+        if std.f64.abs(part - 0.5) > 1e-9 { return if x < 0.0 { 0.0 - std.f64.floor(size + 0.5) } else { std.f64.floor(size + 0.5) } }
+    }
+    let words = number_words(size)
+    let power: i64 = 0
+    if text_place(words, "e", 0) is .Some(at) { power = std.num.parse_i64(words[(at + 1)..words.len()].clone().replace("+", "")) ?? 0; words = words[0..at].clone() }
+    let point = text_place(words, ".", 0) ?? words.len()
+    let digits = "0${words.replace(".", "")}"
+    let keep = point.to_i64() + 1 + power + places.to_i64()
+    if keep <= 0 { return 0.0 }
+    if keep.to_u64() >= digits.len() { return x }
+    let cut = keep.to_u64()
+    let up = digits.byte(cut) >= 53
+    let whole = std.num.parse_f64(digits[0..cut].clone()) ?? 0.0
+    if whole >= 9007199254740991.0 { return x }
+    let result = std.num.parse_f64("${number_words(whole + if up { 1.0 } else { 0.0 })}e-$places") ?? size
+    if x < 0.0 { 0.0 - result } else { result }
+}
+fn near_round(x: f64, places: u64) -> f64 {
+    if places >= 12 { return round_places(x, places) }
+    let close = round_places(x, 12)
+    round_places(if near(x, close) { close } else { x }, places)
+}
+fn near_floor(x: f64) -> f64 {
+    let (f, r) = (std.f64.floor(x), near_round(x, 0))
+    if f != r && near(x, r) && !near(x, f) { r } else { f }
+}
+fn near_ceil(x: f64) -> f64 { 0.0 - near_floor(0.0 - x) }
+
+fn places_of(v: Val) -> Option<u64> fails { ExportProblem } {
+    if is_absent(v) { return .None }
+    let n = real_of(v)?
+    if !is_whole(n) || n < 0.0 || n > 15.0 { fail problem("Number of decimals in function round must be an integer from 0 to 15 inclusive") }
+    .Some(n.to_u64())
+}
+
+fn z_part(name: str, x: f64, places: Option<u64>) -> f64 {
+    if name == "round" { return near_round(x, places ?? 0) }
+    let shift = js_pow(10.0, (places ?? 0).to_f64())
+    let y = x * shift
+    (if name == "floor" || (name == "fix" && x > 0.0) { near_floor(y) } else { near_ceil(y) }) / shift
+}
+
+const ENTRY_FUNCTIONS: str = " abs sign sqrt exp log log10 log2 sin cos tan asin acos atan sinh cosh tanh floor ceil round fix real imag conj angle "
+
+fn entry_function(name: str, a: Z, places: Option<u64>) -> Z {
+    let (x, y) = (a.re, a.im)
+    match name {
+        "abs" => z(zabs(a)), "real" => z(x), "imag" => z(y), "conj" => zconj(a), "angle" => z(zarg(a)), "sqrt" => zsqrt(a), "exp" => zexp(a),
+        "sign" => if a.c { let size = zabs(a); if size == 0.0 { zc(0.0, 0.0) } else { zc(x / size, y / size) } } else { z(sign_of(x)) },
+        "log" => zlog(a),
+        "log10" => if a.c || x < 0.0 { zscale(zlog(a), 1.0 / std.f64.ln(10.0)) } else { z(std.f64.log10(x)) },
+        "log2" => if a.c || x < 0.0 { zscale(zlog(a), 1.0 / std.f64.ln(2.0)) } else { z(std.f64.log2(x)) },
+        "sin" => if a.c { zc(std.f64.sin(x) * std.f64.cosh(y), std.f64.cos(x) * std.f64.sinh(y)) } else { z(std.f64.sin(x)) },
+        "cos" => if a.c { zc(std.f64.cos(x) * std.f64.cosh(y), 0.0 - std.f64.sin(x) * std.f64.sinh(y)) } else { z(std.f64.cos(x)) },
+        "tan" => if a.c { let d = std.f64.cos(2.0 * x) + std.f64.cosh(2.0 * y); zc(std.f64.sin(2.0 * x) / d, std.f64.sinh(2.0 * y) / d) } else { z(std.f64.tan(x)) },
+        "sinh" => if a.c { zc(std.f64.sinh(x) * std.f64.cos(y), std.f64.cosh(x) * std.f64.sin(y)) } else { z(std.f64.sinh(x)) },
+        "cosh" => if a.c { zc(std.f64.cosh(x) * std.f64.cos(y), std.f64.sinh(x) * std.f64.sin(y)) } else { z(std.f64.cosh(x)) },
+        "tanh" => if a.c { let d = std.f64.cosh(2.0 * x) + std.f64.cos(2.0 * y); zc(std.f64.sinh(2.0 * x) / d, std.f64.sin(2.0 * y) / d) } else { z(std.f64.tanh(x)) },
+        "asin" => if !a.c && std.f64.abs(x) <= 1.0 { z(std.f64.asin(x)) } else { let t = arc_log(x, y); zc(t.im, 0.0 - t.re) },
+        "acos" => if !a.c && std.f64.abs(x) <= 1.0 { z(std.f64.acos(x)) } else { let t = arc_log(x, y); zc(std.f64.PI / 2.0 - t.im, t.re) },
+        "atan" => if !a.c { z(std.f64.atan(x)) } else {
+            if x == 0.0 && std.f64.abs(y) == 1.0 { return zc(0.0, y * std.f64.INFINITY) }
+            let d = x * x + (1.0 - y) * (1.0 - y)
+            let t = zlog(zc((1.0 - y * y - x * x) / d, 0.0 - 2.0 * x / d))
+            zc(0.0 - 0.5 * t.im, 0.5 * t.re)
+        },
+        _ => Z { re: z_part(name, x, places), im: if a.c { z_part(name, y, places) } else { 0.0 }, c: a.c }
+    }
+}
+fn arc_log(x: f64, y: f64) -> Z {
+    let t = zsqrt(zc(y * y - x * x + 1.0, 0.0 - 2.0 * x * y))
+    zlog(zc(t.re - y, t.im + x))
+}
+
+fn z_order(a: Z, b: Z) -> i64 fails { ExportProblem } {
+    if a.c || b.c { fail problem("No ordering relation is defined for complex numbers") }
+    if near(a.re, b.re) { 0 } else if a.re > b.re { 1 } else { -1 }
+}
+
+fn common_divisor(a: f64, b: f64, name: str) -> f64 fails { ExportProblem } {
+    if !is_whole(a) || !is_whole(b) { fail problem("Parameters in function $name must be integer numbers") }
+    let (x, y) = (a, b)
+    while y != 0.0 { let r = x % y; x = y; y = r }
+    std.f64.abs(x)
+}
+
+// One entry of an operation between two tables.
+fn pair_value(a: Val, b: Val, op: str) -> Val fails { ExportProblem } {
+    match op {
+        "==" => return .Bool(same_value(a, b)?), "~=" => return .Bool(!same_value(a, b)?),
+        "&" => return .Bool(truth(a) && truth(b)), "|" => return .Bool(truth(a) || truth(b)),
+        _ => {}
+    }
+    let (x, y) = (number_of(a, op)?, number_of(b, op)?)
+    match op {
+        "+" => return from_z(za(x, y)), "-" => return from_z(zs(x, y)), "*" => return from_z(zm(x, y)), "/" => return from_z(zd(x, y)), "^" => return from_z(zpow(x, y)),
+        "<" => return .Bool(z_order(x, y)? < 0 && y.re == y.re && x.re == x.re), ">" => return .Bool(z_order(x, y)? > 0),
+        "<=" => return .Bool(z_order(x, y)? <= 0 && y.re == y.re && x.re == x.re), ">=" => return .Bool(z_order(x, y)? >= 0 && y.re == y.re && x.re == x.re),
+        "hypot" => return .Num(std.f64.hypot(zabs(x), zabs(y))),
+        _ => {}
+    }
+    if x.c || y.c { fail problem("Expected real values") }
+    let (p, q) = (x.re, y.re)
+    .Num(match op {
+        "atan2" => std.f64.atan2(p, q),
+        "mod" => if q == 0.0 { p } else { p - q * near_floor(p / q) },
+        "rem" => if q == 0.0 || !std.f64.is_finite(p) { std.f64.NAN } else if !std.f64.is_finite(q) { if q == q { p } else { q } } else { p % q },
+        "max" => if p != p || q != q { std.f64.NAN } else if z_order(y, x)? > 0 { q } else { p },
+        "min" => if p != p || q != q { std.f64.NAN } else if z_order(y, x)? < 0 { q } else { p },
+        "gcd" => common_divisor(p, q, "gcd")?,
+        "lcm" => { let d = common_divisor(p, q, "lcm")?; if d == 0.0 || p == 0.0 || q == 0.0 { 0.0 } else { std.f64.abs(p * q / d) } },
+        "nthroot" => {
+            if (p < 0.0 && (!is_whole(q) || q % 2.0 == 0.0)) || q == 0.0 { fail problem("No real root for these values") }
+            (if p < 0.0 { -1.0 } else { 1.0 }) * js_pow(std.f64.abs(p), 1.0 / q)
+        },
+        "sawtooth" => {
+            if q < 0.0 || q > 1.0 { fail problem("Width must be between 0 and 1") }
+            let t = wave_phase(p)
+            if t < q { 2.0 * t / q - 1.0 } else { 1.0 - 2.0 * (t - q) / (1.0 - q) }
+        },
+        "square" => {
+            if q < 0.0 || q > 100.0 { fail problem("Duty cycle must be between 0 and 100") }
+            if wave_phase(p) < q / 100.0 { 1.0 } else { -1.0 }
+        },
+        _ => if op.starts_with("bit") { bit_answer(op, p, q)? } else { fail problem("Unexpected operator $op") }
+    })
+}
+fn wave_phase(x: f64) -> f64 { let turns = x / (2.0 * std.f64.PI); turns - std.f64.floor(turns) }
+
+// ── Matrices ──
+
+fn zmat(m: u64, n: u64) -> Mat { Mat { m, n, d: Vec.filled<Z>(m * n, z(0.0)) } }
+fn mat_of(v: Val, name: str) -> Mat fails { ExportProblem } {
+    let d = Vec.new<Z>()
+    for x in entries(v) { d.push(number_of(x, name)?) }
+    Mat { m: rows_in(v), n: cols_in(v), d }
+}
+fn mat_val(a: Mat) -> Val { array_of(a.m, a.n, z_vals(a.d)) }
+fn unit_mat(n: u64) -> Mat { let out = zmat(n, n); for i in 0..n { out.d[i * n + i] = z(1.0) }; out }
+fn e_at(a: Mat, r: u64, c: u64) -> Z { a.d[r * a.n + c] }
+fn put_at(mut a: Mat, r: u64, c: u64, x: Z) { a.d[r * a.n + c] = x }
+fn turned(a: Mat, conjugate: bool) -> Mat {
+    let out = zmat(a.n, a.m)
+    for r in 0..a.m { for c in 0..a.n { let x = a.d[r * a.n + c]; out.d[c * a.m + r] = if conjugate { zconj(x) } else { x } } }
+    out
+}
+fn times(a: Mat, b: Mat) -> Mat fails { ExportProblem } {
+    if a.n != b.m { fail problem("Dimension mismatch in multiplication. Columns of A (${a.n}) must match rows of B (${b.m})") }
+    let out = zmat(a.m, b.n)
+    for r in 0..a.m { for k in 0..a.n {
+        let x = a.d[r * a.n + k]
+        for c in 0..b.n { let i = r * b.n + c; let y = zm(x, b.d[k * b.n + c]); out.d[i] = if k == 0 { y } else { za(out.d[i], y) } }
+    } }
+    out
+}
+fn swap_rows(mut a: Mat, p: u64, q: u64) { if p != q { for c in 0..a.n { a.d.swap(p * a.n + c, q * a.n + c) } } }
+fn need_square(a: Mat) fails { ExportProblem } { if a.m != a.n { fail problem("Matrix must be square (size: [${a.m}, ${a.n}])") } }
+
+fn mat_det(a: Mat) -> Z fails { ExportProblem } {
+    need_square(a)?
+    let n = a.m
+    if n == 0 { return z(1.0) }
+    if n == 1 { return a.d[0] }
+    if n == 2 { return zs(zm(a.d[0], a.d[3]), zm(a.d[2], a.d[1])) }
+    let w = a.clone()
+    let negative = false
+    for k in 0..n {
+        if zero_z(e_at(w, k, k)) {
+            let r = k + 1
+            while r < n && zero_z(e_at(w, r, k)) { r += 1 }
+            if r == n { return e_at(w, k, k) }
+            swap_rows(mut w, k, r)
+            negative = !negative
+        }
+        let p = e_at(w, k, k)
+        let before = if k == 0 { z(1.0) } else { e_at(w, k - 1, k - 1) }
+        for i in (k + 1)..n { for j in (k + 1)..n { put_at(mut w, i, j, zd(zs(zm(e_at(w, i, j), p), zm(e_at(w, i, k), e_at(w, k, j))), before)) } }
+    }
+    let last = e_at(w, n - 1, n - 1)
+    if negative { zneg(last) } else { last }
+}
+
+const NO_INVERSE: str = "Cannot calculate inverse, determinant is zero"
+
+fn mat_inv(source: Mat) -> Mat fails { ExportProblem } {
+    need_square(source)?
+    let n = source.m
+    if n == 0 { return source.clone() }
+    if n <= 2 {
+        let d = mat_det(source)?
+        if d.re == 0.0 && d.im == 0.0 { fail problem(NO_INVERSE) }
+        if n == 1 { return Mat { m: 1, n: 1, d: [zd(z(1.0), d)].to_vec() } }
+        return Mat { m: 2, n: 2, d: [zd(source.d[3], d), zd(zneg(source.d[1]), d), zd(zneg(source.d[2]), d), zd(source.d[0], d)].to_vec() }
+    }
+    let a = source.clone()
+    let b = unit_mat(n)
+    for c in 0..n {
+        let (big, at) = (zabs(e_at(a, c, c)), c)
+        for r in (c + 1)..n { if zabs(e_at(a, r, c)) > big { big = zabs(e_at(a, r, c)); at = r } }
+        if big == 0.0 { fail problem(NO_INVERSE) }
+        swap_rows(mut a, c, at)
+        swap_rows(mut b, c, at)
+        let p = e_at(a, c, c)
+        for r in 0..n {
+            let x = e_at(a, r, c)
+            if r == c || (x.re == 0.0 && x.im == 0.0) { continue }
+            let f = zd(zneg(x), p)
+            for s in c..n { put_at(mut a, r, s, za(e_at(a, r, s), zm(f, e_at(a, c, s)))) }
+            for s in 0..n { put_at(mut b, r, s, za(e_at(b, r, s), zm(f, e_at(b, c, s)))) }
+        }
+        for s in c..n { put_at(mut a, c, s, zd(e_at(a, c, s), p)) }
+        for s in 0..n { put_at(mut b, c, s, zd(e_at(b, c, s), p)) }
+    }
+    b
+}
+
+fn tiny(x: Z) -> bool { near(x.re + 1.0, 1.0) && near(x.im + 1.0, 1.0) }
+
+fn mat_pinv(a: Mat) -> Mat fails { ExportProblem } {
+    if a.d.is_empty() { return Mat { m: a.n, n: a.m, d: Vec.new<Z>() } }
+    let all_zero = true
+    for x in a.d { all_zero = all_zero && tiny(x) }
+    if all_zero { return zmat(a.n, a.m) }
+    let w = a.clone()
+    let (lead, r) = (0u64, 0u64)
+    let pivots = Vec.new<u64>()
+    while r < a.m && lead < a.n {
+        let i = r
+        while i < a.m && tiny(e_at(w, i, lead)) { i += 1 }
+        if i == a.m { lead += 1; continue }
+        swap_rows(mut w, r, i)
+        let p = e_at(w, r, lead)
+        for j in 0..a.n { put_at(mut w, r, j, zd(e_at(w, r, j), p)) }
+        for k in 0..a.m {
+            if k == r { continue }
+            let f = e_at(w, k, lead)
+            for j in 0..a.n { put_at(mut w, k, j, zs(e_at(w, k, j), zm(f, e_at(w, r, j)))) }
+        }
+        pivots.push(lead)
+        lead += 1; r += 1
+    }
+    // A is C times F: the pivot columns of A, and the nonzero rows of its reduced form.
+    let k = pivots.len()
+    let c = zmat(a.m, k)
+    for i in 0..a.m { for j in 0..k { put_at(mut c, i, j, e_at(a, i, pivots[j])) } }
+    let f = Mat { m: k, n: a.n, d: w.d.slice(0, k * a.n) }
+    let (ch, fh) = (turned(c, true), turned(f, true))
+    let left = times(mat_inv(times(ch, c)?)?, ch)?
+    times(times(fh, mat_inv(times(f, fh)?)?)?, left)?
+}
+
+struct Factors { l: Mat, u: Mat, p: Vec<u64> }
+
+// Row p[i] of the matrix is row i of L times U.
+fn mat_lup(source: Mat) -> Factors {
+    let a = source.clone()
+    let (rows, cols) = (a.m, a.n)
+    let k = std.num.min(rows, cols)
+    let p = Vec.new<u64>()
+    for i in 0..rows { p.push(i) }
+    for j in 0..cols {
+        if j > 0 { for i in 0..rows {
+            let s = z(0.0)
+            for q in 0..std.num.min(i, j) { s = za(s, zm(e_at(a, i, q), e_at(a, q, j))) }
+            put_at(mut a, i, j, zs(e_at(a, i, j), s))
+        } }
+        if j >= rows { continue }
+        let (at, big) = (j, 0.0f64)
+        for i in j..rows { let size = zabs(e_at(a, i, j)); if size > big && !near(size, big) { at = i; big = size } }
+        p.swap(j, at)
+        swap_rows(mut a, j, at)
+        let pivot = if big == 0.0 { z(0.0) } else { e_at(a, j, j) }
+        for i in (j + 1)..rows { if !zero_z(e_at(a, i, j)) { put_at(mut a, i, j, zd(e_at(a, i, j), pivot)) } }
+    }
+    let l = zmat(rows, k)
+    let u = zmat(k, cols)
+    for i in 0..rows { for j in 0..k { put_at(mut l, i, j, if i == j { z(1.0) } else if i > j { e_at(a, i, j) } else { z(0.0) }) } }
+    for i in 0..k { for j in i..cols { put_at(mut u, i, j, e_at(a, i, j)) } }
+    Factors { l, u, p }
+}
+
+const SINGULAR: str = "Linear system cannot be solved since matrix is singular"
+
+fn solve_upper(u: Mat, b: Vec<Z>) -> Vec<Z> fails { ExportProblem } {
+    let x = b.clone()
+    let j = u.n
+    while j > 0 {
+        j -= 1
+        if zero_z(x[j]) { x[j] = z(0.0); continue }
+        if zero_z(e_at(u, j, j)) { fail problem(SINGULAR) }
+        x[j] = zd(x[j], e_at(u, j, j))
+        for i in 0..j { x[i] = zs(x[i], zm(x[j], e_at(u, i, j))) }
+    }
+    x
+}
+
+fn mat_solve_lu(a: Mat, b: Mat) -> Mat fails { ExportProblem } {
+    let f = mat_lup(a)
+    let out = zmat(a.n, b.n)
+    for c in 0..b.n {
+        let y = Vec.new<Z>()
+        for i in 0..a.n { y.push(e_at(b, f.p[i], c)) }
+        for j in 0..a.n { for i in (j + 1)..a.n { y[i] = zs(y[i], zm(y[j], e_at(f.l, i, j))) } }
+        let x = solve_upper(f.u, y)?
+        for i in 0..a.n { put_at(mut out, i, c, x[i]) }
+    }
+    out
+}
+
+fn mat_qr(source: Mat) -> (Mat, Mat) {
+    let r = source.clone()
+    let (m, n) = (r.m, r.n)
+    let q = unit_mat(m)
+    let w = Vec.filled<Z>(m, z(0.0))
+    for k in 0..std.num.min(n, m) {
+        let pivot = e_at(r, k, k)
+        let sign = if zero_z(pivot) { z(-1.0) } else { zneg(entry_function("sign", pivot, .None)) }
+        let total = 0.0f64
+        for i in k..m { let x = e_at(r, i, k); total += x.re * x.re + x.im * x.im }
+        let alpha = zscale(sign, std.f64.sqrt(total))
+        if zero_z(alpha) { continue }
+        let first = zs(pivot, alpha)
+        w[k] = z(1.0)
+        for i in (k + 1)..m { w[i] = zd(e_at(r, i, k), first) }
+        let tau = zneg(zconj(zd(first, alpha)))
+        for j in k..n {
+            let s = z(0.0)
+            for i in k..m { s = za(s, zm(zconj(w[i]), e_at(r, i, j))) }
+            s = zm(s, tau)
+            for i in k..m { put_at(mut r, i, j, zm(zs(e_at(r, i, j), zm(w[i], s)), zconj(sign))) }
+        }
+        for i in 0..m {
+            let s = z(0.0)
+            for j in k..m { s = za(s, zm(e_at(q, i, j), w[j])) }
+            s = zm(s, tau)
+            for j in k..m { put_at(mut q, i, j, zd(zs(e_at(q, i, j), zm(s, zconj(w[j]))), zconj(sign))) }
+        }
+    }
+    for i in 0..m { for j in 0..std.num.min(i, n) { put_at(mut r, i, j, z(0.0)) } }
+    (q, r)
+}
+
+fn mat_expm(a: Mat) -> Mat fails { ExportProblem } {
+    let n = a.m
+    let norm = 0.0f64
+    for r in 0..n { let sum = 0.0f64; for c in 0..n { sum += zabs(e_at(a, r, c)) }; norm = std.f64.max(norm, sum) }
+    let (terms, halvings, found) = (0u64, 0u64, false)
+    for k in 0..30 {
+        for q in 0..(k + 1) {
+            if found { continue }
+            let (top, bottom) = (1.0f64, 1.0f64)
+            for i in 2..(q + 1) { top *= i.to_f64() }
+            bottom = top
+            for i in (q + 1)..(2 * q + 1) { bottom *= i.to_f64() }
+            let odd = bottom * (2 * q + 1).to_f64()
+            let error = 8.0 * js_pow(norm / js_pow(2.0, (k - q).to_f64()), (2 * q).to_f64()) * top * top / (bottom * odd)
+            if error < 1e-15 { found = true; terms = q; halvings = k - q }
+        }
+    }
+    if !found { fail problem("Could not find acceptable parameters to compute the matrix exponential") }
+    let small = a.clone()
+    let shrink = js_pow(2.0, 0.0 - halvings.to_f64())
+    for i in 0..small.d.len() { small.d[i] = zscale(small.d[i], shrink) }
+    let (top, bottom, power, factor) = (unit_mat(n), unit_mat(n), small.clone(), 1.0f64)
+    for i in 1..(terms + 1) {
+        if i > 1 { power = times(power, small)? }
+        factor = factor * (terms - i + 1).to_f64() / ((2 * terms - i + 1) * i).to_f64()
+        for j in 0..power.d.len() {
+            let x = zscale(power.d[j], factor)
+            top.d[j] = za(top.d[j], x)
+            bottom.d[j] = if i % 2 == 1 { zs(bottom.d[j], x) } else { za(bottom.d[j], x) }
+        }
+    }
+    let out = times(mat_inv(bottom)?, top)?
+    for i in 0..halvings { out = times(out, out)? }
+    out
+}
+
+fn mat_power(a: Mat, k: f64) -> Mat fails { ExportProblem } {
+    if !is_whole(k) { fail problem("For A^b, b must be an integer (value is ${number_words(k)})") }
+    need_square(a)?
+    let base = if k < 0.0 { mat_inv(a) catch { _ => fail problem("For A^b, when A is not invertible, b must be a positive integer (value is ${number_words(k)})") } } else { a.clone() }
+    let left = std.f64.min(std.f64.abs(k), 4294967295.0).to_u64()
+    let out = unit_mat(a.m)
+    while left > 0 { if left % 2 == 1 { out = times(base, out)? }; left /= 2; if left > 0 { base = times(base, base)? } }
+    out
+}
+
+// ── Eigenvalues ──
+
+// values, and one vector for each value that has one
+struct Eigen { values: Vec<Z>, vectors: Vec<Vec<Z>> }
+
+fn symmetric_eigen(source: Mat) -> Eigen {
+    let a = source.clone()
+    let n = a.m
+    let s = unit_mat(n)
+    let limit = 1e-12 / n.to_f64()
+    while true {
+        let (big, p, q) = (0.0f64, 0u64, 1u64)
+        for i in 0..n { for j in (i + 1)..n { let size = std.f64.abs(e_at(a, i, j).re); if size > big { big = size; p = i; q = j } } }
+        if !(big >= limit) || n < 2 { break }
+        let gap = e_at(a, q, q).re - e_at(a, p, p).re
+        let angle = if std.f64.abs(gap) <= 1e-12 { std.f64.PI / 4.0 } else { 0.5 * std.f64.atan(2.0 * e_at(a, p, q).re / gap) }
+        let (c, t) = (std.f64.cos(angle), std.f64.sin(angle))
+        let (pp, qq, pq) = (e_at(a, p, p).re, e_at(a, q, q).re, e_at(a, p, q).re)
+        for k in 0..n {
+            let (x, y) = (e_at(a, p, k).re, e_at(a, q, k).re)
+            if k != p && k != q {
+                put_at(mut a, p, k, z(c * x - t * y)); put_at(mut a, k, p, z(c * x - t * y))
+                put_at(mut a, q, k, z(t * x + c * y)); put_at(mut a, k, q, z(t * x + c * y))
+            }
+            let (u, v) = (e_at(s, k, p).re, e_at(s, k, q).re)
+            put_at(mut s, k, p, z(c * u - t * v))
+            put_at(mut s, k, q, z(t * u + c * v))
+        }
+        put_at(mut a, p, p, z(c * c * pp - 2.0 * c * t * pq + t * t * qq))
+        put_at(mut a, q, q, z(t * t * pp + 2.0 * c * t * pq + c * c * qq))
+        put_at(mut a, p, q, z(0.0))
+        put_at(mut a, q, p, z(0.0))
+    }
+    let left = Vec.new<u64>()
+    for i in 0..n { left.push(i) }
+    let out = Eigen { values: Vec.new<Z>(), vectors: Vec.new<Vec<Z>>() }
+    while !left.is_empty() {
+        let at: u64 = 0
+        for i in 0..left.len() { if zabs(e_at(a, left[i], left[i])) < zabs(e_at(a, left[at], left[at])) { at = i } }
+        let i = left[at]
+        out.values.push(e_at(a, i, i))
+        out.vectors.push(col_of(s, i))
+        left.remove(at) catch { _ => 0u64 }
+    }
+    out
+}
+fn col_of(a: Mat, c: u64) -> Vec<Z> { let out = Vec.new<Z>(); for r in 0..a.m { out.push(e_at(a, r, c)) }; out }
+
+fn below(x: f64, y: f64) -> bool { x < y && !near(x, y) }
+
+// Turns rows p and p + 1 so that y joins x, with the matching turn of the columns; q collects the turns.
+fn turn_pair(mut t: Mat, mut q: Mat, p: u64, x: Z, y: Z) {
+    let r = std.f64.hypot(zabs(x), zabs(y))
+    if r == 0.0 { return }
+    let (g, h) = (zscale(x, 1.0 / r), zscale(y, 1.0 / r))
+    let (cg, ch) = (zconj(g), zconj(h))
+    for j in 0..t.n {
+        let (u, v) = (e_at(t, p, j), e_at(t, p + 1, j))
+        put_at(mut t, p, j, za(zm(cg, u), zm(ch, v)))
+        put_at(mut t, p + 1, j, zs(zm(g, v), zm(h, u)))
+    }
+    for i in 0..t.n {
+        let (u, v) = (e_at(t, i, p), e_at(t, i, p + 1))
+        put_at(mut t, i, p, za(zm(u, g), zm(v, h)))
+        put_at(mut t, i, p + 1, zs(zm(v, cg), zm(u, ch)))
+        let (a, b) = (e_at(q, i, p), e_at(q, i, p + 1))
+        put_at(mut q, i, p, za(zm(a, g), zm(b, h)))
+        put_at(mut q, i, p + 1, zs(zm(b, cg), zm(a, ch)))
+    }
+}
+
+// The shifted QR method: source = q t q', with t upper triangular and the eigenvalues on its diagonal.
+fn general_eigen(source: Mat, real: bool, vectors: bool) -> Eigen fails { ExportProblem } {
+    let n = source.m
+    let (t, q) = (source.clone(), unit_mat(n))
+    let size = 0.0f64
+    for x in t.d { size = std.f64.hypot(size, zabs(x)) }
+    let tiny = size * 2.3e-16
+    for k in 0..n {
+        let i = n - 1
+        while i > k + 1 { turn_pair(mut t, mut q, i - 1, e_at(t, i - 1, k), e_at(t, i, k)); put_at(mut t, i, k, z(0.0)); i -= 1 }
+    }
+    let (hi, tries) = (n - 1, 0u64)
+    while hi > 0 {
+        let lo = hi
+        while lo > 0 && zabs(e_at(t, lo, lo - 1)) > tiny { lo -= 1 }
+        if lo > 0 { put_at(mut t, lo, lo - 1, z(0.0)) }
+        if lo == hi { hi -= 1; tries = 0; continue }
+        tries += 1
+        if tries > 300 { fail problem("The eigenvalues failed to converge") }
+        // The shift is the eigenvalue of the last two rows nearest the corner; now and then another, to leave a loop.
+        let (a, b, c, d) = (e_at(t, hi - 1, hi - 1), e_at(t, hi - 1, hi), e_at(t, hi, hi - 1), e_at(t, hi, hi))
+        let half = zscale(zs(a, d), 0.5)
+        let root = zsqrt(za(zm(half, half), zm(b, c)))
+        let (up, down) = (za(half, root), zs(half, root))
+        let shift = if tries % 10 == 0 { za(d, z(0.75 * zabs(c))) } else { za(d, if zabs(up) < zabs(down) { up } else { down }) }
+        let (x, y) = (zs(e_at(t, lo, lo), shift), e_at(t, lo + 1, lo))
+        for k in lo..hi {
+            turn_pair(mut t, mut q, k, x, y)
+            if k > lo { put_at(mut t, k + 1, k - 1, z(0.0)) }
+            if k + 1 < hi { x = e_at(t, k + 1, k); y = e_at(t, k + 2, k) }
+        }
+    }
+    let list = Vec.new<Z>()
+    for i in 0..n { list.push(e_at(t, i, i)) }
+    let order = Vec.new<u64>()
+    for i in 0..n { order.push(i) }
+    // Smallest first; of a conjugate pair the one above the real axis first.
+    order.sort_by { i, j =>
+        let (x, y) = (list[i], list[j])
+        if std.f64.abs(zabs(x) - zabs(y)) > size * 1e-9 { order_number(zabs(x), zabs(y)) } else if std.f64.abs(x.re - y.re) > size * 1e-9 { order_number(x.re, y.re) } else { order_number(y.im, x.im) }
+    }
+    let out = Eigen { values: Vec.new<Z>(), vectors: Vec.new<Vec<Z>>() }
+    for k in order {
+        let v = list[k]
+        // In a real matrix a value without a partner across the real axis is real; what is left is rounding.
+        let alone = real && std.f64.abs(v.im) < size * 1e-7
+        for i in 0..n { if i != k && zabs(zs(list[i], zconj(v))) < std.f64.abs(v.im) { alone = false } }
+        out.values.push(if alone { z(v.re) } else if std.f64.abs(v.re) < tiny { zc(0.0, v.im) } else { v })
+        if vectors { out.vectors.push(schur_vector(t, q, k, tiny, alone)) }
+    }
+    out
+}
+
+// The eigenvector of the k-th diagonal value, of length one, turned so that its largest entry is real.
+fn schur_vector(t: Mat, q: Mat, k: u64, tiny: f64, real: bool) -> Vec<Z> {
+    let x = Vec.filled<Z>(t.n, z(0.0))
+    x[k] = z(1.0)
+    let i = k
+    while i > 0 {
+        i -= 1
+        let sum = z(0.0)
+        for j in i + 1..k + 1 { sum = za(sum, zm(e_at(t, i, j), x[j])) }
+        let gap = zs(e_at(t, k, k), e_at(t, i, i))
+        x[i] = zd(sum, if zabs(gap) < tiny { z(tiny) } else { gap })
+        if zabs(x[i]) > 1e100 { for j in i..k + 1 { x[j] = zscale(x[j], 1e-100) } }
+    }
+    let out = Vec.new<Z>()
+    let (length, top) = (0.0f64, z(0.0))
+    for r in 0..t.n {
+        let sum = z(0.0)
+        for j in 0..k + 1 { sum = za(sum, zm(e_at(q, r, j), x[j])) }
+        length = std.f64.hypot(length, zabs(sum))
+        if zabs(sum) > zabs(top) * 1.000001 { top = sum }
+        out.push(sum)
+    }
+    let turn = if top.im == 0.0 { z(1.0 / length) } else { zscale(zconj(top), 1.0 / (zabs(top) * length)) }
+    for r in 0..out.len() { let e = zm(out[r], turn); out[r] = if real { z(e.re) } else { e } }
+    out
+}
+
+fn mat_eigen(source: Mat, vectors: bool) -> Eigen fails { ExportProblem } {
+    need_square(source)?
+    if source.m == 0 { fail problem("Matrix contains unsupported types only.") }
+    let n = source.m
+    let (real, even) = (true, true)
+    for x in source.d {
+        if !std.f64.is_finite(x.re) || !std.f64.is_finite(x.im) { fail problem("The eigenvalues failed to converge") }
+        real = real && !below(1e-12, std.f64.abs(x.im))
+    }
+    let a = source.clone()
+    if real { for i in 0..a.d.len() { a.d[i] = z(a.d[i].re) } }
+    for i in 0..n { for j in 0..i { even = even && !below(1e-12, zabs(zs(e_at(a, i, j), e_at(a, j, i)))) } }
+    if real && even { symmetric_eigen(a) } else { general_eigen(a, real, vectors)? }
+}
+
+// ── Transforms ──
+
+fn turn_by(k: f64, n: f64) -> Z { let angle = 0.0 - 2.0 * std.f64.PI * k / n; zc(std.f64.cos(angle), std.f64.sin(angle)) }
+
+fn transform(x: Vec<Z>) -> Vec<Z> {
+    let n = x.len()
+    if n <= 1 { return x.clone() }
+    if n % 2 == 1 { return if n <= 64 { slow_transform(x) } else { chirp_transform(x) } }
+    let (even, odd) = (Vec.new<Z>(), Vec.new<Z>())
+    for i in 0..n { if i % 2 == 0 { even.push(x[i]) } else { odd.push(x[i]) } }
+    let (p, q) = (transform(even), transform(odd))
+    let out = Vec.filled<Z>(n, z(0.0))
+    for k in 0..(n / 2) {
+        let t = zm(q[k], turn_by(k.to_f64(), n.to_f64()))
+        out[k] = za(p[k], t)
+        out[k + n / 2] = zs(p[k], t)
+    }
+    out
+}
+fn slow_transform(x: Vec<Z>) -> Vec<Z> {
+    let n = x.len()
+    let out = Vec.new<Z>()
+    for k in 0..n {
+        let s = zc(0.0, 0.0)
+        for j in 0..n { s = za(s, zm(x[j], turn_by((j * k % n).to_f64(), n.to_f64()))) }
+        out.push(s)
+    }
+    out
+}
+fn chirp_transform(x: Vec<Z>) -> Vec<Z> {
+    let n = x.len()
+    let size: u64 = 1
+    while size < 2 * n - 1 { size *= 2 }
+    let a = Vec.filled<Z>(size, z(0.0))
+    let b = Vec.filled<Z>(size, z(0.0))
+    let w = Vec.new<Z>()
+    for i in 0..n { w.push(turn_by((i * i % (2 * n)).to_f64(), 2.0 * n.to_f64())) }
+    for i in 0..n { a[i] = zm(x[i], w[i]); b[i] = zconj(w[i]); if i > 0 { b[size - i] = zconj(w[i]) } }
+    let (p, q) = (transform(a), transform(b))
+    for i in 0..size { p[i] = zconj(zm(p[i], q[i])) }
+    let r = transform(p)
+    let out = Vec.new<Z>()
+    for i in 0..n { out.push(zm(zscale(zconj(r[i]), 1.0 / size.to_f64()), w[i])) }
+    out
+}
+
+// ── Operators on whole values ──
+
+fn signed_entry(op: str, x: Val) -> Val fails { ExportProblem } {
+    if op == "~" { return .Bool(!truth(x)) }
+    let y = number_of(x, "unaryMinus")?
+    from_z(if op == "-" { zneg(y) } else { y })
+}
+fn signed(op: str, v: Val) -> Val fails { ExportProblem } {
+    let many = v is .Chars(_) || (v is .Table(_) && !is_cell(v))
+    if !many { return signed_entry(op, v)? }
+    let out = no_values()
+    for x in entries(v) { out.push(signed_entry(op, x)?) }
+    array_of(rows_in(v), cols_in(v), out)
+}
+
+fn left_solve(a: Val, b: Val) -> Val fails { ExportProblem } {
+    if !plain_array(a) { return paired(b, a, "/")? }
+    let (left, right) = (mat_of(a, "lusolve")?, mat_of(b, "lusolve")?)
+    if left.m != right.m { fail problem("Matrix row counts must agree") }
+    mat_val(if left.m == left.n { mat_solve_lu(left, right)? } else { times(mat_pinv(left)?, right)? })
+}
+
+fn combined(op: str, a: Val, b: Val) -> Val fails { ExportProblem } {
+    if a is .Num(_) && b is .Num(_) && op != "\\" && op != ".\\" { return pair_value(a, b, op.replace(".", ""))? }
+    if op == "*" && plain_array(a) && plain_array(b) { return mat_val(times(mat_of(a, "multiply")?, mat_of(b, "multiply")?)?) }
+    if op == "^" && plain_array(a) { return mat_val(mat_power(mat_of(a, "pow")?, real_scalar(b)?)?) }
+    if op == "\\" { return left_solve(a, b)? }
+    if op == "/" && plain_array(b) { return flip_table(left_solve(flip_table(b, true)?, flip_table(a, true)?)?, true)? }
+    if op == ".\\" { return paired(b, a, "/")? }
+    paired(a, b, op.replace(".", ""))?
+}

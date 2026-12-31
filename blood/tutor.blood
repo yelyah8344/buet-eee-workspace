@@ -1,0 +1,737 @@
+namespace planner
+
+// Study: checks what the tutor model sends back, and the lessons and small interactive plots saved from it.
+
+fn is_record(value: std.json.Value) -> bool { value is .Object { .. } }
+
+// One line with single spaces, cut to a length.
+fn one_line(row: std.json.Value, key: str, limit: u64) -> str { line_words(read_text(row, key), limit) }
+fn line_words(value: str, limit: u64) -> str {
+    let plain = value.clone()
+    for space in wide_spaces() { if plain.contains(space) { plain = plain.replace(space, " ") } }
+    cut_text(std.text.join(std.text.split_whitespace(plain), " "), limit)
+}
+
+// Spaces the browser also trims, such as the narrow ones models put before units.
+fn wide_spaces() -> Vec<str> {
+    ["\u{a0}", "\u{2009}", "\u{202f}", "\u{feff}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{205f}", "\u{3000}"].to_vec()
+}
+
+fn trim_wide(value: str) -> str {
+    let s = value.trim().clone()
+    let again = !s.is_empty()
+    while again && !s.is_empty() && (s.byte(0) >= 194 || s.byte(s.len() - 1) >= 128) {
+        again = false
+        for space in wide_spaces() {
+            if s.starts_with(space) { s = after_text(s, space.len()).trim().clone(); again = true }
+            if s.ends_with(space) { s = s[0..(s.len() - space.len())].trim().clone(); again = true }
+        }
+    }
+    s
+}
+
+fn long_text(row: std.json.Value, key: str, limit: u64) -> str { cut_text(read_text(row, key), limit) }
+fn trimmed(row: std.json.Value, key: str, limit: u64) -> str { trim_wide(long_text(row, key, limit)) }
+
+fn number_or(row: std.json.Value, key: str, low: f64, high: f64, fallback: f64) -> f64 {
+    if row.get_view(key) is .Some(found) { if found.is_number() { let x = found.as_f64() ?? std.f64.NAN; if x >= low && x <= high { return x } } }
+    fallback
+}
+
+fn whole_or(row: std.json.Value, key: str, low: f64, high: f64, fallback: f64) -> f64 {
+    let x = number_or(row, key, low, high, fallback)
+    if whole_f64(x) { x } else { fallback }
+}
+
+fn records_in(row: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    for item in value_list(row, key) { if is_record(item) { out.push(item.clone()) } }
+    out
+}
+
+
+fn add_text(mut out: std.json.ObjectBuilder, key: str, value: str) { out.push(key, text(value)) }
+
+// ── Repairing a reply ──
+
+fn letters_from(s: str, at: u64) -> str {
+    let end = at
+    while end < s.len() && end < at + 31 && letter_byte(s.byte(end)) { end += 1 }
+    s[at..end].clone()
+}
+
+fn hex_digit(b: u8) -> bool { digit_byte(b) || (up(b) >= 65 && up(b) <= 70) }
+
+// Whether a backslash before this letter is a JSON escape and not the start of a LaTeX command.
+// Models often forget to double the backslash: "\theta" then reads as a tab and "heta".
+fn json_escape(s: str, at: u64, maths: bool) -> bool {
+    let word = letters_from(s, at)
+    match byte_at(s, at) {
+        117 => hex_digit(byte_at(s, at + 1)) && hex_digit(byte_at(s, at + 2)) && hex_digit(byte_at(s, at + 3)) && hex_digit(byte_at(s, at + 4)),
+        110 => !(" nabla natural nearrow neq nexists nolimits nonumber notin nparallel nwarrow ".contains(" $word ") || (maths && " ne neg ni not nu ".contains(" $word "))),
+        116 => {
+            let tail = if word.starts_with("text") { word[4..word.len()].clone() } else if word.starts_with("triangle") { word[8..word.len()].clone() } else { "-" }
+            !(tail == std.text.lower(tail) && tail != "-" || " tan tanh tau tbinom tfrac therefore theta thickapprox thicksim tilde times to top ".contains(" $word "))
+        },
+        114 => word == "r",
+        _ => false
+    }
+}
+
+// Doubles single backslashes that belong to LaTeX and escapes raw control characters inside JSON text.
+// Correctly escaped JSON comes back unchanged.
+fn repaired_json(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let (inside, maths) = (false, false)
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        i += 1
+        if b == 34 { inside = !inside; maths = false; out.push_byte(b); continue }
+        if !inside { out.push_byte(b); continue }
+        if b == 36 {
+            if byte_at(s, i) == 36 { out.push_byte(b); i += 1 }
+            maths = !maths
+            out.push_byte(b)
+        } else if b < 32 {
+            if b == 10 || b == 9 { out.push_byte(92); out.push_byte(if b == 10 { 110 } else { 116 }) } else if b != 13 { out.push_byte(32) }
+        } else if b == 92 {
+            let next = byte_at(s, i)
+            out.push_byte(b)
+            if i < s.len() && (next == 92 || next == 34 || next == 47) { out.push_byte(next); i += 1 }
+            else if !json_escape(s, i, maths) { out.push_byte(b) }
+        } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+// The JSON object inside a reply, without thinking text, code fences or words around it.
+fn reply_object(reply: str) -> str {
+    let body = reply.trim().clone()
+    let lower = std.text.ascii_lower_str(body)
+    if lower.starts_with("<think>") { if text_place(lower, "</think>", 7) is .Some(at) { body = after_text(body, at + 8) } }
+    let .Some(from) = text_place(body, "{", 0) else { return "" }
+    let end = body.len()
+    while end > from && body.byte(end - 1) != 125 { end -= 1 }
+    if end <= from + 1 { "" } else { repaired_json(body[from..end]) }
+}
+
+// ── Replies ──
+
+struct PlanStep { id: str, label: str, needs: Vec<str> }
+
+fn clean_plan(raw: std.json.Value) -> std.json.Value {
+    let steps = Vec.new<PlanStep>()
+    let items = value_list(raw, "plan")
+    for i in 0..std.num.min(items.len(), 12) {
+        let id = one_line(items[i], "id", 20)
+        let label = one_line(items[i], "label", 120)
+        if id.is_empty() || label.is_empty() || steps.any({ s => s.id == id }) { continue }
+        // Keep only needs that point to earlier steps, so the map is always acyclic.
+        let needs = Vec.new<str>()
+        for item in value_list(items[i], "needs") {
+            let need = line_words(item.as_str() ?? "", 20)
+            if !needs.contains(need) && steps.any({ s => s.id == need }) { needs.push(need) }
+        }
+        steps.push(PlanStep { id, label, needs })
+    }
+    let rows = Vec.new<std.json.Value>()
+    for step in steps {
+        let row = std.json.object()
+        add_text(mut row, "id", step.id)
+        add_text(mut row, "label", step.label)
+        put_json(mut row, "needs", step.needs)
+        rows.push(row.finish())
+    }
+    row_values(rows)
+}
+
+// Where the text starts after a mark such as "A) " or "(b. ".
+fn after_mark(s: str, first: u8, last: u8) -> Option<u64> {
+    let at: u64 = if byte_at(s, 0) == 40 { 1 } else { 0 }
+    let letter = up(byte_at(s, at))
+    let sign = byte_at(s, at + 1)
+    if letter < first || letter > last || !(sign == 41 || sign == 46 || sign == 58) { return .None }
+    let rest = after_text(s, at + 2)
+    let words = trim_wide("$rest|").len() - 1 // the bar keeps the end as it is
+    if words == rest.len() { return .None }
+    .Some(s.len() - words)
+}
+
+// Small models sometimes leak other fields into the list ("explanation", "Correct: ...").
+fn leaked_field(option: str) -> bool {
+    let words = std.text.lower(option)
+    if words == "working" || words == "explanation" || words == "answer" || words == "correct" { return true }
+    for name in ["correct", "incorrect", "explanation"] { if words.starts_with(name) && after_text(words, name.len()).trim_start().starts_with(":") { return true } }
+    false
+}
+
+fn plain_option(option: str) -> str {
+    let short = cut_text(option, 600)
+    if after_mark(short, 65, 70) is .Some(at) { short = after_text(short, at) }
+    std.text.lower(line_words(short.replace(".", " "), 600))
+}
+
+fn index_of(list: Vec<str>, item: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i] == item { return .Some(i) } }
+    .None
+}
+
+fn tutor_question(q: std.json.Value) -> std.json.Value {
+    let kind = read_text(q, "type")
+    let prompt = trimmed(q, "prompt", 3000)
+    if prompt.is_empty() || !(kind == "choice" || kind == "recall" || kind == "open") { return std.json.Value.Null }
+    let given = Vec.new<str>()
+    let options = Vec.new<str>()
+    for item in value_list(q, "options") {
+        let option = trim_wide(cut_text(item.as_str() ?? "", 600))
+        given.push(option.clone())
+        if !option.is_empty() && !leaked_field(option) && !options.contains(option) && options.len() < 6 { options.push(option) }
+    }
+    let chosen = whole_or(q, "correct", 0.0, 1e6, -1.0)
+    let correct: Option<u64> = .None
+    if chosen >= 0.0 && chosen < given.len().to_f64() { correct = index_of(options, given[chosen.to_u64()]) }
+    // "A) ...", "B) ..." on every option: the app adds its own letters.
+    let marked = options.len() > 1
+    for i in 0..options.len() { let letter = 65u8 + i.to_u8(); marked = marked && after_mark(options[i], letter, letter) is .Some(_) }
+    if marked { for i in 0..options.len() { if after_mark(options[i], 65, 90) is .Some(at) { options[i] = after_text(options[i], at) } } }
+    // Small models miscount the index; the answer text, when it names one option, decides.
+    let answer = plain_option(read_text(q, "answer"))
+    if kind == "choice" && !answer.is_empty() {
+        let named: Option<u64> = .None
+        for i in 0..options.len() { if named is .None && plain_option(options[i]) == answer { named = .Some(i) } }
+        if named is .Some(_) { correct = named }
+    }
+    if kind == "choice" && (options.len() < 2 || correct is .None) { kind = "open" }
+    let out = std.json.object()
+    add_text(mut out, "type", kind)
+    add_text(mut out, "prompt", prompt)
+    add_text(mut out, "explanation", trimmed(q, "explanation", 3000))
+    if kind == "choice" { put_json(mut out, "options", options); put(mut out, "correct", (correct ?? 0).to_f64()) }
+    if kind == "recall" { add_text(mut out, "answer", trimmed(q, "answer", 3000)) }
+    out.finish()
+}
+
+// Null when a reply holds nothing usable.
+fn clean_teach(raw: std.json.Value) -> std.json.Value {
+    let question = tutor_question(value_at(raw, "question"))
+    let message = trimmed(raw, "message", 12000)
+    if !is_record(raw) || (message.is_empty() && question.is_null() && !true_flag(raw, "probe_done")) { return std.json.Value.Null }
+    let out = std.json.object()
+    add_text(mut out, "message", message)
+    out.push("question", question)
+    out.push("plan", clean_plan(raw))
+    add_text(mut out, "step", one_line(raw, "step", 20))
+    put_flag(mut out, "probe_done", true_flag(raw, "probe_done"))
+    add_text(mut out, "start_point", trimmed(raw, "start_point", 1500))
+    put_flag(mut out, "goal_reached", true_flag(raw, "goal_reached"))
+    out.finish()
+}
+
+fn known_outcome(word: str) -> bool { word == "solved" || word == "partial" || word == "unsolved" }
+
+fn clean_practice(raw: std.json.Value, revealed: bool) -> std.json.Value {
+    let given = value_at(raw, "problem")
+    let problem = std.json.Value.Null
+    let statement = trimmed(given, "statement", 6000)
+    if !statement.is_empty() {
+        let row = std.json.object()
+        add_text(mut row, "statement", statement)
+        add_text(mut row, "solution", trimmed(given, "solution", 12000))
+        problem = row.finish()
+    }
+    let ending = value_at(raw, "conclude")
+    let conclude = std.json.Value.Null
+    let outcome = read_text(ending, "outcome")
+    let refused = false
+    if ending.get_view("done") is .Some(flag) { refused = !(flag.as_bool() ?? true) }
+    if true_flag(ending, "done") || (known_outcome(outcome) && !refused) {
+        let row = std.json.object()
+        add_text(mut row, "outcome", if known_outcome(outcome) { outcome } else { "partial" })
+        add_text(mut row, "feedback", trimmed(ending, "feedback", 3000))
+        conclude = row.finish()
+    }
+    let message = trimmed(raw, "message", 8000)
+    let hint = trimmed(raw, "hint", 2000)
+    if message.is_empty() && problem.is_null() && hint.is_empty() && conclude.is_null() { return std.json.Value.Null }
+    let shown_answer = revealed && !conclude.is_null() && value_at(raw, "revealed").as_str() is .Some(_)
+    let out = std.json.object()
+    add_text(mut out, "message", message)
+    out.push("problem", problem)
+    add_text(mut out, "hint", hint)
+    out.push("conclude", conclude)
+    if shown_answer { add_text(mut out, "revealed", long_text(raw, "revealed", 12000)) }
+    out.finish()
+}
+
+// Claims from the model, without blanks, duplicates and links that do not point backwards.
+fn clean_claims(raw: std.json.Value, most: u64) -> std.json.Value {
+    let items = value_list(raw, "claims")
+    let words = Vec.new<str>()
+    let places = Vec.new<Option<u64>>()
+    let claims = Vec.new<std.json.Value>()
+    for item in items {
+        let claim = line_words(item.as_str() ?? read_text(item, "text"), 200)
+        let lower = std.text.lower(claim)
+        if claim.is_empty() || claims.len() >= most || words.contains(lower) { places.push(.None); continue }
+        let from = Vec.new<u64>()
+        for link in value_list(item, "from") {
+            let x = if link.is_number() { link.as_f64() ?? -1.0 } else { -1.0 }
+            if !whole_f64(x) || x < 0.0 || x >= places.len().to_f64() { continue }
+            if places[x.to_u64()] is .Some(place) { if !from.contains(place) { from.push(place) } }
+        }
+        places.push(.Some(claims.len()))
+        words.push(lower)
+        let row = std.json.object()
+        add_text(mut row, "text", claim)
+        put_json(mut row, "from", from)
+        claims.push(row.finish())
+    }
+    let confusions = Vec.new<str>()
+    for item in value_list(raw, "confusions") {
+        let line = line_words(item.as_str() ?? "", 200)
+        if !line.is_empty() && confusions.len() < 6 && !confusions.contains(line) { confusions.push(line) }
+    }
+    let out = std.json.object()
+    out.push("claims", row_values(claims))
+    put_json(mut out, "confusions", confusions)
+    out.finish()
+}
+
+// ── Interactive plots ──
+
+fn slider_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 12 || !small_letter(name.byte(0)) || name == "x" || name == "e" || name == "pi" || known_function(name) { return false }
+    for i in 0..name.len() { let b = name.byte(i); if !small_letter(b) && !digit_byte(b) && b != 95 { return false } }
+    true
+}
+
+fn or_text(value: str, fallback: str) -> str { if value.is_empty() { fallback.clone() } else { value.clone() } }
+
+fn clean_demo(raw: std.json.Value) -> std.json.Value {
+    let names = ["x"].to_vec()
+    let sliders = Vec.new<std.json.Value>()
+    let given = value_list(raw, "params")
+    for i in 0..std.num.min(given.len(), 4) {
+        let p = given[i].clone()
+        let name = std.text.lower(read_text(p, "name"))
+        if !slider_name(name) || names.contains(name) { continue }
+        let min = number_or(p, "min", -1e9, 1e9, std.f64.NAN)
+        let max = number_or(p, "max", -1e9, 1e9, std.f64.NAN)
+        if !(max > min) { continue }
+        let row = std.json.object()
+        add_text(mut row, "name", name)
+        add_text(mut row, "label", or_text(one_line(p, "label", 60), name))
+        put(mut row, "min", min)
+        put(mut row, "max", max)
+        put(mut row, "step", number_or(p, "step", 1e-9, max - min, (max - min) / 100.0))
+        put(mut row, "value", clamp(number_or(p, "value", -1e9, 1e9, (min + max) / 2.0), min, max))
+        names.push(name)
+        sliders.push(row.finish())
+    }
+    let curves = Vec.new<std.json.Value>()
+    let drawn = value_list(raw, "curves")
+    for i in 0..std.num.min(drawn.len(), 3) {
+        let expr = long_text(drawn[i], "expr", 300)
+        if (read_expression(expr, names) ?? Vec.new<ExprStep>()).is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "expr", expr)
+        add_text(mut row, "label", one_line(drawn[i], "label", 60))
+        curves.push(row.finish())
+    }
+    let xmin = number_or(raw, "xmin", -1e9, 1e9, 0.0)
+    let xmax = number_or(raw, "xmax", -1e9, 1e9, 10.0)
+    if curves.is_empty() || !(xmax > xmin) { return std.json.Value.Null }
+    let out = std.json.object()
+    add_text(mut out, "title", one_line(raw, "title", 100))
+    add_text(mut out, "xlabel", or_text(one_line(raw, "xlabel", 40), "x"))
+    add_text(mut out, "ylabel", or_text(one_line(raw, "ylabel", 40), "y"))
+    put(mut out, "xmin", xmin)
+    put(mut out, "xmax", xmax)
+    out.push("params", row_values(sliders))
+    out.push("curves", row_values(curves))
+    out.finish()
+}
+
+fn sample_demo(root: std.json.Value) -> str {
+    let demo = value_at(root, "demo")
+    let names = ["x"].to_vec()
+    let at = [0.0f64].to_vec()
+    for p in value_list(demo, "params") {
+        let name = read_text(p, "name")
+        at.push(number_or(value_at(root, "values"), name, -1e300, 1e300, std.f64.NAN))
+        names.push(name)
+    }
+    let xmin = number_or(demo, "xmin", -1e9, 1e9, 0.0)
+    let xmax = number_or(demo, "xmax", -1e9, 1e9, 10.0)
+    let count = whole_or(root, "count", 1.0, 5000.0, 200.0).to_u64()
+    let series = Vec.new<Vec<Vec<Option<f64>>>>()
+    for curve in value_list(demo, "curves") {
+        let rule = read_expression(read_text(curve, "expr"), names) ?? Vec.new<ExprStep>()
+        let points = Vec.new<Vec<Option<f64>>>()
+        if !rule.is_empty() {
+            for i in 0..(count + 1) {
+                at[0] = xmin + (xmax - xmin) * i.to_f64() / count.to_f64()
+                points.push(pair(.Some(at[0]), defined(expr_value(rule, at))))
+            }
+        }
+        series.push(points)
+    }
+    std.json.encode(series)
+}
+
+fn plot_label(x: f64) -> str {
+    let size = std.f64.abs(x)
+    if size >= 1e4 || (size < 1e-2 && x != 0.0) { exponent_words(x, 1) } else { number_words(std.num.parse_f64(std.text.fmt_f64_fixed(x, 3)) ?? 0.0) }
+}
+
+// The curves of a demo in a box of the given size, with the labels at its corners and where zero is.
+fn demo_plot(root: std.json.Value) -> str {
+    let demo = value_at(root, "demo")
+    let (wide, high, edge) = (number_or(root, "width", 1.0, 1e5, 520.0), number_or(root, "height", 1.0, 1e5, 260.0), number_or(root, "edge", 0.0, 1e4, 40.0))
+    let (from, to) = (number_or(demo, "xmin", -1e9, 1e9, 0.0), number_or(demo, "xmax", -1e9, 1e9, 10.0))
+    let curves = list_items(std.json.Value.parse(sample_demo(root)) ?? std.json.Value.Null)
+    let (low, top, any) = (0.0f64, 0.0f64, false)
+    let lines = Vec.new<Vec<(f64, f64)>>()
+    for curve in curves {
+        let line = Vec.new<(f64, f64)>()
+        for p in list_items(curve) {
+            let at = list_items(p)
+            let y = at[1].as_f64() ?? std.f64.NAN
+            line.push((at[0].as_f64() ?? 0.0, y))
+            if y != y { continue }
+            low = if any { std.f64.min(low, y) } else { y }
+            top = if any { std.f64.max(top, y) } else { y }
+            any = true
+        }
+        lines.push(line)
+    }
+    if !any { low = -1.0; top = 1.0 }
+    if top - low < 1e-12 { top += 1.0; low -= 1.0 }
+    let paths = Vec.new<str>()
+    for line in lines {
+        let (path, pen) = (Vec.new<str>(), false)
+        for p in line {
+            if p.1 != p.1 { pen = false; continue }
+            let x = edge + (p.0 - from) / (to - from) * (wide - edge - 10.0)
+            let y = high - edge + 10.0 - (p.1 - low) / (top - low) * (high - edge - 10.0)
+            path.push("${if pen { "L" } else { "M" }}${std.text.fmt_f64_fixed(x, 1)} ${std.text.fmt_f64_fixed(y, 1)}")
+            pen = true
+        }
+        paths.push(std.text.join(path, ""))
+    }
+    let out = std.json.object()
+    put_json(mut out, "paths", paths)
+    for (key, x) in [("low", low), ("high", top), ("left", from), ("right", to)] { add_text(mut out, key, plot_label(x)) }
+    if low < 0.0 && top > 0.0 { put(mut out, "zero", high - edge + 10.0 + low / (top - low) * (high - edge - 10.0)) }
+    out.finish().encode()
+}
+
+// Side questions the tutor has not seen yet, as one note.
+fn side_note(root: std.json.Value) -> str {
+    let lines = Vec.new<str>()
+    for x in records_in(root, "asked") { lines.push("${if read_text(x, "role") == "user" { "Q: " } else { "A: " }}${long_text(x, "text", 600)}") }
+    quoted(cut_text(std.text.join(lines, "\n"), 5000))
+}
+
+// The last exchanges that fit the small model on this device, starting with a question.
+fn recent_talk(messages: Vec<std.json.Value>) -> std.json.Value {
+    let kept = Vec.new<std.json.Value>()
+    for i in (messages.len() - std.num.min(messages.len(), 3))..messages.len() {
+        if kept.is_empty() && read_text(messages[i], "role") == "assistant" { continue }
+        kept.push(messages[i].clone())
+    }
+    let units: u64 = 0
+    for m in kept { units += units_in(read_text(m, "content")) }
+    if units > 2400 { return row_values([kept[kept.len() - 1].clone()].to_vec()) }
+    row_values(kept)
+}
+
+// ── Saved lessons ──
+
+fn provider_model(id: str) -> bool {
+    for name in ["chatgpt:", "claude:", "openai:", "anthropic:", "gemini:", "openrouter:"] { if id.starts_with(name) && id.len() > name.len() { return true } }
+    let lower = std.text.ascii_lower_str(id)
+    if lower == "cloud" || lower.ends_with(":cloud") { return true }
+    let from: u64 = 0
+    while text_place(lower, "-cloud", from) is .Some(at) { if word_end(id, at + 6) { return true }; from = at + 1 }
+    false
+}
+
+fn clean_answer(a: std.json.Value) -> std.json.Value {
+    let kind = read_text(a, "type")
+    let out = std.json.object()
+    add_text(mut out, "type", if kind == "choice" || kind == "recall" { kind } else { "open" })
+    put(mut out, "choice", whole_or(a, "choice", -1.0, 9.0, -1.0))
+    let right = value_at(a, "correct")
+    out.push("correct", if right.as_bool() is .Some(_) { right } else { std.json.Value.Null })
+    put(mut out, "confidence", whole_or(a, "confidence", -1.0, 3.0, -1.0))
+    add_text(mut out, "thinking", long_text(a, "thinking", 4000))
+    add_text(mut out, "response", long_text(a, "response", 4000))
+    out.finish()
+}
+
+fn clean_user_message(m: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    add_text(mut out, "role", "user")
+    add_text(mut out, "text", long_text(m, "text", 20000))
+    add_text(mut out, "at", long_text(m, "at", 30))
+    if true_flag(m, "auto") { put_flag(mut out, "auto", true) }
+    if is_record(value_at(m, "answer")) { out.push("answer", clean_answer(value_at(m, "answer"))) }
+    if value_at(m, "files") is .List { .. } {
+        let files = Vec.new<std.json.Value>()
+        for f in records_in(m, "files") {
+            if files.len() == 6 { break }
+            let row = std.json.object()
+            add_text(mut row, "name", one_line(f, "name", 120))
+            add_text(mut row, "text", long_text(f, "text", 12000))
+            put_flag(mut row, "image", true_flag(f, "image"))
+            files.push(row.finish())
+        }
+        out.push("files", row_values(files))
+    }
+    let side = long_text(m, "side", 6000)
+    if !side.is_empty() { add_text(mut out, "side", side) }
+    if true_flag(m, "drawing") { put_flag(mut out, "drawing", true) }
+    if true_flag(m, "gaveUp") { put_flag(mut out, "gaveUp", true) }
+    out.finish()
+}
+
+fn clean_tutor_message(m: std.json.Value, practice: bool) -> std.json.Value {
+    let data = if practice { clean_practice(value_at(m, "data"), true) } else { clean_teach(value_at(m, "data")) }
+    if data.is_null() { return data }
+    let out = std.json.object()
+    add_text(mut out, "role", "assistant")
+    out.push("data", data)
+    add_text(mut out, "at", long_text(m, "at", 30))
+    if value_at(m, "visuals") is .List { .. } {
+        let rows = Vec.new<std.json.Value>()
+        let given = records_in(m, "visuals")
+        for i in 0..std.num.min(given.len(), 4) {
+            let svg = long_text(given[i], "svg", 80000)
+            if svg.is_empty() { continue }
+            let row = std.json.object()
+            add_text(mut row, "svg", svg)
+            add_text(mut row, "caption", one_line(given[i], "caption", 300))
+            rows.push(row.finish())
+        }
+        out.push("visuals", row_values(rows))
+    }
+    if value_at(m, "demos") is .List { .. } {
+        let rows = Vec.new<std.json.Value>()
+        let given = records_in(m, "demos")
+        for i in 0..std.num.min(given.len(), 3) { let demo = clean_demo(given[i]); if !demo.is_null() { rows.push(demo) } }
+        out.push("demos", row_values(rows))
+    }
+    if value_at(m, "side") is .List { .. } {
+        let rows = Vec.new<std.json.Value>()
+        let given = records_in(m, "side")
+        for i in (if given.len() > 30 { given.len() - 30 } else { 0 })..given.len() {
+            let words = long_text(given[i], "text", 4000)
+            if words.is_empty() { continue }
+            let row = std.json.object()
+            add_text(mut row, "role", if read_text(given[i], "role") == "assistant" { "assistant" } else { "user" })
+            add_text(mut row, "text", words)
+            add_text(mut row, "quote", long_text(given[i], "quote", 600))
+            put_flag(mut row, "delivered", true_flag(given[i], "delivered"))
+            rows.push(row.finish())
+        }
+        out.push("side", row_values(rows))
+    }
+    out.finish()
+}
+
+const LESSON_MESSAGES: u64 = 240
+
+fn clean_lesson(raw: std.json.Value, now: str) -> std.json.Value {
+    let id = read_text(raw, "id")
+    if id.len() < 2 || !plain_id(id) || id.len() > 40 { return std.json.Value.Null }
+    let practice = read_text(raw, "kind") == "practice"
+    let given = value_list(raw, "messages")
+    let dropped = if given.len() > LESSON_MESSAGES { given.len() - LESSON_MESSAGES } else { 0 }
+    let messages = Vec.new<std.json.Value>()
+    for i in dropped..given.len() {
+        let role = read_text(given[i], "role")
+        let clean = if role == "user" { clean_user_message(given[i]) } else if role == "assistant" { clean_tutor_message(given[i], practice) } else { std.json.Value.Null }
+        if !clean.is_null() && (role == "assistant" || !read_text(clean, "text").is_empty()) { messages.push(clean) }
+    }
+    let out = std.json.object()
+    add_text(mut out, "id", id)
+    add_text(mut out, "kind", if practice { "practice" } else { "teach" })
+    add_text(mut out, "title", or_text(one_line(raw, "title", 140), "Untitled session"))
+    add_text(mut out, "goal", trimmed(raw, "goal", 2000))
+    add_text(mut out, "material", long_text(raw, "material", 8000))
+    add_text(mut out, "folder", one_line(raw, "folder", 60))
+    let place = value_at(raw, "section")
+    let (course, part) = (one_line(place, "course", 20), one_line(place, "section", 10))
+    if course.is_empty() || part.is_empty() { out.push("section", std.json.Value.Null) } else {
+        let row = std.json.object()
+        add_text(mut row, "course", course)
+        add_text(mut row, "section", part)
+        out.push("section", row.finish())
+    }
+    let model = one_line(raw, "model", 100)
+    add_text(mut out, "model", if provider_model(model) { model } else { "" })
+    add_text(mut out, "created", or_text(long_text(raw, "created", 30), now))
+    add_text(mut out, "updated", or_text(long_text(raw, "updated", 30), now))
+    add_text(mut out, "phase", if practice { "practice" } else if read_text(raw, "phase") == "teach" { "teach" } else { "probe" })
+    add_text(mut out, "startPoint", long_text(raw, "startPoint", 1500))
+    out.push("plan", clean_plan(raw))
+    add_text(mut out, "step", one_line(raw, "step", 20))
+    let visited = Vec.new<str>()
+    for item in value_list(raw, "visited") {
+        let step = line_words(item.as_str() ?? "", 20)
+        if !step.is_empty() && visited.len() < 20 && !visited.contains(step) { visited.push(step) }
+    }
+    put_json(mut out, "visited", visited)
+    put_flag(mut out, "goalReached", true_flag(raw, "goalReached"))
+    let problem = value_at(raw, "problem")
+    let statement = long_text(problem, "statement", 6000)
+    if statement.is_empty() { out.push("problem", std.json.Value.Null) } else {
+        let row = std.json.object()
+        add_text(mut row, "statement", statement)
+        add_text(mut row, "solution", long_text(problem, "solution", 12000))
+        put_flag(mut row, "open", true_flag(problem, "open"))
+        add_text(mut row, "outcome", one_line(problem, "outcome", 20))
+        put(mut row, "count", whole_or(problem, "count", 0.0, 9999.0, 1.0))
+        out.push("problem", row.finish())
+    }
+    let results = Vec.new<str>()
+    for item in value_list(raw, "results") { let word = item.as_str() ?? ""; if known_outcome(word) { results.push(word) } }
+    put_json(mut out, "results", results[(if results.len() > 200 { results.len() - 200 } else { 0 })..results.len()].to_vec())
+    add_text(mut out, "summary", long_text(raw, "summary", 2000))
+    // The oldest messages fall off above the cap, so the index moves with them.
+    let compacted = std.f64.max(0.0, whole_or(raw, "compactedUpTo", 0.0, 1e6, 0.0) - dropped.to_f64())
+    put(mut out, "compactedUpTo", if compacted <= messages.len().to_f64() { compacted } else { 0.0 })
+    put_flag(mut out, "extracted", true_flag(raw, "extracted"))
+    out.push("messages", row_values(messages))
+    out.finish()
+}
+
+// Cloud eligibility is independent of which endpoints accept a response schema.
+fn ollama_cloud(id: str) -> bool {
+    let lower = std.text.ascii_lower_str(id)
+    lower == "cloud" || lower.ends_with(":cloud") || like(lower, r"-cloud\b")
+}
+
+fn schema_provider(id: str) -> bool {
+    like(id, r"^(?:openai|anthropic|gemini|openrouter):")
+}
+
+fn allowed_model(id: str) -> str {
+    if ollama_cloud(id) || like(id, r"^(?:chatgpt|claude|openai|anthropic|gemini|openrouter):.") { id.clone() } else { "" }
+}
+
+fn tutor_preferences(raw: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for name in ["main", "cheap", "vision"] { add_text(mut out, name, allowed_model(one_line(raw, name, 100))) }
+    let effort = read_text(raw, "effort")
+    add_text(mut out, "effort", if effort == "medium" || effort == "high" { effort } else { "low" })
+    put_flag(mut out, "shuffle", value_at(raw, "shuffle").as_bool() ?? true)
+    out.finish()
+}
+
+fn tutor_prompts(root: std.json.Value, raw: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let edit = read_text(root, "key")
+    for key in text_items(root, "names") {
+        let v = if key == edit { trimmed(root, "value", 6000) } else { trimmed(raw, key, 6000) }
+        if !v.is_empty() && (key != edit || v != read_text(root, "original")) { add_text(mut out, key, v) }
+    }
+    out.finish()
+}
+
+fn schema_shape(schema: std.json.Value) -> str {
+    let kind = read_text(schema, "type")
+    let parts = Vec.new<str>()
+    if kind == "object" {
+        if value_at(schema, "properties") is .Object { keys, values } {
+            for i in 0..keys.len() { parts.push("${text(keys[i]).encode()}:${schema_shape(values[i])}") }
+        }
+        return "{${std.text.join(parts, ",")}}"
+    }
+    if kind == "array" { return "[${schema_shape(value_at(schema, "items"))},…]" }
+    for option in value_list(schema, "enum") { parts.push(option.encode()) }
+    if parts.is_empty() { kind } else { std.text.join(parts, "|") }
+}
+
+fn tutor_hint(schema: std.json.Value, name: str) -> str {
+    let extra = match name {
+        "teach" => " Plan labels are plain words without LaTeX. Do not repeat the question or its options in message. For a question, first solve it yourself in working (brief, never shown to the learner). For a choice question, options are plain texts without letters, answer repeats the text of the one correct option exactly, and correct is its index counted from 0.",
+        "practice" => " Put the problem statement, the hint and the solution only in their own fields, never in message.",
+        _ => ""
+    }
+    "Reply with one JSON object only, no other text, in this shape: ${schema_shape(schema)}$extra"
+}
+
+// Convert legacy plain chat to the same lesson shape as a newly saved session.
+fn legacy_lesson(root: std.json.Value, raw: std.json.Value) -> std.json.Value {
+    if !value_at(raw, "messages").is_array() { return std.json.Value.Null }
+    let out = std.json.object()
+    add_text(mut out, "id", read_text(root, "id"))
+    add_text(mut out, "title", read_text(root, "title"))
+    add_text(mut out, "kind", if read_text(raw, "mode") == "practice" { "practice" } else { "teach" })
+    add_text(mut out, "phase", "teach")
+    out.push("section", value_at(root, "section"))
+    let messages = Vec.new<std.json.Value>()
+    for entry in records_in(raw, "messages") {
+        let row = std.json.object()
+        if read_text(entry, "role") == "assistant" {
+            add_text(mut row, "role", "assistant")
+            let data = std.json.object()
+            data.push("message", value_at(entry, "content"))
+            row.push("data", data.finish())
+        } else {
+            add_text(mut row, "role", "user")
+            row.push("text", value_at(entry, "content"))
+        }
+        messages.push(row.finish())
+    }
+    out.push("messages", row_values(messages))
+    clean_lesson(out.finish(), read_text(root, "now"))
+}
+
+fn tutor_result(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse_bytes(input)?
+    let raw = value_at(root, "raw")
+    match read_text(root, "op") {
+        "cloud" => std.json.encode(ollama_cloud(raw.as_str() ?? "")),
+        "allowed" => text(allowed_model(raw.as_str() ?? "")).encode(),
+        "schema" => std.json.encode(schema_provider(raw.as_str() ?? "")),
+        "cloudId" => {
+            let id = raw.as_str() ?? ""
+            text(if ollama_cloud(id) { id.clone() } else if id.contains(":") { "$id-cloud" } else { "$id:cloud" }).encode()
+        },
+        "settings" => tutor_preferences(raw).encode(),
+        "prompts" => tutor_prompts(root, raw).encode(),
+        "hint" => text(tutor_hint(raw, read_text(root, "name"))).encode(),
+        "legacy" => legacy_lesson(root, raw).encode(),
+        "limit" => "300",
+        "reply" => text(reply_object(raw.as_str() ?? "")).encode(),
+        "teach" => clean_teach(raw).encode(),
+        "practice" => clean_practice(raw, false).encode(),
+        "question" => tutor_question(raw).encode(),
+        "claims" => clean_claims(raw, whole_or(root, "most", 1.0, 1000.0, 20.0).to_u64()).encode(),
+        "demo" => clean_demo(raw).encode(),
+        "sample" => sample_demo(root),
+        "plot" => demo_plot(root),
+        "sideNote" => side_note(root),
+        "recent" => recent_talk(value_list(root, "messages")).encode(),
+        _ => {
+            let lessons = Vec.new<std.json.Value>()
+            for item in list_items(raw) { let lesson = clean_lesson(item, read_text(root, "now")); if !lesson.is_null() { lessons.push(lesson) } }
+            row_values(lessons).encode()
+        }
+    }
+}
+
+@export("tutor_tool")
+pub fn tutor_tool(input: [u8], mut output: [u8]) -> u32 { write_json(tutor_result(input) catch { _ => "null" }, mut output) }
+
+test "tutor" {
+    let raw = std.json.Value.parse("{\"type\":\"choice\",\"prompt\":\" Q\\u202f\",\"options\":[\"A) one\",\"B) two\",\"Correct: B\"],\"correct\":0,\"answer\":\"Two.\"}") ?? std.json.Value.Null
+    let q = tutor_question(raw)
+    assert read_text(q, "prompt") == "Q" && number_or(q, "correct", 0.0, 9.0, -1.0) == 1.0
+    assert reply_object("<think>{</think>```{\"m\":\"\\theta \\n\"}```") == "{\"m\":\"\\\\theta \\n\"}"
+    assert clean_demo(raw).is_null() && provider_model("gpt-oss:120b-cloud") && !provider_model("a-cloudy")
+}

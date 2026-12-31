@@ -1,0 +1,560 @@
+namespace planner
+
+// Numeric Lab functions that touch the session: random numbers, the clock, variables, output, figures and responses,
+// and the solvers that call a function the script gives them.
+
+const SESSION_FUNCTIONS: str = " rand randn randi tic toc clear exist who whos format disp fprintf warning mat2str clc figure close hold grid subplot title xlabel ylabel legend axis xlim ylim plot stem bar semilogx semilogy loglog step impulse lsim bode freqs "
+const CALLING_FUNCTIONS: str = " input fzero integral ode45 accumarray cellfun arrayfun fminsearch "
+
+// SplitMix64. The page gives the first seed, so a script stopped by input() sees the same numbers again.
+fn random(mut lab: Lab) -> f64 {
+    lab.seed = std.u64.wrapping_add(lab.seed, 0x9e3779b97f4a7c15)
+    let x = lab.seed
+    x = std.u64.wrapping_mul(x ^ (x >> 30), 0xbf58476d1ce4e5b9)
+    x = std.u64.wrapping_mul(x ^ (x >> 27), 0x94d049bb133111eb)
+    ((x ^ (x >> 31)) >> 11).to_f64() / 9007199254740992.0
+}
+
+fn figure_at(mut lab: Lab, id: u64) -> u64 {
+    lab.active = id
+    for i in 0..lab.figures.len() { if lab.figures[i].id == id { return i } }
+    lab.figures.push(Figure { id, m: 1, n: 1, active: 1, axes: Vec.new<Axes>() })
+    lab.figures.len() - 1
+}
+fn current_figure(mut lab: Lab) -> u64 { let id = std.num.max(lab.active, 1); figure_at(mut lab, id) }
+fn axes_of(f: Figure) -> Option<u64> { for i in 0..f.axes.len() { if f.axes[i].spot == f.active { return .Some(i) } }; .None }
+// The figure and axes that drawing commands change now.
+fn current_axes(mut lab: Lab) -> (u64, u64) {
+    let f = current_figure(mut lab)
+    if axes_of(lab.figures[f]) is .Some(i) { return (f, i) }
+    let spot = lab.figures[f].active
+    lab.figures[f].axes.push(Axes { spot, series: Vec.new<Curve>(), grid: false, hold: .None, title: .None, xlabel: .None, ylabel: .None, legend: .None, xlim: .None, ylim: .None })
+    (f, lab.figures[f].axes.len() - 1)
+}
+fn set_label(mut lab: Lab, name: str, words: str) {
+    let (f, i) = current_axes(mut lab)
+    match name { "title" => { lab.figures[f].axes[i].title = .Some(words.clone()) }, "xlabel" => { lab.figures[f].axes[i].xlabel = .Some(words.clone()) }, _ => { lab.figures[f].axes[i].ylabel = .Some(words.clone()) } }
+}
+fn set_grid(mut lab: Lab, on: bool) { let (f, i) = current_axes(mut lab); lab.figures[f].axes[i].grid = on }
+fn set_subplot(mut lab: Lab, m: u64, n: u64, at: u64) { let f = current_figure(mut lab); lab.figures[f].m = m; lab.figures[f].n = n; lab.figures[f].active = at }
+
+fn real_parts(list: Vec<Val>) -> Vec<f64> fails { ExportProblem } { let out = Vec.new<f64>(); for x in list { out.push(number_of(x, "plot")?.re) }; out }
+fn plot_columns(v: Val) -> Vec<Vec<Val>> {
+    if vector_shape(v) { return [flat(v)].to_vec() }
+    let (m, all, out) = (rows_in(v), flat(v), Vec.new<Vec<Val>>())
+    for c in 0..cols_in(v) { out.push(all.slice(c * m, (c + 1) * m)) }
+    out
+}
+fn add_plot(mut lab: Lab, kind: str, args: Vec<Val>) fails { ExportProblem } {
+    let (f, i) = current_axes(mut lab)
+    if (lab.figures[f].axes[i].hold ?? false) == false { lab.figures[f].axes[i].series = Vec.new<Curve>() }
+    let at: u64 = 0
+    while at < args.len() {
+        let first = args[at].clone()
+        at += 1
+        let with_x = at < args.len() && !is_words(args[at])
+        let second = if with_x { args[at].clone() } else { first.clone() }
+        if with_x { at += 1 }
+        let spec = ""
+        if at < args.len() { if is_words(args[at]) { spec = words_of(args[at]); at += 1 } }
+        let xs = if with_x { plot_columns(first) } else { Vec.new<Vec<Val>>() }
+        let ys = plot_columns(second)
+        for k in 0..ys.len() {
+            let y = real_parts(ys[k])?
+            let x = if xs.is_empty() { all_columns(y.len()) } else { real_parts(xs[if k < xs.len() { k } else { 0 }])? }
+            if x.len() != y.len() { fail problem("Plot vectors must have the same length") }
+            lab.figures[f].axes[i].series.push(Curve { kind: kind.clone(), spec: spec.clone(), x, y })
+        }
+    }
+}
+
+// ── Responses ──
+
+fn even_spread(lo: f64, hi: f64, n: u64) -> Vec<f64> { let out = Vec.new<f64>(); for i in 0..n { out.push(if i == n - 1 { hi } else { lo + (hi - lo) * i.to_f64() / (n - 1).to_f64() }) }; out }
+fn log_spread(lo: f64, hi: f64, n: u64) -> Vec<f64> { let out = Vec.new<f64>(); for x in even_spread(lo, hi, n) { out.push(js_pow(10.0, x)) }; out }
+fn usual_frequencies(t: Transfer) -> Vec<f64> fails { ExportProblem } {
+    let (low, high) = (std.f64.INFINITY, 0.0 - std.f64.INFINITY)
+    let all = root_list(as_zs(t.den))?
+    all.append_cloned(root_list(as_zs(t.num))?)
+    for r in all { let size = zabs(r); if size > 0.0 && std.f64.is_finite(size) { low = std.f64.min(low, std.f64.log10(size)); high = std.f64.max(high, std.f64.log10(size)) } }
+    if low > high { log_spread(-2.0, 2.0, 201) } else { log_spread(std.f64.floor(low - 1.0), std.f64.ceil(high + 1.0), 201) }
+}
+fn frequency_list(t: Transfer, w: Val) -> Vec<f64> fails { ExportProblem } {
+    let list = if w is .Nothing { usual_frequencies(t)? } else { reals(w)? }
+    let good = !list.is_empty()
+    for x in list { good = good && std.f64.is_finite(x) && x >= 0.0 }
+    if !good { fail problem("Frequencies must be finite and nonnegative") }
+    list
+}
+fn frequency_answers(t: Transfer, w: Vec<f64>) -> Vec<Z> { let (b, a, out) = (as_zs(t.num), as_zs(t.den), Vec.new<Z>()); for f in w { let s = zc(0.0, f); out.push(zd(horner_at(b, s), horner_at(a, s))) }; out }
+
+fn rising_times(t: Vec<f64>) -> bool {
+    let good = !t.is_empty()
+    for i in 0..t.len() { if !std.f64.is_finite(t[i]) || t[i] < 0.0 || (i > 0 && t[i] <= t[i - 1]) { good = false } }
+    good
+}
+fn sample_times(den: Vec<f64>, time: Val) -> Vec<f64> fails { ExportProblem } {
+    if time is .Nothing {
+        let slow = std.f64.INFINITY
+        for p in root_list(as_zs(den))? { let rate = std.f64.abs(p.re); if rate > 0.0 && std.f64.is_finite(rate) { slow = std.f64.min(slow, rate) } }
+        return even_spread(0.0, if std.f64.is_finite(slow) { 7.0 / slow } else { 10.0 }, 201)
+    }
+    let t = reals(time)?
+    if !rising_times(t) { fail problem("Sample times must be finite, nonnegative, and strictly increasing") }
+    if t.len() > 1 || t[0] == 0.0 { t } else { even_spread(0.0, t[0], 201) }
+}
+
+// Output, times and states. The states follow the controllable companion form, with two more for an input and its slope.
+fn time_response(system: Transfer, time: Val, kind: str, input: Val) -> (Vec<f64>, Vec<f64>, Vec<Vec<f64>>) fails { ExportProblem } {
+    let (num, den) = (system.num.clone(), system.den.clone())
+    let n = den.len() - 1
+    if num.len() > den.len() { fail problem("Time response requires a proper transfer function") }
+    let t = if kind == "lsim" { reals(time)? } else { sample_times(den, time)? }
+    if !rising_times(t) { fail problem("Invalid time vector") }
+    let u = if kind == "lsim" { reals(input)? } else { Vec.filled<f64>(t.len(), if kind == "step" { 1.0 } else { 0.0 }) }
+    let good = t.len() == u.len()
+    for x in u { good = good && std.f64.is_finite(x) }
+    if !good { fail problem("Input values must be finite and match the time vector") }
+    check_counts(t.len(), n)?
+    check_counts(n + 2, n + 2)?
+    let b = Vec.filled<f64>(den.len(), 0.0)
+    for i in 0..num.len() { b[den.len() - num.len() + i] = num[i] / den[0] }
+    let (c, x) = (Vec.new<f64>(), Vec.filled<f64>(n, 0.0))
+    for i in 0..n { c.push(b[i + 1] - den[i + 1] / den[0] * b[0]) }
+    if kind == "impulse" && n > 0 { x[0] = 1.0 }
+    let block = zmat(n + 2, n + 2)
+    for i in 0..(n + 2) { for j in 0..(n + 2) {
+        let v = if i == 0 && n > 0 { if j < n { 0.0 - den[j + 1] / den[0] } else if j == n { 1.0 } else { 0.0 } } else if i < n { if j + 1 == i { 1.0 } else { 0.0 } } else if i == n && j == n + 1 { 1.0 } else { 0.0 }
+        put_at(mut block, i, j, z(v))
+    } }
+    let (step, turn) = (0.0f64, zmat(0, 0))
+    let (y, states) = (Vec.new<f64>(), Vec.new<Vec<f64>>())
+    for i in 0..t.len() {
+        let h = if i > 0 { t[i] - t[i - 1] } else if kind == "lsim" { 0.0 } else { t[0] }
+        if n > 0 && h != 0.0 {
+            if turn.m == 0 || std.f64.abs(step - h) > 8.0 * 2.220446049250313e-16 * h {
+                let scaled = block.clone()
+                for k in 0..scaled.d.len() { scaled.d[k] = zscale(scaled.d[k], h) }
+                turn = mat_expm(scaled)?
+                step = h
+            }
+            let (start, slope) = (u[if i > 0 { i - 1 } else { 0 }], if i > 0 { (u[i] - u[i - 1]) / h } else { 0.0 })
+            let next = Vec.new<f64>()
+            for r in 0..n { let s = e_at(turn, r, n).re * start + e_at(turn, r, n + 1).re * slope; for k in 0..n { s += e_at(turn, r, k).re * x[k] }; next.push(s) }
+            x = next
+        }
+        if kind == "lsim" { states.push(x.clone()) }
+        let s = b[0] * u[i]
+        for k in 0..n { s += c[k] * x[k] }
+        y.push(s)
+    }
+    (y, t, states)
+}
+
+fn bode_response(t: Transfer, w: Val, count: u64, mut lab: Lab) -> Val fails { ExportProblem } {
+    let f = frequency_list(t, w)?
+    let (size, phase, loud) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>())
+    let (before, turns) = (std.f64.NAN, 0.0f64)
+    for h in frequency_answers(t, f) {
+        let angle = zarg(h) * 180.0 / std.f64.PI
+        if std.f64.abs(angle - before) > 180.0 { turns -= 360.0 * sign_of(angle - before) }
+        before = angle
+        size.push(zabs(h))
+        loud.push(20.0 * std.f64.log10(zabs(h)))
+        phase.push(angle + turns)
+    }
+    if count > 0 { return many(count, [num_column(size), num_column(phase), num_column(f)].to_vec()) }
+    let at = current_figure(mut lab)
+    let (named, busy) = (false, lab.figures[at].m * lab.figures[at].n > 1)
+    if axes_of(lab.figures[at]) is .Some(i) {
+        named = !(lab.figures[at].axes[i].title ?? "").is_empty()
+        busy = busy || named || !lab.figures[at].axes[i].series.is_empty() || (lab.figures[at].axes[i].hold ?? false)
+    }
+    if !busy { set_subplot(mut lab, 2, 1, 1) }
+    add_plot(mut lab, "semilogx", [num_column(f), num_column(loud)].to_vec())?
+    if !named { set_label(mut lab, "title", "Bode response") }
+    if busy { set_label(mut lab, "xlabel", "Frequency (rad/s)") }
+    set_label(mut lab, "ylabel", "Magnitude (dB)")
+    set_grid(mut lab, true)
+    if busy { return .Nothing }
+    set_subplot(mut lab, 2, 1, 2)
+    add_plot(mut lab, "semilogx", [num_column(f), num_column(phase)].to_vec())?
+    set_label(mut lab, "xlabel", "Frequency (rad/s)")
+    set_label(mut lab, "ylabel", "Phase (deg)")
+    set_grid(mut lab, true)
+    .Nothing
+}
+
+fn response_function(name: str, args: Vec<Val>, count: u64, mut lab: Lab) -> Val fails { ExportProblem } {
+    if name == "bode" { return bode_response(as_transfer(args[0])?, args[1], count, mut lab)? }
+    if name == "freqs" {
+        let t = transfer_from(args[0], args[1])?
+        let w: view Val = args[2]
+        let points = if w is .Num(x) { if safe_whole(x) && x > 1.0 { x } else { 0.0 } } else { 0.0 }
+        let f = if points == 0.0 { frequency_list(t, w)? } else {
+            check_size(1.0, points)?
+            let ends = usual_frequencies(t)?
+            log_spread(std.f64.log10(ends[0]), std.f64.log10(ends[ends.len() - 1]), points.to_u64())
+        }
+        if count == 0 { return bode_response(t, num_row(f), 0, mut lab)? }
+        let h = frequency_answers(t, f)
+        return many(count, if rows_in(w) == 1 && count_in(w) > 1 { [z_row(h), num_row(f)].to_vec() } else { [z_column(h), num_column(f)].to_vec() })
+    }
+    let (y, t, states) = time_response(as_transfer(args[0])?, if name == "lsim" { args[2] } else { args[1] }, name, args[1])?
+    if count > 0 {
+        let out = [num_column(y), num_column(t)].to_vec()
+        if name == "lsim" { let all = no_values(); for s in states { all.append_move(nums(s)) }; out.push(array_of(states.len(), all.len() / states.len(), all)) }
+        if count > out.len() { return .Multi(out) }
+        return many(count, out)
+    }
+    add_plot(mut lab, "plot", [num_column(t), num_column(y)].to_vec())?
+    set_label(mut lab, "title", if name == "step" { "Step response" } else if name == "impulse" { "Impulse response" } else { "Simulated response" })
+    set_label(mut lab, "xlabel", "Time (s)")
+    set_label(mut lab, "ylabel", "Amplitude")
+    set_grid(mut lab, true)
+    .Nothing
+}
+
+fn session_function(name: str, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let given = args.len()
+    while args.len() < 7 { args.push(.Nothing) }
+    let a: view Val = args[0]
+    match name {
+        "rand" => { let (m, n) = size_from(a, args[1])?; let out = no_values(); for i in 0..(m * n) { out.push(.Num(random(mut lab))) }; return array_of(m, n, out) },
+        "randn" => { let (m, n) = size_from(a, args[1])?; let out = no_values(); for i in 0..(m * n) { let size = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - random(mut lab))); out.push(.Num(size * std.f64.cos(2.0 * std.f64.PI * random(mut lab)))) }; return array_of(m, n, out) },
+        "randi" => {
+            let ends = reals(a)?
+            if ends.len() == 1 { ends = [1.0f64, ends[0]].to_vec() }
+            if ends.len() != 2 || !safe_whole(ends[0]) || !safe_whole(ends[1]) || !safe_whole(ends[1] - ends[0] + 1.0) || ends[0] > ends[1] { fail problem("Random integer bounds must be ordered integers") }
+            let (m, n) = size_from(args[1], args[2])?
+            let out = no_values()
+            for i in 0..(m * n) { out.push(.Num(ends[0] + std.f64.floor(random(mut lab) * (ends[1] - ends[0] + 1.0)))) }
+            return array_of(m, n, out)
+        },
+        "tic" => { lab.timer = page_time(mut lab); if count > 0 { return .Num(lab.timer) } },
+        "toc" => {
+            let start = if a is .Nothing { lab.timer } else { real_of(a)? }
+            let elapsed = (page_time(mut lab) - start) / 1000.0
+            if count > 0 { return .Num(elapsed) }
+            let words = real_words(elapsed, lab.long, false)
+            print_out(mut lab, "Elapsed time is $words seconds.\n")
+        },
+        "clear" => {
+            let names = listed_words(args.slice(0, given))
+            if given == 0 || names.contains("all") { env = new_record(); if lab.inside == 0 { lab.forgot = true } } else { for w in names { drop_var(mut env, w) } }
+        },
+        "exist" => { let w = words_of(a); return .Num(if slot(env, w) is .Some(_) { 1.0 } else if words_of(args[1]) == "var" { 0.0 } else if own_function(code, lab, w) is .Some(_) { 2.0 } else if built_in(w) { 5.0 } else { 0.0 }) },
+        "who" => { if count > 0 { return word_cells(env.names) }; print_out(mut lab, "${std.text.join(env.names, "  ")}\n") },
+        "whos" => {
+            let (items, lines) = (no_values(), "Name                 Size        Class\n")
+            for i in 0..env.names.len() {
+                let (m, n, kind) = (rows_in(env.values[i]), cols_in(env.values[i]), class_of(env.values[i]))
+                let r = new_record()
+                set_var(mut r, "name", .Chars(env.names[i].clone())); set_var(mut r, "size", row_of([whole(m), whole(n)].to_vec())); set_var(mut r, "class", .Chars(kind.clone()))
+                items.push(.Struct(r))
+                lines = "$lines${pad_right(env.names[i], 21)}${pad_right("${m}x${n}", 12)}$kind${if i + 1 < env.names.len() { "\n" } else { "" }}"
+            }
+            if count > 0 { return if items.len() == 1 { items[0].clone() } else { table(Kind.Cell, 1, items.len(), items) } }
+            print_out(mut lab, "$lines\n")
+        },
+        "format" => { let mode = if a is .Nothing { "short" } else { words_of(a) }; if mode != "short" && mode != "long" { fail problem("Use format short or format long") }; lab.long = mode == "long" },
+        "disp" => { let words = lab_shown(a, lab.long, true, false); print_out(mut lab, "$words\n") },
+        "fprintf" => { let words = formatted_text(a, args.slice(1, std.num.max(given, 1))); print_out(mut lab, words) },
+        "warning" => { let words = formatted_text(a, args.slice(1, std.num.max(given, 1))); print_out(mut lab, "Warning: $words\n") },
+        "mat2str" => return .Chars(mat_text(a, args[1], lab.long)?),
+        "clc" => { lab.out = "\u{c}" },
+        "figure" => {
+            let id = 1.0f64
+            if a is .Nothing { for f in lab.figures { id = std.f64.max(id, (f.id + 1).to_f64()) } } else { id = loose_number(a) }
+            if !is_whole(id) || id < 1.0 { fail problem("Figure number must be a positive integer") }
+            figure_at(mut lab, id.to_u64())
+        },
+        "close" => {
+            let kept = Vec.new<Figure>()
+            let gone = if a is .Nothing { lab.active.to_f64() } else { loose_number(a) }
+            if words_of(a) != "all" { for f in lab.figures { if f.id.to_f64() != gone { kept.push(f.clone()) } } }
+            lab.figures = kept
+            let open = false
+            for f in lab.figures { open = open || f.id == lab.active }
+            if !open { lab.active = if lab.figures.is_empty() { 0 } else { lab.figures[lab.figures.len() - 1].id } }
+        },
+        "hold" => { let (f, i) = current_axes(mut lab); let on = if a is .Nothing { !(lab.figures[f].axes[i].hold ?? false) } else { words_of(a) == "on" }; lab.figures[f].axes[i].hold = .Some(on) },
+        "grid" => { let (f, i) = current_axes(mut lab); let on = if a is .Nothing { !lab.figures[f].axes[i].grid } else { words_of(a) == "on" }; set_grid(mut lab, on) },
+        "subplot" => {
+            let (m, n, at) = (loose_number(a), loose_number(args[1]), loose_number(args[2]))
+            if !is_whole(m) || !is_whole(n) || !is_whole(at) || m < 1.0 || n < 1.0 || at < 1.0 || at > m * n || m * n > 100.0 { fail problem("Invalid subplot") }
+            set_subplot(mut lab, m.to_u64(), n.to_u64(), at.to_u64())
+        },
+        "title" => { let words = words_of(a); set_label(mut lab, name, words) }, "xlabel" => { let words = words_of(a); set_label(mut lab, name, words) }, "ylabel" => { let words = words_of(a); set_label(mut lab, name, words) },
+        "legend" => { let (f, i) = current_axes(mut lab); lab.figures[f].axes[i].legend = .Some(listed_words(args.slice(0, given))) },
+        "axis" => if !(a is .Nothing) && !(a is .Chars(_)) {
+            let v = reals(a)?
+            let (f, i) = current_axes(mut lab)
+            lab.figures[f].axes[i].xlim = .Some(v.slice(0, std.num.min(2, v.len())))
+            lab.figures[f].axes[i].ylim = .Some(v.slice(std.num.min(2, v.len()), v.len()))
+        },
+        "xlim" => { let v = reals(a)?; let (f, i) = current_axes(mut lab); lab.figures[f].axes[i].xlim = .Some(v) },
+        "ylim" => { let v = reals(a)?; let (f, i) = current_axes(mut lab); lab.figures[f].axes[i].ylim = .Some(v) },
+        "step" => return response_function(name, args, count, mut lab)?, "impulse" => return response_function(name, args, count, mut lab)?, "lsim" => return response_function(name, args, count, mut lab)?,
+        "bode" => return response_function(name, args, count, mut lab)?, "freqs" => return response_function(name, args, count, mut lab)?,
+        _ => add_plot(mut lab, name, args.slice(0, given))?
+    }
+    .Nothing
+}
+
+// ── Functions that call the script's functions ──
+
+fn calling_function(name: str, move args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let given = args.len()
+    while args.len() < 5 { args.push(.Nothing) }
+    match name {
+        "input" => ask_input(args, given, mut env, mut lab, code)?,
+        "fzero" => .Num(root_near(args, mut env, mut lab, code)?),
+        "integral" => {
+            let (a, b) = (real_of(args[1])?, real_of(args[2])?)
+            if !std.f64.is_finite(a) || !std.f64.is_finite(b) { fail problem("Integral bounds must be finite") }
+            let (fa, fm, fb) = (integrand(args[0], a, mut env, mut lab, code)?, integrand(args[0], (a + b) / 2.0, mut env, mut lab, code)?, integrand(args[0], b, mut env, mut lab, code)?)
+            let area = (b - a) * (fa + 4.0 * fm + fb) / 6.0
+            .Num(area_between(args[0], [a, b, fa, fm, fb, area].to_vec(), 1e-9 * std.f64.max(1.0, std.f64.abs(area)), 20, mut env, mut lab, code)?)
+        },
+        "ode45" => solved_ode(args, count, mut env, mut lab, code)?,
+        "accumarray" => gathered(args, mut env, mut lab, code)?,
+        "fminsearch" => lowest_point(args, count, mut env, mut lab, code)?,
+        _ => on_all(name, args.slice(0, given), count, mut env, mut lab, code)?
+    }
+}
+
+fn ask_input(args: Vec<Val>, given: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    if !lab.live { fail problem("input is only available in the Numeric Lab UI") }
+    if given > 1 && words_of(args[1]) != "s" { fail problem("Use input(prompt) or input(prompt, 's')") }
+    if lab.asked >= lab.answers.len() { lab.waiting = .Some(words_of(args[0])); fail problem("Waiting for input") }
+    let answer = lab.answers[lab.asked].clone()
+    lab.asked += 1
+    lab.out = ""
+    if given > 1 { return .Chars(answer) }
+    if trim_wide(answer).is_empty() { return empty_array() }
+    let entered = read_script(answer, 0)?
+    if entered.len() != 1 || entered[0].kind != Part.Expr { fail problem("Enter a single expression") }
+    eval(entered[0].kids[0], mut env, mut lab, code, .None, 1)?
+}
+
+fn real_call(f: Val, x: f64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> f64 needs { PageClock } fails { ExportProblem } { real_scalar(call_value(f, [Val.Num(x)].to_vec(), 1, mut env, mut lab, code)?)? }
+
+fn root_near(args: Vec<Val>, mut env: Record, mut lab: Lab, code: Vec<Node>) -> f64 needs { PageClock } fails { ExportProblem } {
+    let ends = reals(args[1])?
+    if ends.is_empty() { fail problem("Root must be bracketed by a sign change") }
+    let f: view Val = args[0]
+    let (a, b) = (ends[0], ends[ends.len() - 1])
+    let fa = real_call(f, a, mut env, mut lab, code)?
+    if fa == 0.0 || fa != fa { return a }
+    let fb = fa
+    if ends.len() > 1 { b = ends[1]; fb = real_call(f, b, mut env, mut lab, code)? } else {
+        let step = std.f64.max(0.01, std.f64.abs(a) / 50.0)
+        for i in 0..50 {
+            b = a + step
+            fb = real_call(f, b, mut env, mut lab, code)?
+            if fa * fb <= 0.0 { break }
+            b = a - step
+            fb = real_call(f, b, mut env, mut lab, code)?
+            if fa * fb <= 0.0 { break }
+            step *= 1.6
+        }
+    }
+    if !std.f64.is_finite(fa * fb) || fa * fb > 0.0 { fail problem("Root must be bracketed by a sign change") }
+    for k in 0..100 {
+        let mid = (a + b) / 2.0
+        let fm = real_call(f, mid, mut env, mut lab, code)?
+        if fm == 0.0 || fm != fm || std.f64.abs(b - a) <= 1e-12 * std.f64.max(1.0, std.f64.abs(mid)) { return mid }
+        if fa * fm < 0.0 { b = mid } else { a = mid; fa = fm }
+    }
+    fail problem("Root solve did not converge")
+}
+
+fn integrand(f: Val, x: f64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> f64 needs { PageClock } fails { ExportProblem } {
+    let y = scalar(call_value(f, [Val.Num(x)].to_vec(), 1, mut env, mut lab, code)?)?
+    if y is .Num(v) { if std.f64.is_finite(v) { return v } }
+    fail problem("Integrand must be finite on the interval")
+}
+// span is the ends, the values at the start, middle and end, and the area they give.
+fn area_between(f: Val, span: Vec<f64>, tolerance: f64, depth: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> f64 needs { PageClock } fails { ExportProblem } {
+    let (a, b, fa, fm, fb) = (span[0], span[1], span[2], span[3], span[4])
+    let mid = (a + b) / 2.0
+    let (l, r) = (integrand(f, (a + mid) / 2.0, mut env, mut lab, code)?, integrand(f, (mid + b) / 2.0, mut env, mut lab, code)?)
+    let (left, right) = ((mid - a) * (fa + 4.0 * l + fm) / 6.0, (b - mid) * (fm + 4.0 * r + fb) / 6.0)
+    let gap = left + right - span[5]
+    if depth == 0 || std.f64.abs(gap) <= 15.0 * tolerance { return left + right + gap / 15.0 }
+    area_between(f, [a, mid, fa, l, fm, left].to_vec(), tolerance / 2.0, depth - 1, mut env, mut lab, code)? +
+        area_between(f, [mid, b, fm, r, fb, right].to_vec(), tolerance / 2.0, depth - 1, mut env, mut lab, code)?
+}
+
+// Dormand and Prince's stages: the time of each, then the weight of every earlier slope.
+fn ode_stages() -> Vec<Vec<f64>> {
+    [[1.0f64 / 5.0, 1.0 / 5.0].to_vec(), [3.0f64 / 10.0, 3.0 / 40.0, 9.0 / 40.0].to_vec(), [4.0f64 / 5.0, 44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0].to_vec(),
+        [8.0f64 / 9.0, 19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0].to_vec(),
+        [1.0f64, 9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0].to_vec(),
+        [1.0f64, 35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0].to_vec(),
+        [1.0f64, 5179.0 / 57600.0, 0.0, 7571.0 / 16695.0, 393.0 / 640.0, -92097.0 / 339200.0, 187.0 / 2100.0, 1.0 / 40.0].to_vec()].to_vec()
+}
+fn ode_slope(f: Val, t: f64, y: Vec<f64>, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Vec<f64> needs { PageClock } fails { ExportProblem } {
+    let out = reals(call_value(f, [Val.Num(t), num_column(y)].to_vec(), 1, mut env, mut lab, code)?)?
+    let good = out.len() == y.len()
+    for x in out { good = good && std.f64.is_finite(x) }
+    if !good { fail problem("ODE derivative must match the initial state and be finite") }
+    out
+}
+fn advanced(y: Vec<f64>, h: f64, weights: Vec<f64>, slopes: Vec<Vec<f64>>) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    for i in 0..y.len() { let s = 0.0f64; for j in 1..weights.len() { s += weights[j] * slopes[j - 1][i] }; out.push(y[i] + h * s) }
+    out
+}
+fn solved_ode(args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let targets = reals(args[1])?
+    let finite = targets.len() >= 2
+    for t in targets { finite = finite && std.f64.is_finite(t) }
+    if !finite { fail problem("Specify at least two finite integration times") }
+    let last = targets[targets.len() - 1]
+    let way = sign_of(last - targets[0])
+    for i in 1..targets.len() { if way == 0.0 || (targets[i] - targets[i - 1]) * way <= 0.0 { fail problem("Integration times must be strictly monotonic") } }
+    let (t, y) = (targets[0], reals(args[2])?)
+    let (times, series) = ([t].to_vec(), [y.clone()].to_vec())
+    let (step, tries, stages) = ((last - t) / 25.0, 0u64, ode_stages())
+    for k in 1..targets.len() {
+        let target = targets[k]
+        while (target - t) * way > 0.0 {
+            tries += 1
+            if tries > 50000 || t + step == t { fail problem("ODE solver could not reach the requested time") }
+            let h = if std.f64.abs(step) > std.f64.abs(target - t) { target - t } else { step }
+            let slopes = [ode_slope(args[0], t, y, mut env, mut lab, code)?].to_vec()
+            for i in 0..6u64 { let next = ode_slope(args[0], t + stages[i][0] * h, advanced(y, h, stages[i], slopes), mut env, mut lab, code)?; slopes.push(next) }
+            let (next, check, worst) = (advanced(y, h, stages[5], slopes), advanced(y, h, stages[6], slopes), 0.0f64)
+            for i in 0..y.len() { worst = std.f64.max(worst, std.f64.abs(next[i] - check[i]) / (1e-8 + 1e-6 * std.f64.max(std.f64.abs(y[i]), std.f64.abs(next[i])))) }
+            if worst <= 1.0 {
+                t = if h == target - t { target } else { t + h }
+                y = next
+                if targets.len() == 2 || t == target { times.push(t); series.push(y.clone()) }
+            }
+            step = h * std.f64.min(5.0, std.f64.max(0.2, 0.9 * std.f64.pow(worst, -0.2)))
+        }
+    }
+    let all = no_values()
+    for row in series { all.append_move(nums(row)) }
+    many(count, [num_column(times), array_of(series.len(), y.len(), all)].to_vec())
+}
+
+fn gathered(args: Vec<Val>, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let (rows, wide) = (rows_in(args[0]), cols_in(args[0]))
+    let places = entries(args[0])
+    for x in places { let good = if x is .Num(v) { safe_whole(v) && v >= 1.0 } else { false }; if wide > 2 || !good { fail problem("Use one or two columns of positive integer subscripts") } }
+    let values = flat(args[1])
+    if values.len() != 1 && values.len() != rows { fail problem("Counts of subscripts and values must agree") }
+    let (m, n) = (0.0f64, 0.0f64)
+    for r in 0..rows { m = std.f64.max(m, real_of(places[r * wide])?); n = std.f64.max(n, if wide == 2 { real_of(places[r * wide + 1])? } else { 1.0 }) }
+    if count_in(args[2]) > 0 && !(args[2] is .Nothing) {
+        let size = reals(args[2])?
+        let (p, q) = (size[0], if size.len() > 1 { size[1] } else { 1.0 })
+        check_size(p, q)?
+        if p < m || q < n { fail problem("Requested size is smaller than the subscripts") }
+        m = p; n = q
+    }
+    check_size(m, n)?
+    let groups = Vec.filled<Vec<Val>>((m * n).to_u64(), no_values())
+    for r in 0..rows { let i = real_of(places[r * wide])? - 1.0 + (if wide == 2 { real_of(places[r * wide + 1])? - 1.0 } else { 0.0 }) * m; groups[i.to_u64()].push(values[if values.len() == 1 { 0 } else { r }].clone()) }
+    let (out, plain) = (no_values(), args[3] is .Nothing || count_in(args[3]) == 0)
+    for g in groups {
+        out.push(if g.is_empty() { or_value(args[4], .Num(0.0)) } else if plain { from_z(sum_z(g)?) } else { call_value(args[3], [column_of(g.clone())].to_vec(), 1, mut env, mut lab, code)? })
+    }
+    reshaped(out, m.to_u64(), n.to_u64())
+}
+
+fn on_all(name: str, args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let (uniform, stop) = (true, args.len())
+    for i in 1..args.len() { if stop == args.len() && is_words(args[i]) { if std.text.lower(words_of(args[i])) == "uniformoutput" { stop = i; uniform = i + 1 < args.len() && truth(args[i + 1]) } } }
+    let good = stop > 1
+    for i in 1..stop { good = good && (name != "cellfun" || is_cell(args[i])) }
+    if !good { fail problem("Expected compatible input arrays") }
+    let (m, n, data) = (rows_in(args[1]), cols_in(args[1]), Vec.new<Vec<Val>>())
+    for i in 1..stop { if rows_in(args[i]) != m || cols_in(args[i]) != n { fail problem("Input array sizes must agree") }; data.push(flat(args[i])) }
+    let outputs = Vec.new<Vec<Val>>()
+    let wanted = std.num.max(count, 1)
+    for i in 0..wanted { outputs.push(no_values()) }
+    for i in 0..(m * n) {
+        let given = no_values()
+        for list in data { given.push(list[i].clone()) }
+        let values = match move call_value(args[0], given, wanted, mut env, mut lab, code)? { .Multi(list) => list, other => [other].to_vec() }
+        if values.len() < wanted { fail problem("Too many output arguments") }
+        for j in 0..wanted {
+            if uniform && (is_cell(values[j]) || count_in(values[j]) != 1) { fail problem("Use UniformOutput, false for non-scalar results") }
+            outputs[j].push(values[j].clone())
+        }
+    }
+    let out = no_values()
+    for list in outputs { out.push(if uniform { reshaped(list, m, n) } else { table(Kind.Cell, m, n, by_rows(list, m, n, .Num(0.0))) }) }
+    many(count, out)
+}
+
+struct SearchPoint { x: Vec<f64>, y: f64 }
+fn tried_point(f: Val, x: Vec<f64>, m: u64, n: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> SearchPoint needs { PageClock } fails { ExportProblem } {
+    let y = scalar(call_value(f, [reshaped(nums(x), m, n)].to_vec(), 1, mut env, mut lab, code)?)?
+    let .Num(v) = y else { fail problem("Objective must return a real scalar") }
+    SearchPoint { x: x.clone(), y: if v != v { std.f64.INFINITY } else { v } }
+}
+fn ranked_points(mut points: Vec<SearchPoint>) {
+    let order = Vec.new<u64>()
+    for i in 0..points.len() { order.push(i) }
+    let ys = Vec.new<f64>()
+    for p in points { ys.push(p.y) }
+    order.sort_by({ a, b => as_ordering(if ys[a] < ys[b] { -1.0 } else if ys[a] > ys[b] { 1.0 } else { 0.0 }, a, b) })
+    let out = Vec.new<SearchPoint>()
+    for i in order { out.push(points[i].clone()) }
+    points = out
+}
+fn search_setting(options: Val, name: str, standard: f64) -> f64 fails { ExportProblem } {
+    let v = standard
+    if options is .Struct(r) { if slot(r, name) is .Some(i) { v = loose_number(r.values[i]) } }
+    if !std.f64.is_finite(v) || v <= 0.0 { fail problem("Search limits and tolerances must be positive") }
+    v
+}
+fn lowest_point(args: Vec<Val>, count: u64, mut env: Record, mut lab: Lab, code: Vec<Node>) -> Val needs { PageClock } fails { ExportProblem } {
+    let start = reals(args[1])?
+    let (n, p, q) = (start.len(), rows_in(args[1]), cols_in(args[1]))
+    let finite = n > 0
+    for x in start { finite = finite && std.f64.is_finite(x) }
+    if !finite { fail problem("Expected a finite initial point") }
+    check_counts(n + 1, n)?
+    if !(args[2] is .Nothing) && !(args[2] is .Struct(_)) { fail problem("Options must be a struct") }
+    let (tol_x, tol_y) = (search_setting(args[2], "TolX", 1e-7)?, search_setting(args[2], "TolFun", 1e-7)?)
+    let (most, most_calls) = (search_setting(args[2], "MaxIter", 200.0 * n.to_f64())?, search_setting(args[2], "MaxFunEvals", 200.0 * n.to_f64())?)
+    let (calls, rounds, settled) = (0u64, 0u64, false)
+    let points = [tried_point(args[0], start, p, q, mut env, mut lab, code)?].to_vec()
+    for i in 0..n { let x = start.clone(); x[i] = if x[i] == 0.0 { 0.00025 } else { x[i] * 1.05 }; let next = tried_point(args[0], x, p, q, mut env, mut lab, code)?; points.push(next) }
+    calls = n + 1
+    while rounds.to_f64() < most && calls.to_f64() < most_calls {
+        ranked_points(mut points)
+        let close = true
+        for v in points { close = close && std.f64.abs(v.y - points[0].y) <= tol_y; for j in 0..n { close = close && std.f64.abs(v.x[j] - points[0].x[j]) <= tol_x } }
+        if close { settled = true; break }
+        let middle = Vec.filled<f64>(n, 0.0)
+        for i in 0..n { for j in 0..n { middle[j] += points[i].x[j] / n.to_f64() } }
+        let worst = points[n].clone()
+        let turned_point = tried_point(args[0], along_line(middle, worst.x, -1.0), p, q, mut env, mut lab, code)?
+        calls += 1
+        if turned_point.y < points[0].y {
+            let far = tried_point(args[0], along_line(middle, worst.x, -2.0), p, q, mut env, mut lab, code)?
+            calls += 1
+            points[n] = if far.y < turned_point.y { far } else { turned_point }
+        } else if turned_point.y < points[n - 1].y { points[n] = turned_point } else {
+            let outside = turned_point.y < worst.y
+            let near_point = tried_point(args[0], along_line(middle, worst.x, if outside { -0.5 } else { 0.5 }), p, q, mut env, mut lab, code)?
+            calls += 1
+            if near_point.y < (if outside { turned_point.y } else { worst.y }) { points[n] = near_point } else {
+                for i in 1..(n + 1) { let next = tried_point(args[0], along_line(points[0].x, points[i].x, 0.5), p, q, mut env, mut lab, code)?; points[i] = next; calls += 1 }
+            }
+        }
+        rounds += 1
+    }
+    ranked_points(mut points)
+    let facts = new_record()
+    set_var(mut facts, "iterations", whole(rounds)); set_var(mut facts, "funcCount", whole(calls)); set_var(mut facts, "algorithm", .Chars("Nelder-Mead simplex"))
+    many(count, [reshaped(nums(points[0].x), p, q), .Num(points[0].y), .Num(if settled { 1.0 } else { 0.0 }), .Struct(facts)].to_vec())
+}
+fn along_line(from: Vec<f64>, to: Vec<f64>, k: f64) -> Vec<f64> { let out = Vec.new<f64>(); for i in 0..from.len() { out.push(from[i] + k * (to[i] - from[i])) }; out }

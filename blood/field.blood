@@ -1,0 +1,596 @@
+namespace planner
+
+// Fields tools: Smith chart and matching, field maps, antenna patterns, pn junctions and doping.
+
+const ELECTRON: f64 = 1.602176634e-19
+
+fn thermal_voltage() -> f64 { 1.380649e-23 * 300.0 / ELECTRON }
+
+struct Semi { code: str, name: str, eg: f64, ni: f64, nc: f64, nv: f64, eps: f64 }
+
+// Values at 300 K.
+fn semi_material(typed: str) -> Semi fails { ExportProblem } {
+    match plain_text(typed) {
+        "si" => Semi { code: "Si", name: "Silicon (Si)", eg: 1.12, ni: 1.5e10, nc: 2.8e19, nv: 1.04e19, eps: 11.7 },
+        "ge" => Semi { code: "Ge", name: "Germanium (Ge)", eg: 0.66, ni: 2.4e13, nc: 1.04e19, nv: 6.0e18, eps: 16.0 },
+        "gaas" => Semi { code: "GaAs", name: "Gallium Arsenide (GaAs)", eg: 1.42, ni: 1.8e6, nc: 4.7e17, nv: 7.0e18, eps: 12.9 },
+        _ => fail problem("Choose a supported semiconductor material (Si, Ge, or GaAs).")
+    }
+}
+
+fn wrapped(value: f64, period: f64) -> f64 {
+    let rest = value - std.f64.floor(value / period) * period
+    if rest >= period || rest < 0.0 { 0.0 } else { rest }
+}
+
+@derive(std.Json)
+struct SmithLines {
+    unitCircle: Vec<Vec<f64>>
+    r1Circle: Vec<Vec<f64>>
+    xPosArc: Vec<Vec<f64>>
+    xNegArc: Vec<Vec<f64>>
+    swrCircle: Vec<Vec<f64>>
+}
+
+@derive(std.Json)
+struct QuarterWave {
+    direct: bool
+    dToMatchLambda: f64
+    rReal: f64
+    zQuarterWave: f64
+    dVminLambda: f64
+    rMin: f64
+    zQwMin: f64
+    dVmaxLambda: f64
+    rMax: f64
+    zQwMax: f64
+}
+
+@derive(std.Json)
+struct StubMatch { dLambda: f64, lLambda: f64, normImagAtStub: f64, stubImag: f64, index: i64 }
+
+@derive(std.Json)
+struct SmithChart {
+    z0: f64
+    zl: Complex
+    zNorm: Complex
+    yNorm: Option<Complex>
+    gammaL: Phasor
+    vswr: Option<f64>
+    returnLossDb: Option<f64>
+    mismatchLossDb: Option<f64>
+    distanceLambda: f64
+    gammaIn: Phasor
+    zInNorm: Option<Complex>
+    zIn: Option<Complex>
+    dVmaxLambda: f64
+    dVminLambda: f64
+    qwMatch: Option<QuarterWave>
+    stubType: str
+    stubTermination: str
+    stubSolutions: Vec<StubMatch>
+    geometry: SmithLines
+}
+
+fn smith_circle(center: f64, radius: f64) -> Vec<Vec<f64>> {
+    let points = Vec.new<Vec<f64>>()
+    for i in 0..73 {
+        let angle = 2.0 * std.f64.PI * i.to_f64() / 72.0
+        points.push(point(center + radius * std.f64.cos(angle), radius * std.f64.sin(angle)))
+    }
+    points
+}
+
+fn reactance_arc(sign: f64) -> Vec<Vec<f64>> {
+    let points = Vec.new<Vec<f64>>()
+    for i in 0..49 {
+        let r = (i.to_f64() / 48.0) * (i.to_f64() / 48.0) * 30.0
+        let g = c_div(complex(r - 1.0, sign), complex(r + 1.0, sign), "") ?? complex(1.0, 0.0)
+        points.push(point(g.re, g.im))
+    }
+    points.push(point(1.0, 0.0))
+    points
+}
+
+fn stub_matches(u: f64, v: f64, cotangent: bool) -> Vec<StubMatch> {
+    let root = std.f64.sqrt(u * ((u - 1.0) * (u - 1.0) + v * v))
+    let slopes = if std.f64.abs(u - 1.0) < 1e-12 { point((0.0 - v) / 2.0, std.f64.INFINITY) } else { point((v + root) / (u - 1.0), (v - root) / (u - 1.0)) }
+    let found = Vec.new<StubMatch>()
+    let pi = std.f64.PI
+    for t in slopes {
+        let distance: f64 = 0.25
+        let line = v
+        if std.f64.is_finite(t) {
+            let angle = std.f64.atan(t)
+            if angle < 0.0 { angle += pi }
+            distance = wrapped(angle, pi) / (2.0 * pi)
+            line = (u * u * t - (1.0 - v * t) * (v + t)) / (u * u + (v + t) * (v + t))
+        }
+        let need = 0.0 - line
+        let length = if !cotangent { std.f64.atan(need) } else if std.f64.abs(need) < 1e-15 { pi / 2.0 } else { std.f64.atan(-1.0 / need) }
+        if length < 0.0 { length += pi }
+        found.push(StubMatch { dLambda: clean_zero(distance), lLambda: clean_zero(wrapped(length, pi) / (2.0 * pi)), normImagAtStub: clean_zero(line), stubImag: clean_zero(need), index: 1 })
+    }
+    if found[1].dLambda < found[0].dLambda { found.reverse() }
+    found[1].index = 2
+    found
+}
+
+fn smith_chart(params: std.json.Value) -> SmithChart fails { ExportProblem } {
+    let pi = std.f64.PI
+    let one = complex(1.0, 0.0)
+    let z0 = tool_positive(given(params, "z0", "50"), "Characteristic impedance Z0", 1e25, 1e25)?
+    let zl = read_complex(given(params, "zl", "100 + j50"), "Load impedance ZL")?
+    if zl.re < 0.0 { fail problem("Load resistance R_L must be zero or positive for a passive Smith chart.") }
+    let distance = tool_nonnegative(given(params, "distanceLambda", "0.125"), "Distance toward generator (d / lambda)", 100.0, 1e25)?
+    let stub = plain_text(given(params, "stubType", "shunt"))
+    if stub != "shunt" && stub != "series" { fail problem("Stub type must be shunt or series.") }
+    let termination = plain_text(given(params, "stubTermination", "short"))
+    if termination != "short" && termination != "open" { fail problem("Stub termination must be short or open.") }
+
+    let z = c_div(zl, complex(z0, 0.0), "Characteristic impedance")?
+    let y: Option<Complex> = .None
+    if c_abs(z) > 1e-15 { y = .Some(c_div(one, z, "Complex divisor")?) }
+    let load = c_div(c_sub(z, one), c_add(z, one), "Complex divisor")?
+    let gamma = phasor(load)
+    let size = gamma.mag
+    let total = size >= 1.0 - 1e-12
+    let turn = 0.0 - 4.0 * pi * distance
+    let arriving = c_mul(load, complex(std.f64.cos(turn), std.f64.sin(turn)))
+    let below = c_sub(one, arriving)
+    let input_norm: Option<Complex> = .None
+    let input: Option<Complex> = .None
+    if c_abs(below) >= 1e-12 {
+        let value = c_div(c_add(one, arriving), below, "Complex divisor")?
+        input_norm = .Some(value.clone())
+        input = .Some(c_scale(value, z0))
+    }
+    let angle = std.f64.atan2(load.im, load.re)
+    let to_max = if size < 1e-15 { 0.0 } else { wrapped(angle, 2.0 * pi) / (4.0 * pi) }
+    let to_min = if size < 1e-15 { 0.0 } else { wrapped(angle - pi, 2.0 * pi) / (4.0 * pi) }
+    let vswr = if total { 0.0 } else { (1.0 + size) / (1.0 - size) }
+
+    let quarter: Option<QuarterWave> = .None
+    if zl.re > 0.0 && !total {
+        let r_min = z0 / vswr
+        let r_max = z0 * vswr
+        let direct = std.f64.abs(z.im) < 1e-9
+        let nearer = to_min <= to_max
+        let real = if direct { zl.re } else if nearer { r_min } else { r_max }
+        quarter = .Some(QuarterWave {
+            direct, dToMatchLambda: if direct { 0.0 } else if nearer { to_min } else { to_max }, rReal: real, zQuarterWave: std.f64.sqrt(z0 * real),
+            dVminLambda: to_min, rMin: r_min, zQwMin: std.f64.sqrt(z0 * r_min), dVmaxLambda: to_max, rMax: r_max, zQwMax: std.f64.sqrt(z0 * r_max)
+        })
+    }
+    let stubs = Vec.new<StubMatch>()
+    if zl.re > 0.0 && y is .Some(admittance) {
+        let shunt = stub == "shunt"
+        stubs = stub_matches(if shunt { z.re } else { admittance.re }, if shunt { z.im } else { admittance.im }, shunt == (termination == "short"))
+    }
+    SmithChart {
+        z0, zl, zNorm: z, yNorm: y, gammaL: gamma, vswr: if total { .None } else { .Some(vswr) },
+        returnLossDb: if size <= 1e-15 { .None } else { .Some(-20.0 * std.f64.log10(size)) },
+        mismatchLossDb: if total { .None } else { .Some(-10.0 * std.f64.log10(1.0 - size * size)) },
+        distanceLambda: distance, gammaIn: phasor(arriving), zInNorm: input_norm, zIn: input, dVmaxLambda: to_max, dVminLambda: to_min, qwMatch: quarter,
+        stubType: stub, stubTermination: termination, stubSolutions: stubs,
+        geometry: SmithLines { unitCircle: smith_circle(0.0, 1.0), r1Circle: smith_circle(0.5, 0.5), xPosArc: reactance_arc(1.0), xNegArc: reactance_arc(-1.0), swrCircle: smith_circle(0.0, size) }
+    }
+}
+
+@derive(std.Json)
+struct FieldSource { x: f64, y: f64, value: f64 }
+
+@derive(std.Json)
+struct FieldPoint { x: f64, y: f64, vx: f64, vy: f64, mag: f64, scalar: f64 }
+
+@derive(std.Json)
+struct FieldMap { mode: str, sources: Vec<FieldSource>, probe: std.json.Value, span: f64, gridN: i64, grid: Vec<FieldPoint> }
+
+fn field_sources(text: str, charge: bool) -> Vec<FieldSource> fails { ExportProblem } {
+    let rows = numbered_lines(text)
+    if rows.is_empty() { fail problem("Enter at least one ${if charge { "point charge" } else { "line current" }}.") }
+    if rows.len() > 12 { fail problem("Use up to 12 sources.") }
+    let result = Vec.new<FieldSource>()
+    for row in rows {
+        let (number, line) = row
+        let words = split_words(line)
+        if words.len() != 3 { fail problem("Line $number needs: x(m) y(m) ${if charge { "Q(C)" } else { "I(A)" }}.") }
+        result.push(FieldSource {
+            x: tool_range(words[0], -100.0, 100.0, "Line $number x coordinate")?, y: tool_range(words[1], -100.0, 100.0, "Line $number y coordinate")?,
+            value: tool_number(words[2], "Line $number ${if charge { "charge Q" } else { "current I" }}")?
+        })
+    }
+    result
+}
+
+fn permeability() -> f64 { 4.0 * std.f64.PI * 1e-7 }
+
+// None at a source itself.
+fn field_at(x: f64, y: f64, sources: Vec<FieldSource>, charge: bool) -> Option<FieldPoint> {
+    let fx: f64 = 0.0
+    let fy: f64 = 0.0
+    let scalar: f64 = 0.0
+    for s in sources {
+        let dx = x - s.x
+        let dy = y - s.y
+        let r2 = dx * dx + dy * dy
+        let r = std.f64.sqrt(r2)
+        if r < 1e-9 { return .None }
+        if charge {
+            let k = 1.0 / (4.0 * std.f64.PI * 8.8541878128e-12) * s.value
+            fx += k * dx / (r2 * r)
+            fy += k * dy / (r2 * r)
+            scalar += k / r
+        } else {
+            let k = permeability() / (2.0 * std.f64.PI) * s.value
+            fx -= k * dy / r2
+            fy += k * dx / r2
+            scalar -= k * std.f64.ln(r)
+        }
+    }
+    .Some(FieldPoint { x, y, vx: clean_zero(fx), vy: clean_zero(fy), mag: std.f64.hypot(fx, fy), scalar: clean_zero(scalar) })
+}
+
+fn field_map(params: std.json.Value) -> FieldMap fails { ExportProblem } {
+    let mode = plain_text(given(params, "mode", "charge"))
+    if mode != "charge" && mode != "current" { fail problem("Field mode must be charge or current.") }
+    let charge = mode == "charge"
+    let sources = field_sources(read_text(params, "sources"), charge)?
+    let x = tool_range(given(params, "probeX", "0"), -100.0, 100.0, "Probe x")?
+    let y = tool_range(given(params, "probeY", "0.5"), -100.0, 100.0, "Probe y")?
+    let span = tool_positive(given(params, "span", "2"), "Plot half-span (m)", 100.0, 1e25)?
+    let count = tool_integer(given(params, "gridN", "11"), 5, 21, "Grid resolution")?
+    let .Some(at) = field_at(x, y, sources, charge) else {
+        fail problem("Probe point coincides with a source location. Move the probe away from the source.")
+    }
+    let grid = Vec.new<FieldPoint>()
+    let step = (count - 1).to_f64()
+    for iy in 0..count {
+        let gy = (0.0 - span) + (2.0 * span * iy.to_f64()) / step
+        for ix in 0..count {
+            let gx = (0.0 - span) + (2.0 * span * ix.to_f64()) / step
+            let close = false
+            for s in sources { if std.f64.hypot(gx - s.x, gy - s.y) < 0.04 * span { close = true } }
+            if close { continue }
+            if field_at(gx, gy, sources, charge) is .Some(found) { if std.f64.is_finite(found.mag) { grid.push(found) } }
+        }
+    }
+    let probe = std.json.object()
+    let push = [("x", x), ("y", y), (if charge { "ex" } else { "bx" }, at.vx), (if charge { "ey" } else { "by" }, at.vy), (if charge { "eMag" } else { "bMag" }, at.mag),
+        ("angleDeg", if at.mag == 0.0 { 0.0 } else { clean_zero(std.f64.atan2(at.vy, at.vx) * 180.0 / std.f64.PI) }), (if charge { "potential" } else { "az" }, at.scalar)].to_vec()
+    if !charge {
+        push.push(("hx", at.vx / permeability()))
+        push.push(("hy", at.vy / permeability()))
+        push.push(("hMag", at.mag / permeability()))
+    }
+    for pair in push { let (key, number) = pair; probe.push(key, std.json.Value.from_f64(number)) }
+    FieldMap { mode, sources, probe: probe.finish(), span, gridN: count, grid }
+}
+
+struct Antenna { array: bool, count: f64, size: f64, shift: f64 }
+
+// The unscaled pattern at one angle from the axis.
+fn antenna_raw(antenna: Antenna, theta: f64) -> f64 {
+    if antenna.array {
+        let psi = 2.0 * std.f64.PI * antenna.size * std.f64.cos(theta) + antenna.shift
+        let below = std.f64.sin(0.5 * psi)
+        return if std.f64.abs(below) < 1e-10 { 1.0 } else { std.f64.abs(std.f64.sin(0.5 * antenna.count * psi) / (antenna.count * below)) }
+    }
+    let half = std.f64.PI * antenna.size
+    let s = std.f64.sin(theta)
+    if std.f64.abs(s) < 1e-9 { 0.0 } else { std.f64.abs((std.f64.cos(half * std.f64.cos(theta)) - std.f64.cos(half)) / s) }
+}
+
+@derive(std.Json)
+struct PolarPoint { deg: i64, norm: f64, db: f64 }
+
+struct Beam { peak: f64, half_power: Option<f64>, first_null: Option<f64>, sidelobe: Option<f64> }
+
+fn beam_metrics(norms: Vec<f64>) -> Beam {
+    let last = norms.len() - 1
+    // Equal lobes differ only by rounding, so the first one wins.
+    let peak: u64 = 0
+    for i in 1..norms.len() { if norms[i] > norms[peak] * (1.0 + 1e-12) { peak = i } }
+    let level = std.f64.sqrt(0.5)
+    let left: Option<f64> = .None
+    let i = peak
+    while i > 0 {
+        if norms[i] >= level && norms[i - 1] < level {
+            left = .Some(((i - 1).to_f64() + (level - norms[i - 1]) / (norms[i] - norms[i - 1])) * 0.5)
+            break
+        }
+        i -= 1
+    }
+    let right: Option<f64> = .None
+    i = peak
+    while i < last {
+        if norms[i] >= level && norms[i + 1] < level {
+            right = .Some(((i + 1).to_f64() - (level - norms[i + 1]) / (norms[i] - norms[i + 1])) * 0.5)
+            break
+        }
+        i += 1
+    }
+    let at = peak.to_f64() * 0.5
+    let width: Option<f64> = match (left, right) {
+        (.Some(a), .Some(b)) => .Some(b - a),
+        (.None, .Some(b)) => if at <= 1.0 { .Some(2.0 * b) } else { .None },
+        (.Some(a), .None) => if at >= 179.0 { .Some(2.0 * (180.0 - a)) } else { .None },
+        _ => .None
+    }
+    let left_null: u64 = 0
+    i = peak
+    while i > 1 {
+        i -= 1
+        if norms[i] <= norms[i - 1] && norms[i] <= norms[i + 1] && norms[i] < 0.05 { left_null = i; break }
+    }
+    let right_null = last
+    i = peak + 1
+    while i < last {
+        if norms[i] <= norms[i - 1] && norms[i] <= norms[i + 1] && norms[i] < 0.05 { right_null = i; break }
+        i += 1
+    }
+    let side: f64 = 0.0
+    for k in 1..last {
+        if k >= left_null && k <= right_null { continue }
+        if norms[k] >= norms[k - 1] && norms[k] >= norms[k + 1] && norms[k] > side { side = norms[k] }
+    }
+    let nulls: Option<f64> = .None
+    if left_null > 0 && right_null < last { nulls = .Some((right_null - left_null).to_f64() * 0.5) }
+    let lobe: Option<f64> = .None
+    if side > 1e-6 { lobe = .Some(20.0 * std.f64.log10(side)) }
+    Beam { peak: at, half_power: width, first_null: nulls, sidelobe: lobe }
+}
+
+@derive(std.Json)
+struct DipolePattern {
+    mode: str
+    lengthLambda: f64
+    directivity: f64
+    directivityDbi: f64
+    rRad: f64
+    rIn: Option<f64>
+    peakAngleDeg: f64
+    hpbwDeg: Option<f64>
+    fnbwDeg: Option<f64>
+    sidelobeLevelDb: Option<f64>
+    cartesianDbPoints: Vec<Vec<f64>>
+    polarPoints: Vec<PolarPoint>
+}
+
+@derive(std.Json)
+struct ArrayPattern {
+    mode: str
+    elements: i64
+    spacingLambda: f64
+    phaseDeg: f64
+    directivity: f64
+    directivityDbi: f64
+    peakAngleDeg: f64
+    hpbwDeg: Option<f64>
+    fnbwDeg: Option<f64>
+    sidelobeLevelDb: Option<f64>
+    gratingLobes: bool
+    principalMaximaCount: i64
+    visiblePsiSpan: f64
+    cartesianDbPoints: Vec<Vec<f64>>
+    polarPoints: Vec<PolarPoint>
+}
+
+fn antenna_pattern(params: std.json.Value) -> str fails { ExportProblem } {
+    let pi = std.f64.PI
+    let mode = plain_text(given(params, "mode", "dipole"))
+    if mode != "dipole" && mode != "ula" { fail problem("Choose antenna mode dipole or ula.") }
+    let array = mode == "ula"
+    let elements: i64 = 0
+    let size: f64 = 0.0
+    let phase: f64 = 0.0
+    if array {
+        elements = tool_integer(given(params, "elements", "8"), 2, 64, "Number of elements N")?
+        size = tool_range(given(params, "spacingLambda", "0.5"), 0.01, 10.0, "Element spacing (d / lambda)")?
+        phase = tool_range(given(params, "phaseDeg", "0"), -360.0, 360.0, "Progressive phase shift beta (deg)")?
+    } else { size = tool_range(given(params, "lengthLambda", "0.5"), 0.001, 5.0, "Dipole length (L / lambda)")? }
+    let shift = phase * pi / 180.0
+    let antenna = Antenna { array, count: elements.to_f64(), size, shift }
+    let norms = Vec.new<f64>()
+    let peak: f64 = if array { 1.0 } else { 0.0 }
+    for i in 0..361 {
+        let value = antenna_raw(antenna, i.to_f64() * 0.5 * pi / 180.0)
+        if !array && value > peak { peak = value }
+        norms.push(value)
+    }
+    if peak <= 0.0 { fail problem("Dipole radiation pattern is identically zero.") }
+    let decibels = Vec.new<f64>()
+    let lines = Vec.new<Vec<f64>>()
+    for i in 0..361 {
+        norms[i] = norms[i] / peak
+        let db = if norms[i] > 1e-6 { 20.0 * std.f64.log10(norms[i]) } else { -120.0 }
+        decibels.push(db)
+        lines.push(point(i.to_f64() * 0.5, if db > -40.0 { db } else { -40.0 }))
+    }
+    // Simpson's rule over the power pattern.
+    let h = pi / 720.0
+    let sum: f64 = 0.0
+    for i in 0..721 {
+        let theta = i.to_f64() * h
+        let r = antenna_raw(antenna, theta)
+        sum += (if i == 0 || i == 720 { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 }) * r * r * std.f64.sin(theta)
+    }
+    let power = sum * h / 3.0
+    let directivity = 2.0 / (power / (peak * peak))
+    let polar = Vec.new<PolarPoint>()
+    for d in 0i64..361 {
+        let k = (if d <= 180 { d * 2 } else { 720 - d * 2 }).to_u64()
+        polar.push(PolarPoint { deg: d, norm: norms[k], db: decibels[k] })
+    }
+    let beam = beam_metrics(norms)
+    if !array {
+        let half = std.f64.sin(pi * size)
+        let input: Option<f64> = .None
+        if std.f64.abs(half) > 1e-3 { input = .Some(60.0 * power / (half * half)) }
+        return std.json.encode(DipolePattern {
+            mode, lengthLambda: size, directivity, directivityDbi: 10.0 * std.f64.log10(directivity), rRad: 60.0 * power, rIn: input,
+            peakAngleDeg: beam.peak, hpbwDeg: beam.half_power, fnbwDeg: beam.first_null, sidelobeLevelDb: beam.sidelobe, cartesianDbPoints: lines, polarPoints: polar
+        })
+    }
+    let low = std.f64.ceil((shift - 2.0 * pi * size) / (2.0 * pi) - 1e-9)
+    let high = std.f64.floor((shift + 2.0 * pi * size) / (2.0 * pi) + 1e-9)
+    let maxima = (high - low).to_i64() + 1
+    if maxima < 1 { maxima = 1 }
+    std.json.encode(ArrayPattern {
+        mode, elements, spacingLambda: size, phaseDeg: phase, directivity, directivityDbi: 10.0 * std.f64.log10(directivity),
+        peakAngleDeg: beam.peak, hpbwDeg: beam.half_power, fnbwDeg: beam.first_null, sidelobeLevelDb: beam.sidelobe,
+        gratingLobes: maxima > 1, principalMaximaCount: maxima, visiblePsiSpan: 4.0 * pi * size, cartesianDbPoints: lines, polarPoints: polar
+    })
+}
+
+@derive(std.Json)
+struct Junction {
+    material: str
+    materialName: str
+    temperatureK: f64
+    vt: f64
+    ni: f64
+    epsR: f64
+    na: f64
+    nd: f64
+    va: f64
+    area: f64
+    isat: f64
+    n: f64
+    vbi: f64
+    depletionValid: bool
+    wCm: Option<f64>
+    wUm: Option<f64>
+    xpCm: Option<f64>
+    xpUm: Option<f64>
+    xnCm: Option<f64>
+    xnUm: Option<f64>
+    eMax: Option<f64>
+    cj: Option<f64>
+    cjPf: Option<f64>
+    current: f64
+    currentMa: f64
+    rd: std.json.Value
+    ivCurve: Vec<Vec<f64>>
+}
+
+fn when(shown: bool, value: f64) -> Option<f64> { if shown { .Some(value) } else { .None } }
+
+fn junction(params: std.json.Value) -> Junction fails { ExportProblem } {
+    let mat = semi_material(given(params, "material", "Si"))?
+    let na = tool_positive(given(params, "na", "1e17"), "Acceptor doping Na (cm^-3)", 1e22, 1e25)?
+    let nd = tool_positive(given(params, "nd", "1e15"), "Donor doping Nd (cm^-3)", 1e22, 1e25)?
+    let va = tool_range(given(params, "va", "-2"), -100.0, 2.0, "Applied voltage Va (V)")?
+    let area = tool_positive(given(params, "area", "1e-4"), "Junction area A (cm^2)", 100.0, 1e25)?
+    let isat = tool_positive(given(params, "isat", "1p"), "Saturation current Is (A)", 1.0, 1e25)?
+    let n = tool_range(given(params, "n", "1"), 1.0, 5.0, "Ideality factor n")?
+    let ni2 = mat.ni * mat.ni
+    if na * nd <= ni2 { fail problem("Doping product Na * Nd must exceed ni^2 at 300 K so a pn junction barrier forms.") }
+    let vt = thermal_voltage()
+    let vbi = vt * std.f64.ln((na * nd) / ni2)
+    let eps = mat.eps * 8.8541878128e-14
+    let valid = va < vbi
+    let gap = if valid { vbi - va } else { 1.0 }
+    let w = std.f64.sqrt((2.0 * eps / ELECTRON) * (1.0 / na + 1.0 / nd) * gap)
+    let xp = w * (nd / (na + nd))
+    let xn = w * (na / (na + nd))
+    let cj = eps * area / w
+    let growth = std.f64.exp(std.f64.min(va / (n * vt), 60.0))
+    let current = isat * (growth - 1.0)
+    let rd = n * vt / (isat * growth)
+    let low = std.f64.min(-2.0, va)
+    let high = std.f64.min(0.85, std.f64.max(0.75, va))
+    let curve = Vec.new<Vec<f64>>()
+    for i in 0..101 {
+        let v = low + (high - low) * i.to_f64() / 100.0
+        let ma = isat * (std.f64.exp(std.f64.min(v / (n * vt), 40.0)) - 1.0) * 1000.0
+        if std.f64.abs(ma) <= 1e6 { curve.push(point(v, ma)) }
+    }
+    Junction {
+        material: mat.code.clone(), materialName: mat.name.clone(), temperatureK: 300.0, vt, ni: mat.ni, epsR: mat.eps, na, nd, va, area, isat, n, vbi, depletionValid: valid,
+        wCm: when(valid, w), wUm: when(valid, w * 1e4), xpCm: when(valid, xp), xpUm: when(valid, xp * 1e4), xnCm: when(valid, xn), xnUm: when(valid, xn * 1e4),
+        eMax: when(valid, 2.0 * gap / w), cj: when(valid, cj), cjPf: when(valid, cj * 1e12), current, currentMa: current * 1000.0, rd: number_value(rd), ivCurve: curve
+    }
+}
+
+@derive(std.Json)
+struct Doping {
+    material: str
+    materialName: str
+    temperatureK: f64
+    kT: f64
+    eg: f64
+    ni: f64
+    nc: f64
+    nv: f64
+    epsR: f64
+    nd: f64
+    na: f64
+    netDoping: f64
+    type: str
+    n0: f64
+    p0: f64
+    massActionProduct: f64
+    efMinusEi: f64
+    ecMinusEf: f64
+    efMinusEv: f64
+    degenerate: bool
+    sweepN: Vec<Vec<f64>>
+    sweepP: Vec<Vec<f64>>
+}
+
+fn doping(params: std.json.Value) -> Doping fails { ExportProblem } {
+    let mat = semi_material(given(params, "material", "Si"))?
+    let nd = tool_nonnegative(given(params, "nd", "1e16"), "Donor concentration Nd (cm^-3)", 1e22, 1e25)?
+    let na = tool_nonnegative(given(params, "na", "0"), "Acceptor concentration Na (cm^-3)", 1e22, 1e25)?
+    let ni = mat.ni
+    let vt = thermal_voltage()
+    let net = nd - na
+    let major = 0.5 * (std.f64.abs(net) + std.f64.hypot(net, 2.0 * ni))
+    let minor = ni * ni / major
+    let n0 = if net >= 0.0 { major } else { minor }
+    let p0 = if net >= 0.0 { minor } else { major }
+    let sweep_n = Vec.new<Vec<f64>>()
+    let sweep_p = Vec.new<Vec<f64>>()
+    for i in 0..61 {
+        let power = 10.0 + 9.0 * i.to_f64() / 60.0
+        let level = std.f64.pow(10.0, power)
+        let shift = vt * std.f64.ln(0.5 * (level + std.f64.hypot(level, 2.0 * ni)) / ni)
+        sweep_n.push(point(power, shift))
+        sweep_p.push(point(power, 0.0 - shift))
+    }
+    Doping {
+        material: mat.code.clone(), materialName: mat.name.clone(), temperatureK: 300.0, kT: vt, eg: mat.eg, ni, nc: mat.nc, nv: mat.nv, epsR: mat.eps, nd, na, netDoping: net,
+        type: if std.f64.abs(net) < 0.01 * ni { "Intrinsic" } else if net > 0.0 { "n-type" } else { "p-type" }, n0, p0, massActionProduct: n0 * p0,
+        efMinusEi: vt * std.f64.ln(n0 / ni), ecMinusEf: vt * std.f64.ln(mat.nc / n0), efMinusEv: vt * std.f64.ln(mat.nv / p0),
+        degenerate: n0 > 0.1 * mat.nc || p0 > 0.1 * mat.nv, sweepN: sweep_n, sweepP: sweep_p
+    }
+}
+
+fn field_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    match read_text(root, "op") {
+        "smithChart" => std.json.encode(smith_chart(params)?),
+        "fieldMap" => std.json.encode(field_map(params)?),
+        "antennaPattern" => antenna_pattern(params)?,
+        "pnJunction" => std.json.encode(junction(params)?),
+        _ => std.json.encode(doping(params)?)
+    }
+}
+
+@export("field_tool")
+pub fn field_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = field_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}
+
+test "equal antenna lobes give the first angle" {
+    let norms = Vec.filled<f64>(361, 0.1)
+    norms[106] = 1.0
+    norms[254] = 1.0000000000000002
+    assert beam_metrics(norms).peak == 53.0
+}

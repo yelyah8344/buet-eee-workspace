@@ -1,0 +1,122 @@
+namespace planner
+
+struct ScheduledRow {
+    id: str
+    date: str
+    day: i64
+    start: str
+    end: str
+}
+
+struct MoveRow {
+    id: str
+    original: str
+    start: str
+    cancelled: bool
+    end: str
+    source: u64
+}
+
+@derive(std.Json)
+struct Occurrence {
+    row: u64
+    change: Option<u64>
+    day: i32
+}
+
+struct TimedOccurrence {
+    value: Occurrence
+    start: str
+    end: str
+    order: u64
+}
+
+fn change_fits(date: str, weekday: i64, original: str) -> bool {
+    if !date.is_empty() { return original == date }
+    let dow = day_of_week(original)
+    dow >= 0 && dow.to_i64() == weekday
+}
+
+@export("fits_change")
+pub fn fits_change(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Cursor.new(input)
+    let fits = change_fits(field_text(root, "date"), root.i64_or("day", -1) ?? -1, field_text(root, "originalDate"))
+    write_json(std.json.encode(fits), mut output)
+}
+
+fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrence> fails { std.json.Bad } {
+    let sem = field_text(root, "sem")
+    let day = day_of_week(date)
+    let routine = root.field("routine")?
+    let changes = root.field("changes")?
+    let rows = Vec.new<ScheduledRow>()
+    let moves = Vec.new<MoveRow>()
+    let suppressed = Set.new<str>()
+    let source: u64 = 0
+    loop {
+        let .Some(change) = changes.next_elem()? else { break }
+        let index = source
+        source += 1
+        if field_text(change, "sem") != sem { continue }
+        let original = field_text(change, "originalDate")
+        let target = field_text(change, "date")
+        if original != date && target != date { continue }
+        let id = field_text(change, "id")
+        if original == date { let _ = suppressed.insert(id.clone()) }
+        if target == date {
+            moves.push(MoveRow {
+                id, original, start: field_text(change, "start"), end: field_text(change, "end"),
+                cancelled: change.bool_or("cancelled", false) ?? false, source: index
+            })
+        }
+    }
+    loop {
+        let .Some(item) = routine.next_elem()? else { break }
+        rows.push(ScheduledRow {
+            id: field_text(item, "id"), date: field_text(item, "date"),
+            day: item.i64_or("day", -1) ?? -1, start: field_text(item, "start"), end: field_text(item, "end")
+        })
+    }
+    let entries = Vec.new<TimedOccurrence>()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let runs = if row.date.is_empty() { held && day >= 0 && row.day == day.to_i64() } else { row.date == date }
+        if runs && !suppressed.contains(row.id) {
+            let value = Occurrence { row: i, change: .None, day }
+            entries.push(TimedOccurrence { value, start: row.start.clone(), end: row.end.clone(), order: i })
+        }
+    }
+    for change in moves {
+        if change.cancelled { continue }
+        for i in 0..rows.len() {
+            let row = rows[i]
+            if row.id != change.id { continue }
+            if change_fits(row.date, row.day, change.original) {
+                let value = Occurrence { row: i, change: .Some(change.source), day }
+                entries.push(TimedOccurrence { value, start: change.start.clone(), end: if change.end.is_empty() { row.end.clone() } else { change.end.clone() }, order: rows.len() + change.source })
+            }
+            break
+        }
+    }
+    entries.sort_by { a, b => a.start.cmp(b.start).then(a.order.cmp(b.order)) }
+    entries
+}
+
+fn occurrence_plan(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    let entries = scheduled(root, field_text(root, "date"), root.bool_or("held", true)?)?
+    let result = Vec.new<Occurrence>()
+    for entry in move entries { result.push(entry.value) }
+    std.json.encode(result)
+}
+
+@export("routine_occurrences")
+pub fn routine_occurrences(input: [u8], mut output: [u8]) -> u32 {
+    write_json(occurrence_plan(input) ?? "[]", mut output)
+}
+
+test "a move follows its original day" {
+    assert change_fits("", 6, "2027-01-02")
+    assert !change_fits("", 1, "2027-01-02")
+    assert !change_fits("2027-01-02", 6, "2027-01-09")
+}

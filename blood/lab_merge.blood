@@ -1,0 +1,50 @@
+namespace planner
+
+// Decide one import at a time, so a renamed item also participates in
+// subsequent duplicate checks. The browser retains all document bodies.
+fn lab_merge_action(root: std.json.Value) -> std.json.Value {
+    let schematic = read_text(root, "list") == "schematics"
+    let limit: u64 = if schematic { 100 } else { 200 }
+    let out = std.json.object()
+    if has(root, "length") {
+        let length = value_at(root, "length").as_f64() ?? -1.0
+        let count = value_at(root, "count").as_f64() ?? -1.0
+        if length < 0.0 || count < 0.0 || count > limit.to_f64() || (schematic && length > 2097152.0) {
+            add_text(mut out, "error", "The combined lab library is too large.")
+        }
+        return out.finish()
+    }
+    if true_flag(root, "duplicate") {
+        put_flag(mut out, "skip", true)
+        return out.finish()
+    }
+    let name = read_text(root, "name")
+    let id = if schematic { read_text(root, "id") } else { name.clone() }
+    let taken = Set.new<str>()
+    for key in text_items(root, "keys") { taken.insert(key.clone()) }
+    if id.is_empty() || name.is_empty() {
+        add_text(mut out, "error", "Unreadable lab item.")
+        return out.finish()
+    }
+    if taken.contains(id) {
+        let n: u64 = 1
+        loop {
+            let suffix = if n == 1 { "" } else { " $n" }
+            let title = "${cut_text(name, 80)} (this device$suffix)"
+            let key = if schematic { "${cut_text(id, 60)}-device-$n" } else { title.clone() }
+            if !taken.contains(key) {
+                add_text(mut out, "name", title)
+                if schematic { add_text(mut out, "id", key) }
+                break
+            }
+            n += 1
+        }
+    }
+    out.finish()
+}
+
+@export("lab_merge")
+pub fn lab_merge(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Value.parse_bytes(input) catch { _ => { return write_json("null", mut output) } }
+    write_json(lab_merge_action(root).encode(), mut output)
+}

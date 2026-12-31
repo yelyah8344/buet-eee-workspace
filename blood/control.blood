@@ -1,0 +1,739 @@
+namespace planner
+
+// Control tools: transfer functions (stability, time and frequency response, root locus, PID) and state space.
+
+fn typed_number(raw: str, label: str) -> f64 fails { ExportProblem } {
+    let .Some(number) = decimal_number(raw.trim().clone()) else { fail problem("$label must be a finite number.") }
+    if !std.f64.is_finite(number) || std.f64.abs(number) > 1e100 { fail problem("$label must be a finite number of magnitude at most 1e100.") }
+    clean_zero(number)
+}
+
+fn read_poly(raw: str, label: str) -> Vec<f64> fails { ExportProblem } {
+    if raw.len() > 4000 { fail problem("$label input is too long.") }
+    let words = split_words(raw)
+    if words.is_empty() { fail problem("$label cannot be empty.") }
+    if words.len() > 20 { fail problem("$label can contain at most 20 values.") }
+    let result = Vec.new<f64>()
+    for i in 0..words.len() { result.push(typed_number(words[i], "$label coefficient ${i + 1}")?) }
+    poly_trim(result)
+}
+
+fn read_matrix(raw: str, label: str, max_rows: u64, max_columns: u64) -> Vec<Vec<f64>> fails { ExportProblem } {
+    if raw.len() > 4000 { fail problem("$label input is too long.") }
+    let lines = Vec.new<str>()
+    for line in raw.replace(";", "\n").split("\n") { if !line.trim().is_empty() { lines.push(line.clone()) } }
+    if lines.is_empty() { fail problem("$label cannot be empty.") }
+    if lines.len() > max_rows { fail problem("$label can have at most $max_rows rows.") }
+    let result = Vec.new<Vec<f64>>()
+    for i in 0..lines.len() {
+        let words = split_words(lines[i])
+        if words.is_empty() { fail problem("$label row ${i + 1} is empty.") }
+        if words.len() > max_columns { fail problem("$label can have at most $max_columns columns.") }
+        if i > 0 && words.len() != result[0].len() { fail problem("$label row ${i + 1} has ${words.len()} columns, expected ${result[0].len()}.") }
+        let row = Vec.new<f64>()
+        for j in 0..words.len() { row.push(typed_number(words[j], "$label entry (${i + 1}, ${j + 1})")?) }
+        result.push(row)
+    }
+    result
+}
+
+// The verdict and how many poles are in the right half plane.
+fn pole_verdict(poles: Vec<Complex>) -> (str, u64) {
+    let right: u64 = 0
+    let edge = Vec.new<Complex>()
+    for p in poles {
+        let tolerance = 1e-7 * std.f64.max(1.0, c_abs(p))
+        if p.re > tolerance { right += 1 } else if std.f64.abs(p.re) <= tolerance { edge.push(p.clone()) }
+    }
+    if right > 0 { return ("Unstable", right) }
+    // A repeated pole on the imaginary axis grows with time.
+    for i in 0..edge.len() {
+        for j in (i + 1)..edge.len() { if c_abs(c_sub(edge[i], edge[j])) < 1e-4 * std.f64.max(1.0, c_abs(edge[i])) { return ("Unstable", 0) } }
+    }
+    (if edge.is_empty() { "Stable" } else { "Marginally stable" }, 0)
+}
+
+fn put_json<T: std.Json>(mut out: std.json.ObjectBuilder, key: str, value: T) { out.push(key, std.json.Value.parse(std.json.encode(value)) ?? std.json.Value.Null) }
+
+fn routh_array(den: Vec<f64>, poles: Vec<Complex>) -> std.json.Value {
+    let n = den.len() - 1
+    let columns = n / 2 + 1
+    let scale = largest_size(den)
+    let rows = mat_zeros(n + 1, columns)
+    let notes = Vec.filled<str>(n + 1, "")
+    let small = Vec.filled<bool>(n + 1, false)
+    for i in 0..(n + 1) { rows[i % 2][i / 2] = den[i] }
+    let zero_row = false
+    let epsilon = false
+    for i in 2..(n + 1) {
+        let row_scale = std.f64.max(scale, largest_size(rows[i - 1]))
+        let tolerance = 1e-11 * row_scale
+        if largest_size(rows[i - 1]) <= tolerance {
+            zero_row = true
+            // The row above is a polynomial in s. Its derivative takes this row's place.
+            for k in 0..columns {
+                let power = (n + 2 - i).to_f64() - 2.0 * k.to_f64()
+                rows[i - 1][k] = if power > 0.0 { power * rows[i - 2][k] } else { 0.0 }
+            }
+            notes[i - 1] = "All-zero row replaced by dA/ds"
+        } else if std.f64.abs(rows[i - 1][0]) <= tolerance {
+            epsilon = true
+            small[i - 1] = true
+            rows[i - 1][0] = 1e-6 * scale
+            notes[i - 1] = "Zero pivot replaced by eps > 0"
+        }
+        let pivot = rows[i - 1][0]
+        for k in 0..(columns - 1) {
+            let value = (pivot * rows[i - 2][k + 1] - rows[i - 2][0] * rows[i - 1][k + 1]) / pivot
+            rows[i][k] = if std.f64.abs(value) <= 1e-13 * row_scale { 0.0 } else { clean_zero(value) }
+        }
+        let largest = largest_size(rows[i])
+        if largest > 0.0 && (largest > 1e6 * scale || largest < 1e-6 * scale) {
+            for k in 0..columns { rows[i][k] = clean_zero(rows[i][k] / largest) }
+            notes[i] = "Scaled by positive factor"
+        }
+    }
+    let changes: u64 = 0
+    let last: f64 = 0.0
+    let first = Vec.new<f64>()
+    let shown = Vec.new<std.json.Value>()
+    for i in 0..(n + 1) {
+        let value = rows[i][0]
+        first.push(clean_zero(value))
+        if std.f64.abs(value) > 1e-12 * std.f64.max(scale, largest_size(rows[i])) {
+            if last * value < 0.0 { changes += 1 }
+            last = if value > 0.0 { 1.0 } else { -1.0 }
+        }
+        let cells = Vec.new<std.json.Value>()
+        for k in 0..columns { cells.push(if k == 0 && small[i] { text("0 (eps)") } else { number_value(rows[i][k]) }) }
+        let line = std.json.object()
+        line.push("power", text("s^${n - i}"))
+        put_json(mut line, "values", cells)
+        line.push("note", text(notes[i]))
+        shown.push(line.finish())
+    }
+    let (verdict, right) = pole_verdict(poles)
+    if changes > 0 { verdict = "Unstable" }
+    let out = std.json.object()
+    put_json(mut out, "rows", shown)
+    put_json(mut out, "firstColumn", first)
+    put(mut out, "signChanges", changes.to_f64())
+    put(mut out, "rhpPoles", std.num.max(changes, right).to_f64())
+    put_flag(mut out, "hasZeroRow", zero_row)
+    put_flag(mut out, "hasEpsilon", epsilon)
+    out.push("verdict", text(verdict))
+    out.finish()
+}
+
+fn clamp(x: f64, low: f64, high: f64) -> f64 { std.f64.max(low, std.f64.min(high, x)) }
+
+// Long enough for the slowest part to settle, or for a few swings.
+fn time_span(poles: Vec<Complex>) -> f64 {
+    let slowest = std.f64.INFINITY
+    let fastest_growth: f64 = 0.0
+    let slow_swing = std.f64.INFINITY
+    let smallest = std.f64.INFINITY
+    let stable: u64 = 0
+    for p in poles {
+        if c_abs(p) > 1e-7 { smallest = std.f64.min(smallest, c_abs(p)) }
+        if std.f64.abs(p.im) > 1e-7 { slow_swing = std.f64.min(slow_swing, std.f64.abs(p.im)) }
+        if p.re < -1e-7 { stable += 1; slowest = std.f64.min(slowest, 0.0 - p.re) }
+        fastest_growth = std.f64.max(fastest_growth, p.re)
+    }
+    let swings = 8.0 * std.f64.PI / slow_swing
+    let span: f64 = 10.0
+    if fastest_growth > 1e-7 { span = 4.0 / fastest_growth }
+    else if stable == poles.len() { span = std.f64.max(7.0 / slowest, std.f64.min(20.0 / slowest, swings)) }
+    else if swings > 0.0 { span = swings }
+    else if std.f64.is_finite(smallest) { span = 7.0 / smallest }
+    clamp(span, 1e-4, 1e4)
+}
+
+@derive(std.Json)
+struct StepMetrics { finalValue: Option<f64>, overshootPct: Option<f64>, peakValue: Option<f64>, peakTime: Option<f64>, riseTime: Option<f64>, settlingTime: Option<f64> }
+
+fn crossing_time(step: Vec<Vec<f64>>, target: f64) -> Option<f64> {
+    for i in 1..step.len() {
+        let a = step[i - 1][1] - target
+        let b = step[i][1] - target
+        if (a <= 0.0 && b >= 0.0) || (a >= 0.0 && b <= 0.0) {
+            let share: f64 = if a == b { 0.0 } else { 0.0 - a / (b - a) }
+            return .Some(step[i - 1][0] + share * (step[i][0] - step[i - 1][0]))
+        }
+    }
+    .None
+}
+
+fn step_metrics(step: Vec<Vec<f64>>, final_value: Option<f64>, verdict: str) -> StepMetrics {
+    let result = StepMetrics { finalValue: final_value.clone(), overshootPct: .None, peakValue: .None, peakTime: .None, riseTime: .None, settlingTime: .None }
+    let .Some(goal) = final_value else { return result }
+    if verdict != "Stable" { return result }
+    let peak = step[0].clone()
+    for at in step {
+        let higher = if goal > 0.0 { at[1] > peak[1] } else if goal < 0.0 { at[1] < peak[1] } else { std.f64.abs(at[1]) > std.f64.abs(peak[1]) }
+        if higher { peak = at.clone() }
+    }
+    result.peakValue = .Some(peak[1])
+    result.peakTime = .Some(peak[0])
+    if goal == 0.0 { return result }
+    result.overshootPct = .Some(clean_zero(std.f64.max(0.0, (peak[1] - goal) / goal * 100.0)))
+    if crossing_time(step, 0.1 * goal) is .Some(low) {
+        if crossing_time(step, 0.9 * goal) is .Some(high) { if high >= low { result.riseTime = .Some(clean_zero(high - low)) } }
+    }
+    let band = 0.02 * std.f64.abs(goal)
+    let i = step.len() - 1
+    if std.f64.abs(step[i][1] - goal) > band { return result }
+    result.settlingTime = .Some(0.0)
+    while i > 0 {
+        i -= 1
+        let outside = std.f64.abs(step[i][1] - goal) - band
+        if outside <= 0.0 { continue }
+        let inside = band - std.f64.abs(step[i + 1][1] - goal)
+        result.settlingTime = .Some(step[i][0] + outside / (outside + inside) * (step[i + 1][0] - step[i][0]))
+        break
+    }
+    result
+}
+
+struct Responses { gain: Option<f64>, direct: f64, step: Vec<Vec<f64>>, impulse: Vec<Vec<f64>>, metrics: StepMetrics }
+
+// Controllable canonical form, stepped exactly with the matrix exponential.
+fn responses(num: Vec<f64>, den: Vec<f64>, poles: Vec<Complex>, verdict: str) -> Responses fails { ExportProblem } {
+    let n = den.len() - 1
+    let steps: u64 = 240
+    let dt = time_span(poles) / steps.to_f64()
+    let top = Vec.filled<f64>(n + 1, 0.0)
+    for i in 0..num.len() { top[n + 1 - num.len() + i] = num[i] / den[0] }
+    let direct = clean_zero(top[0])
+    let c = Vec.new<f64>()
+    let system = mat_zeros(n + 1, n + 1)
+    for j in 0..n {
+        let below = den[j + 1] / den[0]
+        c.push(top[j + 1] - direct * below)
+        system[0][j] = 0.0 - below * dt
+        if j > 0 { system[j][j - 1] = dt }
+    }
+    system[0][n] = dt
+    let moved = mat_exp(system)?
+    let state = Vec.filled<f64>(n, 0.0)
+    let kicked = Vec.filled<f64>(n, 0.0)
+    kicked[0] = 1.0
+    let step = Vec.new<Vec<f64>>()
+    let impulse = Vec.new<Vec<f64>>()
+    for k in 0..(steps + 1) {
+        let y = direct
+        let h: f64 = 0.0
+        for j in 0..n { y += c[j] * state[j]; h += c[j] * kicked[j] }
+        if !std.f64.is_finite(y) || !std.f64.is_finite(h) { fail problem("Simulated response exceeded the supported numeric range.") }
+        step.push(point(k.to_f64() * dt, clean_zero(y)))
+        impulse.push(point(k.to_f64() * dt, clean_zero(h)))
+        let next = Vec.new<f64>()
+        let next_kicked = Vec.new<f64>()
+        for i in 0..n {
+            let s = moved[i][n]
+            let t: f64 = 0.0
+            for j in 0..n { s += moved[i][j] * state[j]; t += moved[i][j] * kicked[j] }
+            next.push(s)
+            next_kicked.push(t)
+        }
+        state = next
+        kicked = next_kicked
+    }
+    let last = den[n]
+    let gain: Option<f64> = .None
+    if std.f64.abs(last) > 1e-12 * largest_size(den) { gain = .Some(clean_zero(num[num.len() - 1] / last)) }
+    let metrics = step_metrics(step, gain, verdict)
+    Responses { gain, direct, step, impulse, metrics }
+}
+
+fn at_frequency(p: Vec<f64>, w: f64) -> Complex {
+    let result = Complex { re: 0.0, im: 0.0 }
+    for v in p { result = Complex { re: v - result.im * w, im: result.re * w } }
+    result
+}
+
+// G(jw), or None at a pole.
+fn frequency_value(num: Vec<f64>, den: Vec<f64>, w: f64) -> Option<Complex> {
+    let below = at_frequency(den, w)
+    let size = c_abs(below)
+    let bound: f64 = 0.0
+    for v in den { bound = bound * w + std.f64.abs(v) }
+    if !std.f64.is_finite(size) || size == 0.0 || (bound > 0.0 && size <= 1e-12 * bound) { return .None }
+    let above = at_frequency(num, w)
+    let square = below.re * below.re + below.im * below.im
+    let g = complex((above.re * below.re + above.im * below.im) / square, (above.im * below.re - above.re * below.im) / square)
+    if std.f64.is_finite(g.re) && std.f64.is_finite(g.im) { .Some(g) } else { .None }
+}
+
+// Smallest and largest root, leaving out those at the origin.
+fn root_sizes(poles: Vec<Complex>, roots: Vec<Complex>) -> Option<(f64, f64)> {
+    let low = std.f64.INFINITY
+    let high: f64 = 0.0
+    for list in [poles.clone(), roots.clone()] { for r in list { if c_abs(r) > 1e-7 { low = std.f64.min(low, c_abs(r)); high = std.f64.max(high, c_abs(r)) } } }
+    if high > 0.0 { .Some((low, high)) } else { .None }
+}
+
+// Powers of ten around the poles and zeros. The small margin keeps a root at exactly 0.1 or 10 from tipping over.
+fn frequency_range(poles: Vec<Complex>, roots: Vec<Complex>) -> (f64, f64) {
+    let (smallest, largest) = root_sizes(poles, roots) ?? (0.1, 10.0)
+    let low = std.f64.floor(std.f64.log10(smallest) + 1e-9) - 2.0
+    let high = std.f64.ceil(std.f64.log10(largest) - 1e-9) + 2.0
+    if high - low < 4.0 { low -= 1.0; high += 1.0 }
+    (std.f64.max(-6.0, low), std.f64.min(8.0, high))
+}
+
+fn pair(x: Option<f64>, y: Option<f64>) -> Vec<Option<f64>> {
+    let result = Vec.new<Option<f64>>()
+    result.push(x.clone())
+    result.push(y.clone())
+    result
+}
+
+fn log_step(low: f64, high: f64, i: u64, last: u64) -> f64 { low + (high - low) * i.to_f64() / last.to_f64() }
+
+fn end_zeros(p: Vec<f64>) -> u64 {
+    let count: u64 = 0
+    while count < p.len() && p[p.len() - 1 - count] == 0.0 { count += 1 }
+    count
+}
+
+fn angle_degrees(z: Complex) -> f64 { std.f64.atan2(z.im, z.re) * (180.0 / std.f64.PI) }
+
+// The browser rounds a half up, not away from zero.
+fn whole_turns(degrees: f64) -> f64 { 360.0 * std.f64.floor(degrees / 360.0 + 0.5) }
+
+@derive(std.Json)
+struct GainCross { omega: f64, phaseMargin: f64 }
+
+@derive(std.Json)
+struct PhaseCross { omega: f64, gainMargin: f64, gainMarginDb: f64 }
+
+@derive(std.Json)
+struct Bode {
+    magnitudePoints: Vec<Vec<Option<f64>>>
+    phasePoints: Vec<Vec<Option<f64>>>
+    gainCrossovers: Vec<GainCross>
+    phaseCrossovers: Vec<PhaseCross>
+    wgc: Option<f64>
+    phaseMargin: Option<f64>
+    wpc: Option<f64>
+    gainMargin: Option<f64>
+    gainMarginDb: Option<f64>
+}
+
+// Halves the interval on a log scale until the sign change is pinned down.
+fn pin_crossing(num: Vec<f64>, den: Vec<f64>, from: f64, to: f64, start: f64, gain: bool) -> f64 {
+    let low = from
+    let high = to
+    let below = start
+    for round in 0..48 {
+        let middle = std.f64.sqrt(low * high)
+        let .Some(g) = frequency_value(num, den, middle) else { break }
+        if gain && c_abs(g) <= 0.0 { break }
+        let value = if gain { std.f64.ln(c_abs(g)) } else { g.im }
+        if below == 0.0 || below * value <= 0.0 { high = middle } else { low = middle; below = value }
+    }
+    std.f64.sqrt(low * high)
+}
+
+fn bode(num: Vec<f64>, den: Vec<f64>, poles: Vec<Complex>, roots: Vec<Complex>) -> Bode {
+    let (low, high) = frequency_range(poles, roots)
+    let result = Bode {
+        magnitudePoints: Vec.new<Vec<Option<f64>>>(), phasePoints: Vec.new<Vec<Option<f64>>>(), gainCrossovers: Vec.new<GainCross>(), phaseCrossovers: Vec.new<PhaseCross>(),
+        wgc: .None, phaseMargin: .None, wpc: .None, gainMargin: .None, gainMarginDb: .None
+    }
+    // The phase starts on the low-frequency asymptote and then never jumps by a full turn.
+    let m = end_zeros(num)
+    let r = end_zeros(den)
+    let phase = (m.to_f64() - r.to_f64()) * 90.0 - (if num[num.len() - 1 - m] / den[den.len() - 1 - r] < 0.0 { 180.0 } else { 0.0 })
+    let start = phase
+    for i in 0..241 {
+        let x = log_step(low, high, i, 240)
+        let db: Option<f64> = .None
+        let degrees: Option<f64> = .None
+        phase = if i == 0 { start } else { phase }
+        if frequency_value(num, den, std.f64.pow(10.0, x)) is .Some(g) {
+            if c_abs(g) > 0.0 {
+                db = .Some(clean_zero(20.0 * std.f64.log10(c_abs(g))))
+                let raw = angle_degrees(g)
+                phase = clean_zero(raw + whole_turns(phase - raw))
+                degrees = .Some(phase)
+            }
+        }
+        if degrees is .None { phase = start }
+        result.magnitudePoints.push(pair(.Some(x), db))
+        result.phasePoints.push(pair(.Some(x), degrees))
+    }
+    let from = std.f64.min(std.f64.log10(1e-6), low)
+    let to = std.f64.max(6.0, high)
+    let last: Option<Complex> = .None
+    let last_w: f64 = 0.0
+    for i in 0..1201 {
+        let w = std.f64.pow(10.0, log_step(from, to, i, 1200))
+        let found = frequency_value(num, den, w)
+        if last is .Some(a) { if found is .Some(b) {
+            if c_abs(a) > 0.0 && c_abs(b) > 0.0 {
+                let before = std.f64.ln(c_abs(a))
+                if before == 0.0 || before * std.f64.ln(c_abs(b)) <= 0.0 {
+                    let cross = pin_crossing(num, den, last_w, w, before, true)
+                    if frequency_value(num, den, cross) is .Some(g) { if std.f64.abs(c_abs(g) - 1.0) < 1e-4 {
+                        let wrapped = angle_degrees(g)
+                        if wrapped <= 0.0 { wrapped += 360.0 }
+                        let known = false
+                        for c in result.gainCrossovers { if std.f64.abs(c.omega - cross) < 1e-5 * cross { known = true } }
+                        if !known { result.gainCrossovers.push(GainCross { omega: cross, phaseMargin: clean_zero(wrapped - 180.0) }) }
+                    } }
+                }
+            }
+            if a.im * b.im <= 0.0 && (a.re < 0.0 || b.re < 0.0) {
+                let cross = pin_crossing(num, den, last_w, w, a.im, false)
+                if frequency_value(num, den, cross) is .Some(g) { if g.re < -1e-12 * std.f64.max(1.0, c_abs(g)) && std.f64.abs(g.im) <= 1e-5 * std.f64.abs(g.re) {
+                    let margin = -1.0 / g.re
+                    let known = false
+                    for c in result.phaseCrossovers { if std.f64.abs(c.omega - cross) < 1e-5 * cross { known = true } }
+                    if !known { result.phaseCrossovers.push(PhaseCross { omega: cross, gainMargin: margin, gainMarginDb: clean_zero(20.0 * std.f64.log10(margin)) }) }
+                } }
+            }
+        } }
+        last = found
+        last_w = w
+    }
+    // The smallest margin is the one that counts, and the first of equal ones.
+    for c in result.gainCrossovers {
+        if std.f64.abs(c.phaseMargin) + 1e-6 < std.f64.abs(result.phaseMargin ?? std.f64.INFINITY) { result.wgc = .Some(c.omega); result.phaseMargin = .Some(c.phaseMargin) }
+    }
+    for c in result.phaseCrossovers {
+        if std.f64.abs(c.gainMarginDb) + 1e-6 < std.f64.abs(result.gainMarginDb ?? std.f64.INFINITY) {
+            result.wpc = .Some(c.omega)
+            result.gainMargin = .Some(c.gainMargin)
+            result.gainMarginDb = .Some(c.gainMarginDb)
+        }
+    }
+    result
+}
+
+@derive(std.Json)
+struct Nyquist { positivePoints: Vec<Vec<Option<f64>>>, negativePoints: Vec<Vec<Option<f64>>>, clipped: bool }
+
+fn nyquist(num: Vec<f64>, den: Vec<f64>, poles: Vec<Complex>, roots: Vec<Complex>) -> Nyquist {
+    let (low, high) = frequency_range(poles, roots)
+    let clipped = false
+    for p in poles { if std.f64.abs(p.re) <= 1e-5 * std.f64.max(1.0, c_abs(p)) { clipped = true } }
+    let limit: f64 = 1e6
+    if clipped {
+        // Near a pole on the axis the curve runs off to infinity, so it is cut.
+        let (smallest, largest) = root_sizes(poles, roots) ?? (1.0, 1.0)
+        let usual: f64 = 1.0
+        if frequency_value(num, den, 0.3 * smallest) is .Some(g) { usual = c_abs(g) }
+        limit = std.f64.max(5.0, 5.0 * usual)
+        if num.len() == den.len() { limit = std.f64.max(limit, 5.0 * std.f64.abs(num[0] / den[0])) }
+        limit = std.f64.min(500.0, limit)
+    }
+    let result = Nyquist { positivePoints: Vec.new<Vec<Option<f64>>>(), negativePoints: Vec.new<Vec<Option<f64>>>(), clipped }
+    let points = Vec.new<Option<Complex>>()
+    if !clipped { if frequency_value(num, den, 0.0) is .Some(g) { points.push(.Some(g)) } }
+    for i in 0..241 {
+        let found = frequency_value(num, den, std.f64.pow(10.0, log_step(low, high, i, 240)))
+        if found is .Some(g) { if c_abs(g) > limit { found = .None } }
+        points.push(found)
+    }
+    for item in points {
+        if item is .Some(g) {
+            result.positivePoints.push(pair(.Some(g.re), .Some(g.im)))
+            result.negativePoints.push(pair(.Some(g.re), .Some(clean_zero(0.0 - g.im))))
+        } else {
+            result.positivePoints.push(pair(.None, .None))
+            result.negativePoints.push(pair(.None, .None))
+        }
+    }
+    result
+}
+
+@derive(std.Json)
+struct LocusPoint { k: f64, re: Option<f64>, im: Option<f64> }
+
+@derive(std.Json)
+struct Asymptotes { excess: u64, centroid: f64, anglesDeg: Vec<f64> }
+
+@derive(std.Json)
+struct RootLocus { kMax: f64, asymptotes: Option<Asymptotes>, nominalClosedLoopPoles: Vec<Complex>, branches: Vec<Vec<LocusPoint>>, plotPoints: Vec<Vec<Option<f64>>> }
+
+// Pairs each earlier root with the nearest new one, closest pairs first.
+fn matched_roots(before: Vec<Complex>, after: Vec<Complex>) -> Vec<Complex> {
+    let n = before.len()
+    let result = before.clone()
+    let used_before = Vec.filled<bool>(n, false)
+    let used_after = Vec.filled<bool>(n, false)
+    for round in 0..n {
+        let best = std.f64.INFINITY
+        let from: u64 = 0
+        let to: u64 = 0
+        for i in 0..n {
+            if used_before[i] { continue }
+            for j in 0..n {
+                if used_after[j] { continue }
+                let dr = before[i].re - after[j].re
+                let di = before[i].im - after[j].im
+                let gap = dr * dr + di * di
+                if gap < best { best = gap; from = i; to = j }
+            }
+        }
+        used_before[from] = true
+        used_after[to] = true
+        result[from] = after[to].clone()
+    }
+    result
+}
+
+// Roots of D(s) + K N(s) as K grows from zero.
+fn root_locus(num: Vec<f64>, den: Vec<f64>, poles: Vec<Complex>, roots: Vec<Complex>) -> RootLocus fails { ExportProblem } {
+    let n = den.len() - 1
+    let excess = den.len() - num.len()
+    let ratio = std.f64.abs(den[0] / num[0])
+    let lines: Option<Asymptotes> = .None
+    let most = clamp(1000.0 * ratio, 100.0, 1e7)
+    if excess > 0 {
+        let sum: f64 = 0.0
+        let zero_sum: f64 = 0.0
+        let size: f64 = 1.0
+        for p in poles { sum += p.re; size = std.f64.max(size, c_abs(p)) }
+        for z in roots { zero_sum += z.re; size = std.f64.max(size, c_abs(z)) }
+        let centroid = clean_zero((sum - zero_sum) / excess.to_f64())
+        let angles = Vec.new<f64>()
+        for k in 0..excess { angles.push((2.0 * k.to_f64() + 1.0) * 180.0 / excess.to_f64()) }
+        lines = .Some(Asymptotes { excess, centroid, anglesDeg: angles })
+        most = clamp(ratio * std.f64.pow(2.5 * std.f64.max(size, std.f64.abs(centroid)), excess.to_f64()), 20.0, 1e9)
+    }
+    let least = std.f64.min(1e-3, most * 1e-4)
+    let gains = Vec.new<f64>()
+    let placed = false
+    for i in 0..65 {
+        let gain = least * std.f64.pow(most / least, i.to_f64() / 64.0)
+        if std.f64.abs(gain - 1.0) < 1e-9 { placed = true }
+        if !placed && gain > 1.0 { gains.push(1.0); placed = true }
+        gains.push(gain)
+    }
+    let branches = Vec.new<Vec<LocusPoint>>()
+    for p in poles { branches.push([LocusPoint { k: 0.0, re: .Some(p.re), im: .Some(p.im) }].to_vec()) }
+    let now = poles.clone()
+    let critical = if excess == 0 && num[0] / den[0] < 0.0 { 0.0 - den[0] / num[0] } else { -1.0 }
+    for k in gains {
+        let p = poly_add(den, poly_scale(num, k))
+        // At this gain a root passes through infinity.
+        if (critical > 0.0 && std.f64.abs(k - critical) <= 1e-5 * critical) || p.len() != n + 1 {
+            for b in 0..n { branches[b].push(LocusPoint { k, re: .None, im: .None }) }
+            continue
+        }
+        now = matched_roots(now, poly_roots(p)?)
+        for b in 0..n { branches[b].push(LocusPoint { k, re: .Some(now[b].re), im: .Some(now[b].im) }) }
+    }
+    let points = Vec.new<Vec<Option<f64>>>()
+    for b in 0..n {
+        if b > 0 { points.push(pair(.None, .None)) }
+        for at in branches[b] { points.push(pair(at.re, at.im)) }
+    }
+    RootLocus { kMax: most, asymptotes: lines, nominalClosedLoopPoles: poly_roots(poly_add(den, num))?, branches, plotPoints: points }
+}
+
+fn pid_loop(params: std.json.Value, num: Vec<f64>, den: Vec<f64>) -> std.json.Value fails { ExportProblem } {
+    let kp = typed_number(given(params, "kp", "1"), "Proportional gain Kp")?
+    let ki = typed_number(given(params, "ki", "0"), "Integral gain Ki")?
+    let kd = typed_number(given(params, "kd", "0"), "Derivative gain Kd")?
+    if largest_size([kp, ki, kd].to_vec()) > 1e9 { fail problem("PID gains must have magnitude at most 1e9.") }
+    if kp == 0.0 && ki == 0.0 && kd == 0.0 { fail problem("Enter at least one nonzero PID gain (Kp, Ki, or Kd).") }
+    if kd != 0.0 && num.len() >= den.len() { fail problem("Derivative gain Kd requires a strictly proper plant (numerator degree less than denominator degree).") }
+    let integral = ki != 0.0
+    let top = poly_mul(poly_trim(if integral { [kd, kp, ki].to_vec() } else { [kd, kp].to_vec() }), num)
+    let bottom = poly_add(poly_mul(if integral { [1.0f64, 0.0].to_vec() } else { [1.0f64].to_vec() }, den), top)
+    if bottom.len() < std.num.max(2, top.len()) || std.f64.abs(bottom[0]) <= 1e-12 * largest_size(den) { fail problem("PID closed-loop characteristic polynomial degenerated (check Kd against leading coefficients).") }
+    if top.len() == 1 && top[0] == 0.0 { fail problem("Closed-loop numerator is identically zero.") }
+    let poles = poly_roots(bottom)?
+    let (verdict, right) = pole_verdict(poles)
+    let run = responses(top, bottom, poles, verdict)?
+    let out = std.json.object()
+    put_json(mut out, "num", top)
+    put_json(mut out, "den", bottom)
+    out.push("numText", text(poly_words(top)))
+    out.push("denText", text(poly_words(bottom)))
+    put_json(mut out, "poles", poles)
+    out.push("stability", text(verdict))
+    put_json(mut out, "dcGain", run.gain)
+    put_json(mut out, "step", run.step)
+    put_json(mut out, "metrics", run.metrics)
+    out.finish()
+}
+
+fn transfer_function(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let num = read_poly(read_text(params, "num"), "Numerator")?
+    let den = read_poly(read_text(params, "den"), "Denominator")?
+    if den.len() == 1 && den[0] == 0.0 { fail problem("Denominator polynomial cannot be identically zero.") }
+    if num.len() == 1 && num[0] == 0.0 { fail problem("Numerator polynomial cannot be identically zero.") }
+    if den.len() < 2 || den.len() > 9 { fail problem("Denominator degree must be between 1 and 8.") }
+    if num.len() > 9 { fail problem("Numerator degree must be at most 8.") }
+    if num.len() > den.len() { fail problem("Transfer function must be proper (numerator degree ${num.len() - 1} exceeds denominator degree ${den.len() - 1}).") }
+    let poles = poly_roots(den)?
+    let roots = poly_roots(num)?
+    let routh = routh_array(den, poles)
+    let verdict = read_text(routh, "verdict")
+    let run = responses(num, den, poles, verdict)?
+    put_json(mut out, "num", num)
+    put_json(mut out, "den", den)
+    out.push("numText", text(poly_words(num)))
+    out.push("denText", text(poly_words(den)))
+    put_json(mut out, "poles", poles)
+    put_json(mut out, "zeros", roots)
+    out.push("routh", routh)
+    out.push("stability", text(verdict))
+    put_json(mut out, "dcGain", run.gain)
+    put_flag(mut out, "hasImpulseDelta", run.direct != 0.0)
+    put(mut out, "impulseDelta", run.direct)
+    put_json(mut out, "step", run.step)
+    put_json(mut out, "impulse", run.impulse)
+    put_json(mut out, "stepMetrics", run.metrics)
+    put_json(mut out, "bode", bode(num, den, poles, roots))
+    put_json(mut out, "nyquist", nyquist(num, den, poles, roots))
+    put_json(mut out, "rootLocus", root_locus(num, den, poles, roots)?)
+    out.push("pid", pid_loop(params, num, den)?)
+}
+
+// Rank of the columns after each is scaled to length 1. A column under its tolerance counts as zero.
+fn column_rank(columns: Vec<Vec<f64>>, tolerances: Vec<f64>) -> u64 {
+    let rows = columns[0].len()
+    // Kept as rows, because a matrix and its transpose have the same rank.
+    let m = columns.clone()
+    let largest: f64 = 0.0
+    for j in 0..columns.len() {
+        let norm = root_of_squares([columns[j].clone()].to_vec())
+        for i in 0..rows { m[j][i] = if norm <= tolerances[j] { 0.0 } else { columns[j][i] / norm } }
+        largest = std.f64.max(largest, largest_size(m[j]))
+    }
+    if largest == 0.0 { return 0 }
+    let limit = std.num.max(rows, m.len()).to_f64() * 1e-11 * largest
+    let rank: u64 = 0
+    while rank < rows && rank < m.len() {
+        let best: f64 = 0.0
+        let row = rank
+        let column = rank
+        for i in rank..rows { for j in rank..m.len() { if std.f64.abs(m[j][i]) > best { best = std.f64.abs(m[j][i]); row = i; column = j } } }
+        if best <= limit { break }
+        m.swap(rank, column)
+        for j in 0..m.len() { m[j].swap(rank, row) }
+        for i in (rank + 1)..rows {
+            let factor = m[rank][i] / m[rank][rank]
+            if factor == 0.0 { continue }
+            for j in rank..m.len() { m[j][i] = m[j][i] - factor * m[j][rank] }
+        }
+        rank += 1
+    }
+    rank
+}
+
+@derive(std.Json)
+struct Channel { output: u64, input: u64, label: str, num: Vec<f64>, den: Vec<f64>, numText: str, denText: str }
+
+// Faddeev-LeVerrier on A scaled by a power of 2.
+fn channels(a: Vec<Vec<f64>>, b: Vec<Vec<f64>>, c: Vec<Vec<f64>>, d: Vec<Vec<f64>>) -> Vec<Channel> {
+    let n = a.len()
+    let alpha = std.f64.pow(2.0, std.f64.ceil(std.f64.log2(std.f64.max(1.0, largest_row_sum(a)))))
+    let scaled = mat_scale(a, 1.0 / alpha)
+    let den = [1.0f64].to_vec()
+    let parts = Vec.new<Vec<Vec<f64>>>()
+    let now = mat_eye(n)
+    for k in 1..(n + 1) {
+        let next = mat_mul(scaled, now)
+        let trace: f64 = 0.0
+        for i in 0..n { trace += next[i][i] }
+        let coefficient = 0.0 - trace / k.to_f64()
+        den.push(clean_zero(coefficient * std.f64.pow(alpha, k.to_f64())))
+        for i in 0..n { next[i][i] = next[i][i] + coefficient }
+        parts.push(mat_mul(mat_mul(c, now), b))
+        now = next
+    }
+    let size = root_of_squares(c) * root_of_squares(b)
+    let single = c.len() == 1 && b[0].len() == 1
+    let result = Vec.new<Channel>()
+    for i in 0..c.len() {
+        for j in 0..b[0].len() {
+            let p = [d[i][j]].to_vec()
+            for k in 1..(n + 1) {
+                let power = std.f64.pow(alpha, k.to_f64() - 1.0)
+                let straight = d[i][j] * den[k]
+                let value = straight + parts[k - 1][i][j] * power
+                p.push(if std.f64.abs(value) <= 1e-12 * (std.f64.abs(straight) + size * power) { 0.0 } else { value })
+            }
+            let num = poly_trim(p)
+            result.push(Channel {
+                output: i + 1, input: j + 1, label: if single { "G(s)" } else { "G_${i + 1},${j + 1}(s)" }, numText: poly_words(num), denText: poly_words(den), num, den: den.clone()
+            })
+        }
+    }
+    result
+}
+
+fn state_space(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let a = read_matrix(read_text(params, "a"), "Matrix A", 8, 8)?
+    let n = a.len()
+    if a[0].len() != n { fail problem("Matrix A must be square (got ${n}x${a[0].len()}).") }
+    let b = read_matrix(read_text(params, "b"), "Matrix B", 8, 4)?
+    if b.len() != n { fail problem("Matrix B must have $n rows to match A (got ${b.len()}).") }
+    let m = b[0].len()
+    let c = read_matrix(read_text(params, "c"), "Matrix C", 4, 8)?
+    if c[0].len() != n { fail problem("Matrix C must have $n columns to match A (got ${c[0].len()}).") }
+    let p = c.len()
+    let d = read_matrix(read_text(params, "d"), "Matrix D", 4, 4)?
+    if d.len() != p || d[0].len() != m { fail problem("Matrix D must be ${p}x$m to match C and B (got ${d.len()}x${d[0].len()}).") }
+    let quiet = unshown()
+    let values = eigenvalues(a, mut quiet)?
+    let (verdict, right) = pole_verdict(values)
+    // [B, AB, ...] and [C; CA; ...]
+    let reach = mat_zeros(n, 0)
+    let reach_columns = Vec.new<Vec<f64>>()
+    let reach_limits = Vec.new<f64>()
+    let seen = Vec.new<Vec<f64>>()
+    let seen_limits = Vec.new<f64>()
+    let ab = b.clone()
+    let ca = c.clone()
+    for k in 0..n {
+        let grown = 1e-12 * std.f64.pow(std.f64.max(1.0, largest_row_sum(a)), k.to_f64())
+        for j in 0..m {
+            let column = Vec.new<f64>()
+            for i in 0..n { column.push(ab[i][j]); reach[i].push(ab[i][j]) }
+            reach_columns.push(column)
+            reach_limits.push(grown * std.f64.max(1.0, root_of_squares(b)))
+        }
+        for i in 0..p { seen.push(ca[i].clone()); seen_limits.push(grown * std.f64.max(1.0, root_of_squares(c))) }
+        ab = mat_mul(a, ab)
+        ca = mat_mul(ca, a)
+    }
+    let reach_rank = column_rank(reach_columns, reach_limits)
+    let seen_rank = column_rank(seen, seen_limits)
+    put(mut out, "n", n.to_f64())
+    put(mut out, "m", m.to_f64())
+    put(mut out, "p", p.to_f64())
+    put_json(mut out, "eigenvalues", values)
+    out.push("stability", text(verdict))
+    put(mut out, "controllabilityRank", reach_rank.to_f64())
+    put_flag(mut out, "controllable", reach_rank == n)
+    put(mut out, "observabilityRank", seen_rank.to_f64())
+    put_flag(mut out, "observable", seen_rank == n)
+    put_json(mut out, "controllabilityMatrix", reach)
+    put_json(mut out, "observabilityMatrix", seen)
+    put_json(mut out, "channels", channels(a, b, c, d))
+}
+
+fn control_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let out = std.json.object()
+    let params = value_at(root, "params")
+    if read_text(root, "op") == "stateSpace" { state_space(params, mut out)? } else { transfer_function(params, mut out)? }
+    out.finish().encode()
+}
+
+@export("control_tool")
+pub fn control_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = control_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

@@ -1,0 +1,433 @@
+namespace planner
+
+// Study notes: short claims, the chains that link them, the sources they came from, and old flashcards.
+
+const MOST_CLAIMS: u64 = 5000
+
+fn saved_id(row: std.json.Value) -> str { let id = read_text(row, "id"); if id.len() >= 2 && id.len() <= 40 && plain_id(id) { id } else { "" } }
+
+fn known_items(row: std.json.Value, key: str, known: Set<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for item in text_items(row, key) { if known.contains(item) && !out.contains(item) { out.push(item.clone()) } }
+    out
+}
+
+fn clean_graph(raw: std.json.Value) -> std.json.Value {
+    let source_ids = Set.new<str>()
+    let sources = Vec.new<std.json.Value>()
+    for s in records_in(raw, "sources") {
+        let id = saved_id(s)
+        if id.is_empty() || source_ids.contains(id) { continue }
+        let row = std.json.object()
+        let kind = read_text(s, "kind")
+        add_text(mut row, "id", id)
+        add_text(mut row, "kind", if kind == "session" || kind == "section" { kind } else { "notes" })
+        add_text(mut row, "title", or_text(one_line(s, "title", 160), "Untitled"))
+        add_text(mut row, "ref", one_line(s, "ref", 120))
+        add_text(mut row, "folder", one_line(s, "folder", 60))
+        add_text(mut row, "created", long_text(s, "created", 30))
+        add_text(mut row, "section", one_line(s, "section", 40))
+        let confusions = Vec.new<str>()
+        for item in text_items(s, "confusions") { let line = line_words(item, 200); if !line.is_empty() && confusions.len() < 6 && !confusions.contains(line) { confusions.push(line) } }
+        put_json(mut row, "confusions", confusions)
+        source_ids.insert(id)
+        sources.push(row.finish())
+    }
+    let claim_ids = Set.new<str>()
+    let claims = Vec.new<std.json.Value>()
+    for p in records_in(raw, "props") {
+        let id = saved_id(p)
+        let words = one_line(p, "text", 300)
+        let from = known_items(p, "sources", source_ids)
+        if id.is_empty() || words.is_empty() || from.is_empty() || claim_ids.contains(id) { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "text", words)
+        put_json(mut row, "sources", from)
+        add_text(mut row, "created", long_text(p, "created", 30))
+        claim_ids.insert(id)
+        claims.push(row.finish())
+    }
+    let seen = Set.new<str>()
+    let chains = Vec.new<std.json.Value>()
+    for c in records_in(raw, "chains") {
+        let id = saved_id(c)
+        let conclusion = read_text(c, "conclusion")
+        if id.is_empty() || !claim_ids.contains(conclusion) { continue }
+        let premises = Vec.new<str>()
+        for item in known_items(c, "premises", claim_ids) { if item != conclusion { premises.push(item.clone()) } }
+        let mark = "$conclusion<${std.text.join(premises, ",")}"
+        if premises.is_empty() || seen.contains(mark) { continue }
+        let source = read_text(c, "source")
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        put_json(mut row, "premises", premises)
+        add_text(mut row, "conclusion", conclusion)
+        add_text(mut row, "source", if source_ids.contains(source) { source } else { "" })
+        seen.insert(mark)
+        chains.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("sources", row_values(sources))
+    out.push("props", row_values(claims[(if claims.len() > MOST_CLAIMS { claims.len() - MOST_CLAIMS } else { 0 })..claims.len()].to_vec()))
+    out.push("chains", row_values(chains))
+    out.finish()
+}
+
+// Letters and digits only, so the same claim with other punctuation is found again.
+fn claim_key(words: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    let lower = std.text.ascii_lower_str(words)
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if small_letter(b) || digit_byte(b) || b == 36 || b == 92 {
+            if gap && out.len() > 0 { out.push_byte(32) }
+            gap = false
+            out.push_byte(b)
+        } else { gap = true }
+    }
+    out.to_str() ?? ""
+}
+
+// Adds reviewed claims under one source. A claim already saved gains the source and is not repeated.
+// ids has one for the source, then two for each claim.
+fn add_claims(root: std.json.Value) -> str {
+    let graph = value_at(root, "graph")
+    let info = value_at(root, "source")
+    let ids = text_items(root, "ids")
+    let now = text(read_text(root, "now"))
+    let sources = value_list(graph, "sources")
+    let claims = value_list(graph, "props")
+    let chains = value_list(graph, "chains")
+    let place: Option<u64> = .None
+    if has_words(info, "ref") { for i in 0..sources.len() { if place is .None && read_text(sources[i], "kind") == read_text(info, "kind") && read_text(sources[i], "ref") == read_text(info, "ref") { place = .Some(i) } } }
+    if place is .None {
+        let row = std.json.object()
+        add_text(mut row, "id", ids[0])
+        for key in ["kind", "title", "ref", "folder", "section"] { add_text(mut row, key, read_text(info, key)) }
+        row.push("created", now.clone())
+        sources.push(row.finish())
+        place = .Some(sources.len() - 1)
+    }
+    let at = place ?? 0
+    if is_list(info, "confusions") { put_field(mut sources[at], "confusions", value_at(info, "confusions")) }
+    let source = read_text(sources[at], "id")
+    let where = Map.new<str, u64>()
+    for i in 0..claims.len() { let key = claim_key(read_text(claims[i], "text")); if !where.contains(key) { where.insert(key, i) } }
+    let given = value_list(root, "claims")
+    let made = Vec.new<str>()
+    for i in 0..given.len() {
+        let words = one_line(given[i], "text", 300)
+        if words.is_empty() { made.push(""); continue }
+        let key = claim_key(words)
+        if where.get_cloned(key) is .Some(old) {
+            let from = text_items(claims[old], "sources")
+            if !from.contains(source) { from.push(source.clone()); put_field(mut claims[old], "sources", std.json.Value.parse(std.json.encode(from)) ?? std.json.Value.Null) }
+            made.push(read_text(claims[old], "id"))
+        } else {
+            let row = std.json.object()
+            add_text(mut row, "id", ids[1 + 2 * i])
+            add_text(mut row, "text", words)
+            put_json(mut row, "sources", [source.clone()].to_vec())
+            row.push("created", now.clone())
+            where.insert(key, claims.len())
+            claims.push(row.finish())
+            made.push(ids[1 + 2 * i].clone())
+        }
+    }
+    for i in 0..given.len() {
+        let premises = Vec.new<str>()
+        for link in value_list(given[i], "from") {
+            let x = if link.is_number() { link.as_f64() ?? -1.0 } else { -1.0 }
+            if whole_f64(x) && x >= 0.0 && x < i.to_f64() && !made[x.to_u64()].is_empty() { premises.push(made[x.to_u64()].clone()) }
+        }
+        if made[i].is_empty() || premises.is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", ids[2 + 2 * i])
+        put_json(mut row, "premises", premises)
+        add_text(mut row, "conclusion", made[i])
+        add_text(mut row, "source", source)
+        chains.push(row.finish())
+    }
+    let next = std.json.object()
+    next.push("sources", row_values(sources))
+    next.push("props", row_values(claims))
+    next.push("chains", row_values(chains))
+    let kept = Vec.new<str>()
+    for id in made { if !id.is_empty() { kept.push(id.clone()) } }
+    let out = std.json.object()
+    out.push("graph", clean_graph(next.finish()))
+    add_text(mut out, "source", source)
+    put_json(mut out, "props", kept)
+    out.finish().encode()
+}
+
+fn units_in(s: str) -> u64 {
+    let units: u64 = 0
+    for i in 0..s.len() { let b = s.byte(i); if b < 128 || b >= 192 { units += if b >= 240 { 2 } else { 1 } } }
+    units
+}
+
+// The chosen claims with their premises and conclusions one step away, and why each holds.
+fn claims_words(graph: std.json.Value, picked: Vec<str>, most: u64) -> str {
+    let claims = value_list(graph, "props")
+    let chains = value_list(graph, "chains")
+    let words = Map.new<str, str>()
+    for p in claims { words.insert(read_text(p, "id"), read_text(p, "text")) }
+    let near = Set.new<str>()
+    for id in picked { near.insert(id.clone()) }
+    for c in chains {
+        let premises = text_items(c, "premises")
+        if near.contains(read_text(c, "conclusion")) { for p in premises { near.insert(p.clone()) } }
+        if premises.any({ p => picked.contains(p) }) { near.insert(read_text(c, "conclusion")) }
+    }
+    let out = Vec.new<str>()
+    let size: u64 = 0
+    for p in claims {
+        let id = read_text(p, "id")
+        if !near.contains(id) { continue }
+        let block = "- ${read_text(p, "text")}"
+        for c in chains {
+            if read_text(c, "conclusion") != id { continue }
+            let why = Vec.new<str>()
+            for item in text_items(c, "premises") { if words.get_cloned(item) is .Some(found) { why.push(found) } }
+            block = "$block\n  because: ${std.text.join(why, " + ")}"
+        }
+        if size + units_in(block) + 1 > most { break }
+        size += units_in(block) + (if out.is_empty() { 0 } else { 1 })
+        out.push(block)
+    }
+    std.text.join(out, "\n")
+}
+
+// What earlier lessons on a course section established, newest first.
+fn section_words(graph: std.json.Value, section: str, most: u64) -> str {
+    let from = Set.new<str>()
+    let open = Vec.new<str>()
+    for s in value_list(graph, "sources") {
+        if read_text(s, "section") != section { continue }
+        from.insert(read_text(s, "id"))
+        for item in text_items(s, "confusions") { if !open.contains(item) { open.push(item.clone()) } }
+    }
+    let out = ""
+    let claims = value_list(graph, "props")
+    for i in 0..claims.len() {
+        let p = claims[claims.len() - 1 - i].clone()
+        if !text_items(p, "sources").any({ s => from.contains(s) }) { continue }
+        let words = read_text(p, "text")
+        if units_in(out) + units_in(words) + 3 > most { break }
+        out = "$out${if out.is_empty() { "" } else { "\n" }}- $words"
+    }
+    if !open.is_empty() && units_in(out) + 100 < most { out = "$out${if out.is_empty() { "" } else { "\n" }}Still unclear last time: ${cut_text(std.text.join(open, "; "), most - units_in(out) - 30)}" }
+    out
+}
+
+struct MapPoint { x: f64, y: f64, vx: f64, vy: f64 }
+
+// Positions for the notes map: points push each other away and linked ones pull together.
+// The fixed seed keeps the picture the same each time.
+fn graph_places(root: std.json.Value) -> str {
+    let ids = text_items(root, "props")
+    let n = ids.len()
+    let (width, height) = (number_or(root, "width", 1.0, 1e5, 600.0), number_or(root, "height", 1.0, 1e5, 400.0))
+    let index = Map.new<str, u64>()
+    for i in 0..n { index.insert(ids[i].clone(), i) }
+    let seed: u64 = 7
+    let points = Vec.new<MapPoint>()
+    for i in 0..n {
+        seed = (seed * 16807) % 2147483647
+        let x = width * (0.2 + 0.6 * (seed.to_f64() / 2147483647.0))
+        seed = (seed * 16807) % 2147483647
+        points.push(MapPoint { x, y: height * (0.2 + 0.6 * (seed.to_f64() / 2147483647.0)), vx: 0.0, vy: 0.0 })
+    }
+    let edges = Vec.new<Vec<u64>>()
+    for c in value_list(root, "chains") {
+        let .Some(to) = index.get_cloned(read_text(c, "conclusion")) else { continue }
+        for p in text_items(c, "premises") { if index.get_cloned(p) is .Some(from) { edges.push([from, to].to_vec()) } }
+    }
+    let k = std.f64.sqrt(width * height / std.f64.max(1.0, n.to_f64())) * 0.6
+    let rounds: u64 = if n > 300 { 60 } else { 160 }
+    for round in 0..rounds {
+        let t = 0.1 * (1.0 - round.to_f64() / rounds.to_f64()) + 0.01
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = points[i].x - points[j].x
+                let dy = points[i].y - points[j].y
+                let f = (k * k) / (dx * dx + dy * dy + 0.01)
+                points[i].vx += dx * f * 0.05
+                points[i].vy += dy * f * 0.05
+                points[j].vx -= dx * f * 0.05
+                points[j].vy -= dy * f * 0.05
+            }
+        }
+        for e in 0..edges.len() {
+            let (a, b) = (edges[e][0], edges[e][1])
+            let dx = points[b].x - points[a].x
+            let dy = points[b].y - points[a].y
+            let d = std.f64.sqrt(dx * dx + dy * dy) + 0.01
+            let f = (d - k) / d * 0.1
+            points[a].vx += dx * f
+            points[a].vy += dy * f
+            points[b].vx -= dx * f
+            points[b].vy -= dy * f
+        }
+        for i in 0..n {
+            let vx = points[i].vx + (width / 2.0 - points[i].x) * 0.002
+            let vy = points[i].vy + (height / 2.0 - points[i].y) * 0.002
+            let v = std.f64.sqrt(vx * vx + vy * vy) + 0.01
+            let far = std.f64.min(v, t * width)
+            points[i].x = clamp(points[i].x + vx / v * far, 20.0, width - 20.0)
+            points[i].y = clamp(points[i].y + vy / v * far, 20.0, height - 20.0)
+            points[i].vx = vx * 0.5
+            points[i].vy = vy * 0.5
+        }
+    }
+    let places = Vec.new<Vec<f64>>()
+    for p in points { places.push([std.f64.floor(p.x + 0.5), std.f64.floor(p.y + 0.5)].to_vec()) }
+    let out = std.json.object()
+    put_json(mut out, "pts", places)
+    put_json(mut out, "edges", edges)
+    out.finish().encode()
+}
+
+// Cuts imported notes at blank lines into parts a model can take.
+fn note_parts(source: str, size: u64, most: u64) -> Vec<str> {
+    let paragraphs = Vec.new<str>()
+    let lines = Vec.new<str>()
+    for line in "${source.replace("\r", "")}\n\n".split("\n") {
+        if !trim_wide(line).is_empty() { lines.push(line.clone()); continue }
+        if !lines.is_empty() { paragraphs.push(trim_wide(std.text.join(lines, "\n"))); lines = Vec.new<str>() }
+    }
+    let parts = Vec.new<str>()
+    let current = ""
+    for paragraph in paragraphs {
+        let p = paragraph.clone()
+        while units_in(p) > size {
+            if !current.is_empty() { parts.push(current); current = "" }
+            let head = cut_text(p, size)
+            p = after_text(p, head.len())
+            parts.push(head)
+        }
+        if !current.is_empty() && units_in(current) + units_in(p) + 2 > size { parts.push(current); current = "" }
+        current = if current.is_empty() { p } else { "$current\n\n$p" }
+    }
+    if !current.is_empty() { parts.push(current) }
+    parts[0..std.num.min(parts.len(), most)].to_vec()
+}
+
+// Flashcards saved by older versions. Nothing shows them now, but they are kept and backed up.
+fn clean_cards(raw: std.json.Value, claims: Vec<str>) -> std.json.Value {
+    let known = Set.new<str>()
+    for id in claims { known.insert(id.clone()) }
+    let cards = Vec.new<std.json.Value>()
+    for k in records_in(raw, "cards") {
+        let id = saved_id(k)
+        let q = trimmed(k, "q", 1500)
+        let a = trimmed(k, "a", 3000)
+        if id.is_empty() || !known.contains(read_text(k, "prop")) || q.is_empty() || a.is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "prop", read_text(k, "prop"))
+        add_text(mut row, "q", q)
+        add_text(mut row, "a", a)
+        add_text(mut row, "created", long_text(k, "created", 30))
+        let f = value_at(k, "fsrs")
+        let stability = number_or(f, "stability", 0.001, 1e6, 0.0)
+        if stability == 0.0 { row.push("fsrs", std.json.Value.Null) } else {
+            let state = std.json.object()
+            put(mut state, "stability", stability)
+            put(mut state, "difficulty", number_or(f, "difficulty", 1.0, 10.0, 5.0))
+            put(mut state, "reps", whole_or(f, "reps", 0.0, 1e6, 0.0))
+            put(mut state, "lapses", whole_or(f, "lapses", 0.0, 1e6, 0.0))
+            add_text(mut state, "last", long_text(f, "last", 30))
+            add_text(mut state, "due", long_text(f, "due", 30))
+            row.push("fsrs", state.finish())
+        }
+        cards.push(row.finish())
+    }
+    let decks = Vec.new<std.json.Value>()
+    for d in records_in(raw, "decks") {
+        let id = saved_id(d)
+        let name = one_line(d, "name", 60)
+        if id.is_empty() || name.is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "name", name)
+        put_json(mut row, "props", known_items(d, "props", known))
+        decks.push(row.finish())
+    }
+    let entries = records_in(raw, "log")
+    let log = Vec.new<std.json.Value>()
+    for i in (if entries.len() > 2000 { entries.len() - 2000 } else { 0 })..entries.len() {
+        let row = std.json.object()
+        add_text(mut row, "card", long_text(entries[i], "card", 40))
+        put(mut row, "rating", whole_or(entries[i], "rating", 1.0, 4.0, 3.0))
+        add_text(mut row, "at", long_text(entries[i], "at", 30))
+        log.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("cards", row_values(cards))
+    out.push("decks", row_values(decks))
+    out.push("log", row_values(log))
+    out.finish()
+}
+
+// A source can support many claims and a claim can have several sources.
+// Reuse the import checks after removal to drop only newly orphaned rows.
+fn knowledge_edit(root: std.json.Value, graph: std.json.Value) -> std.json.Value {
+    let action = read_text(root, "action")
+    let id = read_text(root, "id")
+    let claim = action == "edit" || action == "deleteProp"
+    let remove = action == "deleteProp" || action == "deleteSource"
+    if !remove && action != "edit" && action != "folder" { return std.json.Value.Null }
+    let field = if claim { "props" } else { "sources" }
+    let words = one_line(root, "value", if claim { 300 } else { 60 })
+    if action == "edit" && words.is_empty() { return std.json.Value.Null }
+    let rows = Vec.new<std.json.Value>()
+    let found = false
+    for original in records_in(graph, field) {
+        let row = original.clone()
+        if read_text(row, "id") == id {
+            found = true
+            if remove { continue }
+            put_text(mut row, if claim { "text" } else { "folder" }, words)
+        }
+        rows.push(row)
+    }
+    if !found && !remove { return std.json.Value.Null }
+    let next = graph.clone()
+    put_field(mut next, field, row_values(rows))
+    if remove { clean_graph(next) } else { next }
+}
+
+fn knowledge_lines(root: std.json.Value) -> Vec<str> {
+    let lines = Vec.new<str>()
+    for line in read_text(root, "value").split("\n") {
+        let words = line_words(line, 300)
+        if !words.is_empty() { lines.push(words) }
+        if lines.len() == 6 && true_flag(root, "confusions") { break }
+    }
+    lines
+}
+
+fn knowledge_result(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse_bytes(input)?
+    let graph = value_at(root, "graph")
+    let most = whole_or(root, "most", 1.0, 1e6, 4000.0).to_u64()
+    match read_text(root, "op") {
+        "clean" => clean_graph(graph).encode(),
+        "edit" => knowledge_edit(root, graph).encode(),
+        "lines" => std.json.encode(knowledge_lines(root)),
+        "reviewed" => reviewed_claims(root).encode(),
+        "add" => add_claims(root),
+        "words" => text(claims_words(graph, text_items(root, "ids"), most)).encode(),
+        "section" => text(section_words(graph, read_text(root, "section"), most)).encode(),
+        "layout" => graph_places(root),
+        "parts" => std.json.encode(note_parts(read_text(root, "text"), whole_or(root, "size", 2.0, 1e6, 2500.0).to_u64(), most)),
+        _ => clean_cards(value_at(root, "cards"), text_items(root, "props")).encode()
+    }
+}
+
+@export("knowledge_tool")
+pub fn knowledge_tool(input: [u8], mut output: [u8]) -> u32 { write_json(knowledge_result(input) catch { _ => "null" }, mut output) }

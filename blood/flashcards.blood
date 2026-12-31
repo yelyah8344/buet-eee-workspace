@@ -1,0 +1,491 @@
+namespace planner
+
+// Study cards: decks and cards, spaced review in the SM-2 way, progress by topic and the formula sheet.
+
+const DECK_LIMIT: u64 = 60
+const CARDS_PER_DECK: u64 = 300
+const CARDS_IN_ALL: u64 = 2000
+
+// ── Shared checks for typed records ──
+
+fn need_text(row: std.json.Value, key: str, label: str, required: bool, most: u64) -> str fails { ExportProblem } {
+    let given = value_at(row, key)
+    if given.is_null() { if required { fail problem("$label is required.") }; return "" }
+    let .Some(raw) = given.as_str() else { fail problem("$label must be text.") }
+    let words = trim_wide(raw)
+    if required && words.is_empty() { fail problem("$label cannot be empty.") }
+    if units_in(words) > most { fail problem("$label must be $most characters or fewer.") }
+    words
+}
+
+// A filter that is off when it is empty.
+fn filter_text(row: std.json.Value, key: str, label: str, most: u64) -> str fails { ExportProblem } {
+    let given = value_at(row, key)
+    let off = given.as_str() is .Some(_) && read_text(row, key).is_empty() || given.is_bool() && !true_flag(row, key) || given.is_number() && number_or(row, key, -1.0, 1.0, 1.0) == 0.0
+    if off { "" } else { need_text(row, key, label, false, most)? }
+}
+
+fn term_code(s: str) -> bool { s.len() == 4 && s.byte(0) == 76 && s.byte(2) == 84 && s.byte(1) >= 49 && s.byte(1) <= 52 && s.byte(3) >= 49 && s.byte(3) <= 50 }
+fn plain_key(s: str) -> str { std.text.lower(line_words(s, 1000000000)) }
+fn absent(row: std.json.Value, key: str) -> bool { row.get_view(key) is .None }
+fn stamp_or(row: std.json.Value, key: str) -> str { cut_text(trim_wide(read_text(row, key)), 32) }
+
+// Milliseconds since 1970 for a time such as 2026-12-31T03:00:00.000Z. A time without a zone counts as UTC.
+fn time_ms(s: str) -> Option<f64> {
+    if s.len() < 10 || !valid_day(s[0..10]) { return .None }
+    let ms = (day_number(s[0..10]) - day_number("1970-01-01")).to_f64() * 86400000.0
+    if s.len() == 10 { return .Some(ms) }
+    if s.len() < 16 || (s.byte(10) != 84 && s.byte(10) != 32) || !valid_clock(s[11..16]) { return .None }
+    ms += (decimal_part(s, 11, 2) * 60 + decimal_part(s, 14, 2)).to_f64() * 60000.0
+    let at: u64 = 16
+    if byte_at(s, at) == 58 {
+        if !digit_byte(byte_at(s, at + 1)) || !digit_byte(byte_at(s, at + 2)) || byte_at(s, at + 1) > 53 { return .None }
+        ms += decimal_part(s, at + 1, 2).to_f64() * 1000.0
+        at += 3
+        if byte_at(s, at) == 46 {
+            let unit = 100.0
+            at += 1
+            while digit_byte(byte_at(s, at)) { ms += (byte_at(s, at) - 48).to_f64() * unit; unit /= 10.0; at += 1 }
+            ms = std.f64.floor(ms + 1e-6)
+        }
+    }
+    if at == s.len() || (at + 1 == s.len() && s.byte(at) == 90) { return .Some(ms) }
+    let sign = s.byte(at)
+    if s.len() != at + 6 || (sign != 43 && sign != 45) || !valid_clock(s[(at + 1)..(at + 6)]) { return .None }
+    let zone = (decimal_part(s, at + 1, 2) * 60 + decimal_part(s, at + 4, 2)).to_f64() * 60000.0
+    .Some(if sign == 43 { ms - zone } else { ms + zone })
+}
+
+fn time_text(ms: f64) -> str {
+    let whole = std.f64.floor(ms)
+    let day = std.f64.floor(whole / 86400000.0)
+    let left = (whole - day * 86400000.0).to_i64()
+    let thousandths = left % 1000
+    let seconds = (left / 1000).to_i32()
+    let tail = if thousandths < 10 { "00$thousandths" } else if thousandths < 100 { "0$thousandths" } else { "$thousandths" }
+    "${local_date(day.to_i32() + day_number("1970-01-01"))}T${two_digits(seconds / 3600)}:${two_digits(seconds / 60 % 60)}:${two_digits(seconds % 60)}.${tail}Z"
+}
+
+// ── Decks and cards ──
+
+fn card_tags(given: std.json.Value, formula: bool, strict: bool) -> Vec<str> fails { ExportProblem } {
+    let items = Vec.new<std.json.Value>()
+    if given is .List { .. } { items = list_items(given) }
+    else if given.as_str() is .Some(raw) { for part in raw.split(",") { items.push(text(part)) } }
+    else if strict && !given.is_null() { fail problem("Tags must be a comma-separated string or list.") }
+    let out = Vec.new<str>()
+    for item in items {
+        let .Some(raw) = item.as_str() else { if strict { fail problem("Each tag must be text.") }; continue }
+        let tag = std.text.lower(trim_wide(raw))
+        if tag.is_empty() { continue }
+        if strict && units_in(tag) > 30 { fail problem("Each tag must be 30 characters or fewer.") }
+        let short = cut_text(tag, 30)
+        if out.contains(short) { continue }
+        if out.len() >= 10 { if strict { fail problem("Use up to 10 tags per card.") }; break }
+        out.push(short)
+    }
+    if formula && !out.contains("formula") {
+        if out.len() >= 10 { fail problem("Use up to 10 tags per card.") }
+        out.push("formula")
+    }
+    out
+}
+
+struct Review { reps: f64, interval: f64, ease: f64, lapses: f64, last: str, due: str }
+
+fn read_review(raw: std.json.Value) -> Option<Review> {
+    let reps = whole_or(raw, "reps", 0.0, 100000.0, -1.0)
+    let interval = number_or(raw, "interval", 0.0, 3650.0, -1.0)
+    let ease = number_or(raw, "ease", 1.3, 10.0, -1.0)
+    let due = read_text(raw, "due")
+    let last = read_text(raw, "last")
+    if reps < 0.0 || interval < 0.0 || ease < 0.0 || time_ms(due) is .None { return .None }
+    .Some(Review { reps, interval, ease: ease_steps(ease), lapses: whole_or(raw, "lapses", 0.0, 100000.0, 0.0), last: if time_ms(last) is .Some(_) { cut_text(last, 32) } else { "" }, due: cut_text(due, 32) })
+}
+
+fn ease_steps(x: f64) -> f64 { std.f64.floor(x * 10000.0 + 0.5) / 10000.0 }
+
+fn review_value(review: Option<Review>) -> std.json.Value {
+    let .Some(r) = review else { return std.json.Value.Null }
+    let out = std.json.object()
+    put(mut out, "reps", r.reps)
+    put(mut out, "interval", r.interval)
+    put(mut out, "ease", r.ease)
+    put(mut out, "lapses", r.lapses)
+    add_text(mut out, "last", r.last)
+    add_text(mut out, "due", r.due)
+    out.finish()
+}
+
+fn saved_cards(raw: std.json.Value) -> str fails { ExportProblem } {
+    let deck_ids = Map.new<str, u64>()
+    let decks = Vec.new<std.json.Value>()
+    for item in records_in(raw, "decks") {
+        if decks.len() >= DECK_LIMIT { break }
+        let (id, term, course, name) = (trimmed_first(item, "id", 80), trimmed_first(item, "sem", 8), trimmed_first(item, "course", 32), trimmed_first(item, "name", 80))
+        if id.is_empty() || deck_ids.contains(id) || !term_code(term) || course.is_empty() || name.is_empty() { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "sem", term)
+        add_text(mut row, "course", course)
+        add_text(mut row, "name", name)
+        add_text(mut row, "created", stamp_or(item, "created"))
+        add_text(mut row, "updated", stamp_or(item, "updated"))
+        deck_ids.insert(id, 0)
+        decks.push(row.finish())
+    }
+    let card_ids = Set.new<str>()
+    let cards = Vec.new<std.json.Value>()
+    for item in records_in(raw, "cards") {
+        if cards.len() >= CARDS_IN_ALL { break }
+        let (id, deck, front, back) = (trimmed_first(item, "id", 80), trimmed_first(item, "deckId", 80), trimmed_first(item, "front", 1500), trimmed_first(item, "back", 3000))
+        let .Some(count) = deck_ids.get_cloned(deck) else { continue }
+        if id.is_empty() || card_ids.contains(id) || front.is_empty() || back.is_empty() || count >= CARDS_PER_DECK { continue }
+        let row = std.json.object()
+        add_text(mut row, "id", id)
+        add_text(mut row, "deckId", deck)
+        add_text(mut row, "front", front)
+        add_text(mut row, "back", back)
+        add_text(mut row, "topic", or_text(trimmed_first(item, "topic", 60), "General"))
+        put_json(mut row, "tags", card_tags(value_at(item, "tags"), false, false)?)
+        row.push("sm2", review_value(read_review(value_at(item, "sm2"))))
+        add_text(mut row, "created", stamp_or(item, "created"))
+        add_text(mut row, "updated", stamp_or(item, "updated"))
+        deck_ids.insert(deck, count + 1)
+        card_ids.insert(id)
+        cards.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("decks", row_values(decks))
+    out.push("cards", row_values(cards))
+    out.finish().encode()
+}
+
+// Trims before it cuts, unlike trimmed().
+fn trimmed_first(row: std.json.Value, key: str, most: u64) -> str { cut_text(trim_wide(read_text(row, key)), most) }
+
+fn need_term(sem: str) fails { ExportProblem } { if !term_code(sem) { fail problem("Choose a valid semester (L1T1 to L4T2).") } }
+
+fn deck_fields(raw: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let sem = need_text(raw, "sem", "Semester", true, 8)?
+    need_term(sem)?
+    let out = std.json.object()
+    add_text(mut out, "sem", sem)
+    add_text(mut out, "course", need_text(raw, "course", "Course", true, 32)?)
+    add_text(mut out, "name", need_text(raw, "name", "Deck name", true, 80)?)
+    out.finish()
+}
+
+// The fields of a new or changed card. A new one also needs a deck with room; places has the deck of each saved card.
+fn card_fields(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let raw = value_at(root, "raw")
+    let fresh = !absent(root, "decks")
+    let deck = if fresh { need_text(raw, "deckId", "Deck", true, 80)? } else { "" }
+    if fresh { need_room(root, deck, 1)? }
+    let out = std.json.object()
+    if fresh { add_text(mut out, "deckId", deck) }
+    add_text(mut out, "front", need_text(raw, "front", "Front text", true, 1500)?)
+    add_text(mut out, "back", need_text(raw, "back", "Back text", true, 3000)?)
+    add_text(mut out, "topic", or_text(need_text(raw, "topic", "Topic", false, 60)?, "General"))
+    let tags = card_tags(value_at(raw, "tags"), true_flag(raw, "isFormula"), true)?
+    let kept = Vec.new<str>()
+    let drop = !fresh && value_at(raw, "isFormula").is_bool() && !true_flag(raw, "isFormula")
+    for tag in tags { if !(drop && tag == "formula") { kept.push(tag.clone()) } }
+    put_json(mut out, "tags", kept)
+    out.finish()
+}
+
+fn cards_in(root: std.json.Value, deck: str) -> u64 {
+    let count: u64 = 0
+    for item in text_items(root, "places") { if item == deck { count += 1 } }
+    count
+}
+
+fn need_room(root: std.json.Value, deck: str, extra: u64) fails { ExportProblem } {
+    if !text_items(root, "decks").contains(deck) { fail problem("Selected deck was not found.") }
+    if cards_in(root, deck) + extra > CARDS_PER_DECK { fail problem("This deck reached the limit of $CARDS_PER_DECK cards.") }
+    if text_items(root, "places").len() + extra > CARDS_IN_ALL { fail problem("Flashcard storage limit reached ($CARDS_IN_ALL cards).") }
+}
+
+struct TypedCard { front: str, back: str }
+
+fn typed_cards(given: std.json.Value) -> Vec<TypedCard> fails { ExportProblem } {
+    let .Some(raw) = given.as_str() else { fail problem("Bulk import input must be text.") }
+    if units_in(raw) > 50000 { fail problem("Bulk import text must be 50000 characters or fewer.") }
+    let out = Vec.new<TypedCard>()
+    let line: u64 = 0
+    for part in raw.split("\n") {
+        line += 1
+        if trim_wide(part).is_empty() { continue }
+        if out.len() >= 200 { fail problem("Import up to 200 cards at a time.") }
+        let .Some(at) = text_place(part, "|", 0) else { fail problem("Line $line must separate front and back with | (front | back).") }
+        let front = trim_wide(part[0..at])
+        let back = trim_wide(after_text(part, at + 1))
+        if front.is_empty() || back.is_empty() { fail problem("Line $line needs non-empty front and back text.") }
+        if units_in(front) > 1500 { fail problem("Line $line front text exceeds 1500 characters.") }
+        if units_in(back) > 3000 { fail problem("Line $line back text exceeds 3000 characters.") }
+        out.push(TypedCard { front, back })
+    }
+    if out.is_empty() { fail problem("Enter at least one line in the format: front | back.") }
+    out
+}
+
+fn import_cards(root: std.json.Value) -> str fails { ExportProblem } {
+    let options = value_at(root, "options")
+    let deck = read_text(root, "deckId")
+    let entries = typed_cards(value_at(root, "text"))?
+    let topic = or_text(need_text(options, "topic", "Topic", false, 60)?, "General")
+    let tags = card_tags(value_at(options, "tags"), true_flag(options, "isFormula"), true)?
+    let repeats = value_at(options, "skipDuplicates").is_bool() && !true_flag(options, "skipDuplicates")
+    let seen = Set.new<str>()
+    for front in text_items(root, "fronts") { seen.insert(plain_key(front)) }
+    let (in_deck, in_all) = (cards_in(root, deck), text_items(root, "places").len())
+    let cards = Vec.new<std.json.Value>()
+    let skipped = 0.0f64
+    for entry in entries {
+        let key = plain_key(entry.front)
+        if !repeats && seen.contains(key) { skipped += 1.0; continue }
+        if in_deck + cards.len() >= CARDS_PER_DECK { fail problem("Importing these cards would exceed the deck limit of $CARDS_PER_DECK cards.") }
+        if in_all + cards.len() >= CARDS_IN_ALL { fail problem("Importing these cards would exceed the total limit of $CARDS_IN_ALL cards.") }
+        seen.insert(key)
+        let row = std.json.object()
+        add_text(mut row, "deckId", deck)
+        add_text(mut row, "front", entry.front)
+        add_text(mut row, "back", entry.back)
+        add_text(mut row, "topic", topic)
+        put_json(mut row, "tags", tags)
+        row.push("sm2", std.json.Value.Null)
+        cards.push(row.finish())
+    }
+    let out = std.json.object()
+    out.push("cards", row_values(cards))
+    put(mut out, "skipped", skipped)
+    out.finish().encode()
+}
+
+// ── Review ──
+
+fn need_time(root: std.json.Value, label: str) -> f64 fails { ExportProblem } {
+    let now = number_or(root, "now", -8.64e15, 8.64e15, std.f64.NAN)
+    if std.f64.is_nan(now) { fail problem("$label must be a finite number.") }
+    now
+}
+
+fn nearest_whole(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+fn next_review(root: std.json.Value) -> Review fails { ExportProblem } {
+    let rating = whole_or(root, "rating", 1.0, 4.0, 0.0)
+    if rating == 0.0 { fail problem("Rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy).") }
+    let now = need_time(root, "Review timestamp")?
+    let old = read_review(value_at(root, "sm2")) ?? Review { reps: 0.0, interval: 0.0, ease: 2.5, lapses: 0.0, last: "", due: "" }
+    let short = 4.0 - rating
+    let ease = std.f64.max(1.3, ease_steps(old.ease + (0.1 - short * (0.08 + short * 0.02))))
+    if rating == 1.0 { return Review { reps: 0.0, interval: 0.0, ease, lapses: old.lapses + 1.0, last: time_text(now), due: time_text(now + 600000.0) } }
+    let reps = old.reps + 1.0
+    let interval = if reps == 1.0 { if rating == 4.0 { 4.0 } else { 1.0 } }
+        else if reps == 2.0 { rating * 2.0 }
+        else if rating == 2.0 { std.f64.max(old.interval + 1.0, nearest_whole(old.interval * 1.2)) }
+        else if rating == 3.0 { std.f64.max(old.interval + 1.0, nearest_whole(old.interval * ease)) }
+        else { std.f64.max(old.interval + 2.0, nearest_whole(old.interval * ease * 1.3)) }
+    interval = std.f64.min(3650.0, interval)
+    Review { reps, interval, ease, lapses: old.lapses, last: time_text(now), due: time_text(now + interval * 86400000.0) }
+}
+
+struct DueCard { at: u64, due: f64 }
+
+// Places of the cards to review now: due ones by date, then new ones. Reviews has the sm2 of each card.
+fn review_queue(root: std.json.Value) -> str fails { ExportProblem } {
+    let now = need_time(root, "Review timestamp")?
+    let most = whole_or(root, "newLimit", 0.0, 200.0, -1.0)
+    if most < 0.0 { fail problem("Daily new card limit must be an integer from 0 to 200.") }
+    let due = Vec.new<DueCard>()
+    let fresh = Vec.new<u64>()
+    let reviews = value_list(root, "reviews")
+    for i in 0..reviews.len() {
+        if reviews[i].is_null() { if fresh.len().to_f64() < most { fresh.push(i) } }
+        else if time_ms(read_text(reviews[i], "due")) is .Some(ms) { if ms <= now { due.push(DueCard { at: i, due: ms }) } }
+    }
+    due.sort_by { a, b => order_number(a.due, b.due) }
+    let out = Vec.new<u64>()
+    for card in due { out.push(card.at) }
+    for i in fresh { out.push(i) }
+    std.json.encode(out)
+}
+
+struct TopicCount { topic: str, total: f64, due: f64, fresh: f64, learning: f64, mastered: f64 }
+
+fn topic_value(t: TopicCount, named_topic: bool) -> std.json.ObjectBuilder {
+    let row = std.json.object()
+    if named_topic { add_text(mut row, "topic", t.topic) }
+    put(mut row, "total", t.total)
+    put(mut row, "due", t.due)
+    put(mut row, "newCount", t.fresh)
+    put(mut row, "learning", t.learning)
+    put(mut row, "mastered", t.mastered)
+    put(mut row, "masteryPct", if t.total > 0.0 { std.f64.floor(t.mastered / t.total * 100.0 + 0.5) } else { 0.0 })
+    row
+}
+
+fn deck_progress(root: std.json.Value) -> str fails { ExportProblem } {
+    let now = need_time(root, "Timestamp")?
+    let all = TopicCount { topic: "", total: 0.0, due: 0.0, fresh: 0.0, learning: 0.0, mastered: 0.0 }
+    let topics = Vec.new<TopicCount>()
+    let ease = 0.0
+    for card in value_list(root, "cards") {
+        let topic = or_text(read_text(card, "topic"), "General")
+        let at = topics.len()
+        for i in 0..topics.len() { if topics[i].topic == topic { at = i } }
+        if at == topics.len() { topics.push(TopicCount { topic, total: 0.0, due: 0.0, fresh: 0.0, learning: 0.0, mastered: 0.0 }) }
+        let review = value_at(card, "sm2")
+        let (fresh, learned) = (review.is_null(), number_or(review, "reps", 2.0, 1e9, 0.0) > 0.0 && number_or(review, "interval", 6.0, 1e9, 0.0) > 0.0)
+        let due = if fresh || (time_ms(read_text(review, "due")) ?? std.f64.INFINITY) <= now { 1.0 } else { 0.0 }
+        ease += if fresh { 2.5 } else { number_or(review, "ease", 0.0, 100.0, 2.5) }
+        topics[at].total += 1.0
+        topics[at].due += due
+        all.total += 1.0
+        all.due += due
+        if fresh { topics[at].fresh += 1.0; all.fresh += 1.0 } else if learned { topics[at].mastered += 1.0; all.mastered += 1.0 } else { topics[at].learning += 1.0; all.learning += 1.0 }
+    }
+    let rows = Vec.new<std.json.Value>()
+    for t in topics { rows.push(topic_value(t, true).finish()) }
+    let out = topic_value(all, false)
+    put_if(mut out, "avgEase", all.total > 0.0, std.f64.floor(ease / std.f64.max(1.0, all.total) * 100.0 + 0.5) / 100.0)
+    out.push("topics", row_values(rows))
+    out.finish().encode()
+}
+
+// Places of the decks that match a term and course.
+fn matching_decks(root: std.json.Value) -> str fails { ExportProblem } {
+    let filter = value_at(root, "filter")
+    let sem = filter_text(filter, "sem", "Semester", 8)?
+    if !sem.is_empty() { need_term(sem)? }
+    let course = filter_text(filter, "course", "Course", 32)?
+    let out = Vec.new<u64>()
+    let decks = value_list(root, "decks")
+    for i in 0..decks.len() { if (sem.is_empty() || read_text(decks[i], "sem") == sem) && (course.is_empty() || read_text(decks[i], "course") == course) { out.push(i) } }
+    std.json.encode(out)
+}
+
+fn matching_cards(root: std.json.Value) -> str fails { ExportProblem } {
+    let filter = value_at(root, "filter")
+    let topic = filter_text(filter, "topic", "Topic", 60)?
+    let tag = std.text.lower(filter_text(filter, "tag", "Tag", 30)?)
+    let query = std.text.lower(trim_wide(read_text(filter, "query")))
+    let out = Vec.new<u64>()
+    let cards = value_list(root, "cards")
+    for i in 0..cards.len() {
+        let tags = text_items(cards[i], "tags")
+        if (!topic.is_empty() && read_text(cards[i], "topic") != topic) || (!tag.is_empty() && !tags.contains(tag)) { continue }
+        let hit = query.is_empty() || std.text.lower(std.text.join(tags, " ")).contains(query)
+        for key in ["front", "back", "topic"] { hit = hit || std.text.lower(read_text(cards[i], key)).contains(query) }
+        if hit { out.push(i) }
+    }
+    std.json.encode(out)
+}
+
+// Emit only the edited row. Do not let input patches change its identity,
+// creation time, deck membership or review history.
+fn revision_edit(root: std.json.Value) -> std.json.Value fails { ExportProblem } {
+    let deck = read_text(root, "kind") == "deck"
+    let action = read_text(root, "action")
+    let fresh = action == "add"
+    let existing = value_at(root, "existing")
+    let raw = value_at(root, "raw")
+    if !fresh && !is_record(existing) {
+        fail problem(if deck { "Selected deck was not found." } else { "Flashcard was not found." })
+    }
+    if action == "remove" {
+        let keep = Vec.new<u64>()
+        let places = text_items(root, "places")
+        for i in 0..places.len() { if places[i] != read_text(existing, "id") { keep.push(i) } }
+        let result = std.json.object()
+        put_json(mut result, "keep", keep)
+        return result.finish()
+    }
+    if !is_record(raw) {
+        if fresh { fail problem(if deck { "Deck details are required." } else { "Flashcard details are required." }) }
+        fail problem(if deck { "Deck updates are required." } else { "Flashcard updates are required." })
+    }
+    if fresh && deck && value_list(root, "decks").len() >= DECK_LIMIT {
+        fail problem("Deck limit reached ($DECK_LIMIT decks). Delete a deck before adding another.")
+    }
+    let input = if fresh { std.json.object().finish() } else { existing.clone() }
+    if fresh && deck { put_text(mut input, "sem", or_text(read_text(root, "sem"), "L1T1")) }
+    assign(mut input, raw)
+    let fields = if deck { deck_fields(input)? } else {
+        let args = root.clone()
+        put_field(mut args, "raw", input)
+        card_fields(args)?
+    }
+    let item = if fresh { std.json.object().finish() } else { existing.clone() }
+    if fresh { put_text(mut item, "id", read_text(root, "id")) }
+    assign(mut item, fields)
+    let stamp = read_text(root, "stamp")
+    if fresh {
+        if !deck { put_field(mut item, "sm2", std.json.Value.Null) }
+        put_text(mut item, "created", stamp)
+    }
+    put_text(mut item, "updated", stamp)
+    item
+}
+
+fn formula_groups(root: std.json.Value) -> std.json.Value {
+    let wanted = read_text(root, "deckId")
+    let cards = value_list(root, "cards")
+    let groups = Vec.new<std.json.Value>()
+    let total: u64 = 0
+    for deck in records_in(root, "decks") {
+        let id = read_text(deck, "id")
+        if !wanted.is_empty() && wanted != id { continue }
+        let selected = Vec.new<std.json.Value>()
+        for card in cards {
+            if read_text(card, "deckId") == id { selected.push(card.clone()) }
+        }
+        if selected.is_empty() { continue }
+        total += selected.len()
+        let group = std.json.object()
+        for key in ["sem", "course"] { add_text(mut group, key, read_text(deck, key)) }
+        add_text(mut group, "deckId", id)
+        add_text(mut group, "deckName", read_text(deck, "name"))
+        group.push("cards", row_values(selected))
+        groups.push(group.finish())
+    }
+    let result = std.json.object()
+    put(mut result, "total", total.to_f64())
+    result.push("groups", row_values(groups))
+    result.finish()
+}
+
+fn cards_answer(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") {
+        "clean" => saved_cards(value_at(root, "raw"))?,
+        "edit" => revision_edit(root)?.encode(),
+        "formula" => formula_groups(root).encode(),
+        "typed" => {
+            let rows = Vec.new<std.json.Value>()
+            for entry in typed_cards(value_at(root, "text"))? {
+                let row = std.json.object()
+                add_text(mut row, "front", entry.front)
+                add_text(mut row, "back", entry.back)
+                rows.push(row.finish())
+            }
+            row_values(rows).encode()
+        },
+        "import" => import_cards(root)?,
+        "next" => review_value(.Some(next_review(root)?)).encode(),
+        "queue" => review_queue(root)?,
+        "progress" => deck_progress(root)?,
+        "decks" => matching_decks(root)?,
+        _ => matching_cards(root)?
+    }
+}
+
+@export("cards_tool")
+pub fn cards_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = cards_answer(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

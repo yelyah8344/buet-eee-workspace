@@ -1,0 +1,891 @@
+namespace planner
+
+// Digital tools: number bases and codes, the smallest sum or product of a Boolean function, and clocked circuits.
+
+fn only_digits(value: str) -> bool { !value.is_empty() && all_digits(value, 0, value.len()) }
+
+fn whole_number(typed: str, min: i64, max: i64, label: str) -> i64 fails { ExportProblem } {
+    let raw = typed.trim().clone()
+    let from: u64 = if sign_byte(byte_at(raw, 0)) { 1 } else { 0 }
+    let digits = raw[from..raw.len()].clone()
+    let value = if only_digits(digits) { std.num.parse_i64(digits) ?? (max + 1) } else { max + 1 }
+    if byte_at(raw, 0) == 45 { value = 0 - value }
+    if !only_digits(digits) || value < min || value > max { fail problem("$label must be an integer between $min and $max.") }
+    value
+}
+
+// Spaces and underscores may group the digits.
+fn ungrouped(raw: str) -> str { std.text.join(space_words(raw.replace(",", ";")), "").replace("_", "") }
+
+fn only_bits(value: str) -> bool {
+    for i in 0..value.len() { if value.byte(i) != 48 && value.byte(i) != 49 { return false } }
+    !value.is_empty()
+}
+
+fn digit_value(b: u8) -> u64 { if digit_byte(b) { (b - 48).to_u64() } else if letter_byte(b) { (up(b) - 55).to_u64() } else { 99 } }
+
+// None when a digit does not belong to the base. The flag says the value passed 64 bits.
+fn read_base(value: str, base: u64) -> Option<(u64, bool)> {
+    if value.is_empty() { return .None }
+    let result: u64 = 0
+    let large = false
+    for i in 0..value.len() {
+        let digit = digit_value(value.byte(i))
+        if digit >= base { return .None }
+        if large || result > (std.u64.MAX - digit) / base { large = true } else { result = result * base + digit }
+    }
+    .Some((result, large))
+}
+
+fn base_text(value: u64, base: u64, width: u64) -> str {
+    let digits = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let left = value
+    while left > 0 || digits.len() == 0 {
+        let digit = (left % base).to_u8()
+        digits.push_byte(if digit < 10 { digit + 48 } else { digit + 55 })
+        left = left / base
+    }
+    let count = digits.len()
+    for i in count..width { out.push_byte(48) }
+    for i in 0..count { out.push_byte(digits.byte(count - 1 - i)) }
+    out.to_str() ?? ""
+}
+
+fn put_text_if(mut out: std.json.ObjectBuilder, key: str, shown: bool, value: str) { out.push(key, if shown { text(value) } else { std.json.Value.Null }) }
+
+fn convert_number(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { ExportProblem } {
+    let raw = read_text(params, "value")
+    if raw.trim().is_empty() { fail problem("Enter a number to convert.") }
+    if raw.len() > 128 { fail problem("Input value is too long (maximum 128 characters).") }
+    let format = plain_text(read_text(params, "format"))
+    let width = whole_number(given(params, "width", "8"), 2, 32, "Bit width")?.to_u64()
+    let limit = 1u64 << width
+    let bits = ungrouped(raw)
+    let negative = false
+    let size: u64 = 0
+    let large = false
+    if ["2", "8", "10", "16"].to_vec().contains(format) {
+        let body = raw.trim().clone()
+        if sign_byte(byte_at(body, 0)) { negative = byte_at(body, 0) == 45; body = body[1..body.len()].clone() }
+        let base: u64 = match format { "2" => 2, "8" => 8, "16" => 16, _ => 10 }
+        if base != 10 {
+            body = ungrouped(body)
+            let mark: u8 = match base { 2 => 66, 8 => 79, _ => 88 }
+            if byte_at(body, 0) == 48 && up(byte_at(body, 1)) == mark { body = body[2..body.len()].clone() }
+        }
+        let .Some(found) = read_base(body, base) else {
+            fail problem(match base {
+                2 => "Enter a valid binary (base 2) integer.",
+                8 => "Enter a valid octal (base 8) integer.",
+                16 => "Enter a valid hexadecimal (base 16) integer.",
+                _ => "Enter a valid decimal integer (optional + or - sign, digits 0 to 9)."
+            })
+        }
+        let (value, passed) = found
+        size = value
+        large = passed
+    } else if format == "twos" {
+        if !only_bits(bits) { fail problem("Two's complement input must contain only 0 and 1 bits.") }
+        if bits.len() != width { fail problem("Two's complement input must be exactly $width bits (got ${bits.len()}).") }
+        let (value, passed) = read_base(bits, 2) ?? (0, false)
+        negative = bits.byte(0) == 49
+        size = if negative { limit - value } else { value }
+    } else if format == "bcd" {
+        if !only_bits(bits) { fail problem("8421 BCD input must contain only 0 and 1 bits.") }
+        if bits.len() % 4 != 0 { fail problem("8421 BCD input must be a multiple of 4 bits.") }
+        if bits.len() > 64 { fail problem("8421 BCD input supports up to 16 decimal digits (64 bits).") }
+        for i in 0..(bits.len() / 4) {
+            let nibble = bits[(i * 4)..(i * 4 + 4)].clone()
+            let (digit, passed) = read_base(nibble, 2) ?? (0, false)
+            if digit > 9 { fail problem("Invalid 8421 BCD nibble $nibble (each 4-bit group must be 0000 to 1001).") }
+            size = size * 10 + digit
+        }
+    } else if format == "gray" {
+        if !only_bits(bits) { fail problem("Gray code input must contain only 0 and 1 bits.") }
+        if bits.len() > 64 { fail problem("Gray code input supports up to 64 bits.") }
+        let last: u64 = 0
+        for i in 0..bits.len() {
+            last = last ^ digit_value(bits.byte(i))
+            size = (size << 1) | last
+        }
+    } else { fail problem("Choose a supported input format (2, 8, 10, 16, twos, bcd, or gray).") }
+    if large || (negative && size > (1u64 << 63)) { fail problem("Value is outside the supported 64-bit integer range.") }
+    if size == 0 { negative = false }
+    let sign = if negative { "-" } else { "" }
+    let half = limit / 2
+    let signed = if negative { size <= half } else { size < half }
+    let unsigned = !negative && size < limit
+    let decimal = base_text(size, 10, 1)
+    let codes = Vec.new<str>()
+    for i in 0..decimal.len() { codes.push(base_text(digit_value(decimal.byte(i)), 2, 4)) }
+    let signed_range = std.json.object()
+    signed_range.push("min", text("-$half"))
+    signed_range.push("max", text("${half - 1}"))
+    let unsigned_range = std.json.object()
+    unsigned_range.push("min", text("0"))
+    unsigned_range.push("max", text("${limit - 1}"))
+    out.push("inputFormat", text(format))
+    put(mut out, "width", width.to_f64())
+    out.push("decimal", text("$sign$decimal"))
+    out.push("binary", text("$sign${base_text(size, 2, 1)}"))
+    out.push("octal", text("$sign${base_text(size, 8, 1)}"))
+    out.push("hex", text("$sign${base_text(size, 16, 1)}"))
+    put_text_if(mut out, "twosComplement", signed, if signed { base_text(if negative { limit - size } else { size }, 2, width) } else { "" })
+    out.push("twosRange", signed_range.finish())
+    put_text_if(mut out, "unsignedBinary", unsigned, base_text(size, 2, width))
+    out.push("unsignedRange", unsigned_range.finish())
+    put_text_if(mut out, "bcd", !negative, std.text.join(codes, " "))
+    put_text_if(mut out, "gray", !negative, base_text(size ^ (size >> 1), 2, if unsigned { width } else { 1 }))
+}
+
+// A letter, then up to 11 letters, digits or underscores.
+fn signal_name(name: str) -> bool {
+    if name.len() > 12 || !letter_byte(byte_at(name, 0)) { return false }
+    for i in 0..name.len() { if !word_byte(name.byte(i)) { return false } }
+    true
+}
+
+fn variable_names(raw: str) -> Vec<str> fails { ExportProblem } {
+    if raw.trim().is_empty() { fail problem("Enter 2 to 6 Boolean variables.") }
+    let names = split_words(raw)
+    if names.len() < 2 || names.len() > 6 { fail problem("Use 2 to 6 Boolean variables.") }
+    let seen = Set.new<str>()
+    for name in names {
+        if !signal_name(name) { fail problem("Variable '$name' must start with a letter and use letters, digits, or underscores.") }
+        if seen.contains(upper_text(name)) { fail problem("Duplicate variable name '$name'.") }
+        let _ = seen.insert(upper_text(name))
+    }
+    names
+}
+
+// Marks each listed index.
+fn index_marks(raw: str, count: u64, label: str) -> Vec<bool> fails { ExportProblem } {
+    let marks = Vec.filled<bool>(count, false)
+    if raw.trim().len() > 12000 { fail problem("$label input is too long.") }
+    let words = split_words(raw)
+    if words.len() > 128 { fail problem("$label supports up to 128 entries.") }
+    for word in words {
+        if !only_digits(word) { fail problem("$label entry '$word' must be an integer between 0 and ${count - 1}.") }
+        let value = std.num.parse_u64(word) ?? count
+        if value >= count { fail problem("$label entry $word must be between 0 and ${count - 1}.") }
+        marks[value] = true
+    }
+    marks
+}
+
+fn marked(marks: Vec<bool>) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    for i in 0..marks.len() { if marks[i] { result.push(i) } }
+    result
+}
+
+// A product term. A 1 in the mask means that variable does not matter. `cover` has one bit per required index.
+struct Implicant { bits: u64, mask: u64, literals: u64, cover: u64, essential: bool, chosen: bool }
+
+struct Cover { index: u64, literals: u64, cover: u64 }
+
+struct CoverSearch { nodes: u64, best_count: u64, best_literals: u64, best: Vec<u64>, found: bool }
+
+fn still_useful(rows: Vec<Cover>, uncovered: u64) -> Vec<Cover> {
+    let result = Vec.new<Cover>()
+    for row in rows { if row.cover & uncovered != 0 { result.push(Cover { index: row.index, literals: row.literals, cover: row.cover & uncovered }) } }
+    result
+}
+
+// Fewest terms first, then fewest literals.
+fn search_cover(rows: Vec<Cover>, columns: u64, uncovered: u64, mut pick: Vec<u64>, literals: u64, mut state: CoverSearch) fails { ExportProblem } {
+    state.nodes += 1
+    if state.nodes > 250000 { fail problem("Boolean cover search exceeded the complexity limit.") }
+    if uncovered == 0 {
+        if pick.len() < state.best_count || (pick.len() == state.best_count && literals < state.best_literals) {
+            state.best_count = pick.len()
+            state.best_literals = literals
+            state.best = pick.clone()
+            state.found = true
+        }
+        return
+    }
+    if pick.len() + 1 > state.best_count { return }
+    // Start from the column that the fewest terms can cover.
+    let least = rows.len() + 1
+    let column: u64 = 0
+    for c in 0..columns {
+        if uncovered & (1u64 << c) == 0 { continue }
+        let count: u64 = 0
+        for row in rows { if row.cover & (1u64 << c) != 0 { count += 1 } }
+        if count == 0 { return }
+        if count < least { least = count; column = c }
+        if count == 1 { break }
+    }
+    let order = Vec.new<u64>()
+    for i in 0..rows.len() {
+        if rows[i].cover & (1u64 << column) == 0 { continue }
+        let gain = (rows[i].cover & uncovered).popcount()
+        let at = order.len()
+        while at > 0 {
+            let other = order[at - 1]
+            let other_gain = (rows[other].cover & uncovered).popcount()
+            if other_gain > gain || (other_gain == gain && rows[other].literals <= rows[i].literals) { break }
+            at -= 1
+        }
+        order.insert(at, i) catch { _ => {} }
+    }
+    for i in order {
+        let next = literals + rows[i].literals
+        if pick.len() + 1 == state.best_count && next >= state.best_literals { continue }
+        pick.push(rows[i].index)
+        search_cover(rows, columns, uncovered & ~rows[i].cover, mut pick, next, mut state)?
+        let _ = pick.pop() catch { _ => 0 }
+    }
+}
+
+// The rows to keep, by index, so that every column is covered.
+fn exact_cover(implicants: Vec<Implicant>, columns: u64) -> Vec<u64> fails { ExportProblem } {
+    let uncovered = (1u64 << columns) - 1
+    let rows = Vec.new<Cover>()
+    for i in 0..implicants.len() { rows.push(Cover { index: i, literals: implicants[i].literals, cover: implicants[i].cover }) }
+    let chosen = Vec.new<u64>()
+    while uncovered != 0 {
+        // A column with one row left needs that row.
+        let needed = Vec.filled<bool>(rows.len(), false)
+        let any = false
+        for c in 0..columns {
+            if uncovered & (1u64 << c) == 0 { continue }
+            let count: u64 = 0
+            let owner: u64 = 0
+            for r in 0..rows.len() { if rows[r].cover & (1u64 << c) != 0 { count += 1; owner = r } }
+            if count == 1 { needed[owner] = true; any = true }
+        }
+        if any {
+            for r in 0..rows.len() { if needed[r] { chosen.push(rows[r].index); uncovered = uncovered & ~rows[r].cover } }
+            rows = still_useful(rows, uncovered)
+            continue
+        }
+        // If every row that covers column a also covers column b, then b comes free.
+        let dropped: u64 = 0
+        for a in 0..columns {
+            if (uncovered & ~dropped) & (1u64 << a) == 0 { continue }
+            for b in 0..columns {
+                if a == b || (uncovered & ~dropped) & (1u64 << b) == 0 { continue }
+                let free = true
+                for row in rows { if row.cover & (1u64 << a) != 0 && row.cover & (1u64 << b) == 0 { free = false; break } }
+                if free { dropped = dropped | (1u64 << b) }
+            }
+        }
+        if dropped != 0 {
+            uncovered = uncovered & ~dropped
+            rows = still_useful(rows, uncovered)
+            continue
+        }
+        // A row goes when another covers as much with no more literals.
+        let gone = Vec.filled<bool>(rows.len(), false)
+        let progress = false
+        for i in 0..rows.len() {
+            for j in 0..rows.len() {
+                if i == j || gone[j] { continue }
+                if rows[i].cover & rows[j].cover == rows[i].cover && rows[j].literals <= rows[i].literals { gone[i] = true; progress = true; break }
+            }
+        }
+        if !progress { break }
+        let kept = Vec.new<Cover>()
+        for r in 0..rows.len() { if !gone[r] { kept.push(rows[r].clone()) } }
+        rows = kept
+    }
+    if uncovered == 0 { return chosen }
+    let state = CoverSearch { nodes: 0, best_count: rows.len() + 1, best_literals: std.u64.MAX, best: Vec.new<u64>(), found: false }
+    let pick = Vec.new<u64>()
+    search_cover(rows, columns, uncovered, mut pick, 0, mut state)?
+    if !state.found { fail problem("Failed to find a minimal Boolean cover.") }
+    for i in state.best { chosen.push(i) }
+    chosen
+}
+
+// Quine-McCluskey. `required` is neither empty nor, with the don't cares, every index.
+fn prime_implicants(n: u64, required: Vec<u64>, marks: Vec<bool>) -> Vec<Implicant> fails { ExportProblem } {
+    let size = 1u64 << n
+    let level = Vec.new<(u64, u64)>()
+    for i in marked(marks) { level.push((i, 0)) }
+    let found = Vec.new<Implicant>()
+    while !level.is_empty() {
+        let used = Vec.filled<bool>(level.len(), false)
+        let seen = Vec.filled<bool>(size * size, false)
+        let next = Vec.new<(u64, u64)>()
+        for i in 0..level.len() {
+            let (bits, mask) = level[i]
+            for j in (i + 1)..level.len() {
+                let (other, other_mask) = level[j]
+                let gap = bits ^ other
+                if mask != other_mask || gap.popcount() != 1 { continue }
+                used[i] = true
+                used[j] = true
+                let joined = mask | gap
+                let kept = bits & ~joined
+                if !seen[kept * size + joined] { seen[kept * size + joined] = true; next.push((kept, joined)) }
+            }
+            if used[i] { continue }
+            let cover: u64 = 0
+            for c in 0..required.len() { if required[c] & ~mask == bits { cover = cover | (1u64 << c) } }
+            if cover == 0 { continue }
+            let item = Implicant { bits, mask, literals: n - mask.popcount(), cover, essential: false, chosen: false }
+            let at = found.len()
+            while at > 0 && comes_before(item, found[at - 1]) { at -= 1 }
+            found.insert(at, item) catch { _ => {} }
+        }
+        level = next
+    }
+    for c in 0..required.len() {
+        let count: u64 = 0
+        let owner: u64 = 0
+        for i in 0..found.len() { if found[i].cover & (1u64 << c) != 0 { count += 1; owner = i } }
+        if count == 1 { found[owner].essential = true }
+    }
+    for i in exact_cover(found, required.len())? { found[i].chosen = true }
+    found
+}
+
+fn comes_before(a: Implicant, b: Implicant) -> bool {
+    if a.literals != b.literals { return a.literals < b.literals }
+    if a.bits != b.bits { return a.bits < b.bits }
+    a.mask < b.mask
+}
+
+fn term_words(item: Implicant, names: Vec<str>, sums: bool) -> str {
+    let single = true
+    let literals = Vec.new<str>()
+    for i in 0..names.len() {
+        if names[i].len() > 1 { single = false }
+        let bit = 1u64 << (names.len() - 1 - i)
+        if item.mask & bit != 0 { continue }
+        let barred = (item.bits & bit != 0) == sums
+        literals.push("${names[i]}${if barred { "'" } else { "" }}")
+    }
+    if literals.is_empty() { return "1" }
+    if sums { "(${std.text.join(literals, " + ")})" } else { std.text.join(literals, if single { "" } else { " * " }) }
+}
+
+@derive(std.Json)
+struct PrimeRow { pattern: str, term: str, minterms: Vec<u64>, essential: bool, selected: bool }
+
+@derive(std.Json)
+struct MapCell { index: u64, value: str }
+
+@derive(std.Json)
+struct KMap { rowLabel: str, colLabel: str, rowHeaders: Vec<str>, colHeaders: Vec<str>, cells: Vec<Vec<MapCell>> }
+
+@derive(std.Json)
+struct Minimised {
+    variables: Vec<str>
+    minterms: Vec<u64>
+    dontCares: Vec<u64>
+    maxterms: Vec<u64>
+    sop: str
+    pos: str
+    sopTerms: Vec<str>
+    posTerms: Vec<str>
+    primeImplicants: Vec<PrimeRow>
+    kmap: Option<KMap>
+}
+
+fn gray_codes(bits: u64) -> Vec<u64> { if bits == 1 { [0u64, 1].to_vec() } else { [0u64, 1, 3, 2].to_vec() } }
+
+fn karnaugh(names: Vec<str>, ones: Vec<bool>, cares: Vec<bool>) -> Option<KMap> {
+    let n = names.len()
+    if n > 4 { return .None }
+    let row_bits: u64 = if n == 4 { 2 } else { 1 }
+    let column_bits = n - row_bits
+    let row_heads = Vec.new<str>()
+    let column_heads = Vec.new<str>()
+    for c in gray_codes(column_bits) { column_heads.push(base_text(c, 2, column_bits)) }
+    let cells = Vec.new<Vec<MapCell>>()
+    for r in gray_codes(row_bits) {
+        row_heads.push(base_text(r, 2, row_bits))
+        let line = Vec.new<MapCell>()
+        for c in gray_codes(column_bits) {
+            let index = (r << column_bits) | c
+            line.push(MapCell { index, value: if ones[index] { "1" } else if cares[index] { "X" } else { "0" } })
+        }
+        cells.push(line)
+    }
+    .Some(KMap {
+        rowLabel: std.text.join(names[0..row_bits].to_vec(), ""), colLabel: std.text.join(names[row_bits..n].to_vec(), ""),
+        rowHeaders: row_heads, colHeaders: column_heads, cells
+    })
+}
+
+fn minimise(params: std.json.Value) -> Minimised fails { ExportProblem } {
+    let names = variable_names(read_text(params, "variables"))?
+    let n = names.len()
+    let size = 1u64 << n
+    let ones = index_marks(read_text(params, "minterms"), size, "Minterms")?
+    let cares = index_marks(read_text(params, "dontCares"), size, "Don't cares")?
+    let zeros_at = Vec.new<bool>()
+    let not_zero = Vec.new<bool>()
+    let not_one = Vec.new<bool>()
+    for i in 0..size {
+        if ones[i] && cares[i] { fail problem("Index $i cannot appear in both minterms and don't cares.") }
+        zeros_at.push(!ones[i] && !cares[i])
+        not_zero.push(ones[i] || cares[i])
+        not_one.push(!ones[i])
+    }
+    let minterms = marked(ones)
+    let maxterms = marked(zeros_at)
+    let products = Vec.new<str>()
+    let sums = Vec.new<str>()
+    let primes = Vec.new<PrimeRow>()
+    if minterms.is_empty() { products.push("0"); sums.push("0") }
+    else if maxterms.is_empty() {
+        products.push("1")
+        sums.push("1")
+        primes.push(PrimeRow { pattern: "------"[0..n].clone(), term: "1", minterms: minterms.clone(), essential: false, selected: true })
+    } else {
+        for item in prime_implicants(n, minterms, not_zero)? {
+            let covered = Vec.new<u64>()
+            for m in minterms { if m & ~item.mask == item.bits { covered.push(m) } }
+            let pattern = std.bytes.Bytes.new()
+            for i in 0..n {
+                let bit = 1u64 << (n - 1 - i)
+                pattern.push_byte(if item.mask & bit != 0 { 45 } else if item.bits & bit != 0 { 49 } else { 48 })
+            }
+            let term = term_words(item, names, false)
+            if item.chosen { products.push(term.clone()) }
+            primes.push(PrimeRow { pattern: pattern.to_str() ?? "", term, minterms: covered, essential: item.essential, selected: item.chosen })
+        }
+        for item in prime_implicants(n, maxterms, not_one)? { if item.chosen { sums.push(term_words(item, names, true)) } }
+    }
+    Minimised {
+        kmap: karnaugh(names, ones, cares), variables: names, minterms, dontCares: marked(cares), maxterms, sop: std.text.join(products, " + "), pos: std.text.join(sums, ""),
+        sopTerms: products, posTerms: sums, primeImplicants: primes
+    }
+}
+
+// Fewest and most inputs of a gate, or None when the word is not a gate.
+fn gate_inputs(name: str) -> Option<(u64, u64)> {
+    match name {
+        "NOT" | "BUF" => .Some((1, 1)),
+        "AND" | "OR" | "NAND" | "NOR" | "XOR" | "XNOR" => .Some((2, 8)),
+        _ => .None
+    }
+}
+
+fn is_gate(name: str) -> bool { gate_inputs(name) is .Some(_) }
+
+// `kind` is the character itself, "0", "1" or "name".
+struct LogicToken { kind: str, value: str }
+
+// Arguments always come earlier in the list, so one pass over it evaluates the expression.
+struct LogicNode { op: str, name: str, args: Vec<u64> }
+
+struct LogicParser { tokens: Vec<LogicToken>, at: u64, nodes: Vec<LogicNode>, names: Vec<str>, line: u64, depth: u64 }
+
+fn logic_tokens(source: str, line: u64) -> Vec<LogicToken> fails { ExportProblem } {
+    let words = source.replace("\u{a0}", " ")
+    let result = Vec.new<LogicToken>()
+    let i: u64 = 0
+    while i < words.len() {
+        let b = words.byte(i)
+        let size = char_width(b)
+        let shown = words[i..(i + size)].clone()
+        if b == 32 || (b >= 9 && b <= 13) { i += 1; continue }
+        if "'~!&*^+|(),".contains(shown) { result.push(LogicToken { kind: shown.clone(), value: shown.clone() }); i += 1; continue }
+        if b == 48 || b == 49 {
+            if word_byte(byte_at(words, i + 1)) { fail problem("Line $line has an invalid number or identifier starting with '$shown'.") }
+            result.push(LogicToken { kind: shown.clone(), value: shown.clone() })
+            i += 1
+            continue
+        }
+        if !word_byte(b) || digit_byte(b) { fail problem("Line $line contains unsupported character '$shown'.") }
+        let end = i + 1
+        while word_byte(byte_at(words, end)) { end += 1 }
+        result.push(LogicToken { kind: "name", value: upper_text(words[i..end].clone()) })
+        i = end
+    }
+    result
+}
+
+fn peek_kind(p: LogicParser) -> str { if p.at < p.tokens.len() { p.tokens[p.at].kind.clone() } else { "" } }
+
+fn add_node(mut p: LogicParser, op: str, args: Vec<u64>) -> u64 {
+    p.nodes.push(LogicNode { op: op.clone(), name: "", args: args.clone() })
+    p.nodes.len() - 1
+}
+
+// Levels: 0 is OR, 1 is XOR, 2 is AND.
+fn parse_level(mut p: LogicParser, level: u64) -> u64 fails { ExportProblem } {
+    if level == 3 { return parse_factor(mut p)? }
+    let left = parse_level(mut p, level + 1)?
+    while p.at < p.tokens.len() {
+        let kind = peek_kind(p)
+        let sign = match level { 0 => kind == "+" || kind == "|", 1 => kind == "^", _ => kind == "&" || kind == "*" }
+        let beside = level == 2 && (kind == "0" || kind == "1" || kind == "name" || kind == "(" || kind == "~" || kind == "!")
+        if !sign && !beside { break }
+        if sign { p.at += 1 }
+        let right = parse_level(mut p, level + 1)?
+        left = add_node(mut p, match level { 0 => "OR", 1 => "XOR", _ => "AND" }, [left, right].to_vec())
+    }
+    left
+}
+
+fn parse_factor(mut p: LogicParser) -> u64 fails { ExportProblem } {
+    let inverted = false
+    while peek_kind(p) == "~" || peek_kind(p) == "!" { p.at += 1; inverted = !inverted }
+    let node = parse_primary(mut p)?
+    while peek_kind(p) == "'" { p.at += 1; inverted = !inverted }
+    if inverted { add_node(mut p, "NOT", [node].to_vec()) } else { node }
+}
+
+fn parse_primary(mut p: LogicParser) -> u64 fails { ExportProblem } {
+    let line = p.line
+    if p.at >= p.tokens.len() { fail problem("Line $line has an incomplete Boolean expression.") }
+    let token = p.tokens[p.at].clone()
+    p.at += 1
+    if token.kind == "0" || token.kind == "1" { return add_node(mut p, token.kind, Vec.new<u64>()) }
+    // shortcut: brackets nest 100 deep, raise it if a real circuit ever needs more
+    if token.kind == "(" || peek_kind(p) == "(" { p.depth += 1; if p.depth > 100 { fail problem("Line $line has too many brackets inside each other.") } }
+    if token.kind == "(" {
+        let inner = parse_level(mut p, 0)?
+        if peek_kind(p) != ")" { fail problem("Line $line has an unclosed parenthesis.") }
+        p.at += 1
+        p.depth -= 1
+        return inner
+    }
+    if token.kind != "name" { fail problem("Line $line has unexpected token '${token.value}'.") }
+    let gate = token.value.clone()
+    let .Some(allowed) = gate_inputs(gate) else {
+        if peek_kind(p) == "(" { p.depth -= 1 }
+        if !p.names.contains(gate) { p.names.push(gate.clone()) }
+        p.nodes.push(LogicNode { op: "name", name: gate, args: Vec.new<u64>() })
+        return p.nodes.len() - 1
+    }
+    if peek_kind(p) != "(" { fail problem("Line $line: '$gate' is a reserved gate name.") }
+    p.at += 1
+    if p.at >= p.tokens.len() || peek_kind(p) == ")" { fail problem("Line $line: gate $gate needs inputs.") }
+    let args = [parse_level(mut p, 0)?].to_vec()
+    while peek_kind(p) == "," { p.at += 1; args.push(parse_level(mut p, 0)?) }
+    if peek_kind(p) != ")" { fail problem("Line $line: expected ')' after $gate arguments.") }
+    p.at += 1
+    p.depth -= 1
+    let (least, most) = allowed
+    if args.len() < least || args.len() > most { fail problem("Line $line: gate $gate received the wrong number of inputs.") }
+    add_node(mut p, gate, args)
+}
+
+struct LogicRule { label: str, nodes: Vec<LogicNode>, root: u64, names: Vec<str> }
+
+fn logic_rule(label: str, source: str, line: u64) -> LogicRule fails { ExportProblem } {
+    let p = LogicParser { tokens: logic_tokens(source, line)?, at: 0, nodes: Vec.new<LogicNode>(), names: Vec.new<str>(), line, depth: 0 }
+    if p.tokens.is_empty() { fail problem("Line $line is missing a right-hand expression.") }
+    let root = parse_level(mut p, 0)?
+    if p.at < p.tokens.len() { fail problem("Line $line has unexpected trailing token '${p.tokens[p.at].value}'.") }
+    LogicRule { label: label.clone(), nodes: p.nodes.clone(), root, names: p.names.clone() }
+}
+
+fn rule_value(rule: LogicRule, signals: Map<str, bool>) -> bool {
+    let values = Vec.new<bool>()
+    for node in rule.nodes {
+        let every = true
+        let some = false
+        let odd = false
+        for i in node.args {
+            every = every && values[i]
+            some = some || values[i]
+            odd = odd != values[i]
+        }
+        values.push(match node.op {
+            "1" => true, "0" => false, "name" => signals.get(node.name) ?? false,
+            "BUF" | "OR" => some, "NOT" | "NOR" => !some, "AND" => every, "NAND" => !every, "XOR" => odd, _ => !odd
+        })
+    }
+    values[rule.root]
+}
+
+fn signal_list(raw: str, min: u64, max: u64, label: str) -> Vec<str> fails { ExportProblem } {
+    if raw.trim().is_empty() {
+        if min == 0 { return Vec.new<str>() }
+        fail problem("Enter $min to $max $label.")
+    }
+    let names = split_words(std.text.upper(raw))
+    if names.len() < min || names.len() > max { fail problem("Use $min to $max $label.") }
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if !signal_name(name) { fail problem("Signal '$name' must start with a letter and use letters, digits, or underscores.") }
+        if is_gate(name) { fail problem("Signal name '$name' is a reserved gate keyword.") }
+        for j in 0..i { if names[j] == name { fail problem("Duplicate signal name '$name'.") } }
+    }
+    names
+}
+
+fn bits_of(word: str) -> Vec<bool> {
+    let result = Vec.new<bool>()
+    for i in 0..word.len() { result.push(word.byte(i) == 49) }
+    result
+}
+
+fn initial_bits(raw: str, count: u64) -> Vec<bool> fails { ExportProblem } {
+    if raw.trim().is_empty() { fail problem("Enter Initial state ($count bits).") }
+    let words = split_words(raw)
+    if words.len() == 1 && words[0].len() == count && only_bits(words[0]) { return bits_of(words[0]) }
+    if words.len() != count { fail problem("Initial state must specify $count bit(s) (got ${words.len()}).") }
+    for word in words { if word != "0" && word != "1" { fail problem("Initial state values must be 0 or 1 (got '$word').") } }
+    bits_of(std.text.join(words, ""))
+}
+
+fn input_cycles(typed: str, count: u64) -> Vec<Vec<bool>> fails { ExportProblem } {
+    let raw = typed.trim().clone()
+    let cycles = Vec.new<Vec<bool>>()
+    if count == 0 {
+        for i in 0..whole_number(if raw.is_empty() { "8" } else { raw }, 1, 64, "Clock cycles")? { cycles.push(Vec.new<bool>()) }
+        return cycles
+    }
+    if raw.is_empty() { fail problem("Enter a clocked input sequence.") }
+    if raw.len() > 12000 { fail problem("Input sequence is too long.") }
+    if count == 1 {
+        for word in split_words(raw) {
+            if !only_bits(word) { fail problem("Input sequence entry '$word' must contain only 0 and 1.") }
+            for bit in bits_of(word) { cycles.push([bit].to_vec()) }
+        }
+    } else {
+        let lines = raw.replace(";", ",").replace("\n", ",")
+        let chunks = Vec.new<str>()
+        if lines.contains(",") { for part in lines.split(",") { if !part.trim().is_empty() { chunks.push(part.trim().clone()) } } }
+        else { chunks = space_words(raw) }
+        for chunk in chunks {
+            let compact = std.text.join(space_words(chunk), "")
+            if !only_bits(compact) || compact.len() != count { fail problem("Clock cycle ${cycles.len() + 1} ('$chunk') must provide $count bits (0 or 1).") }
+            cycles.push(bits_of(compact))
+        }
+    }
+    if cycles.is_empty() || cycles.len() > 64 { fail problem("Clocked input sequence must have between 1 and 64 clock cycles.") }
+    cycles
+}
+
+struct FlipFlop { name: str, type: str, pins: Vec<LogicRule> }
+
+struct Circuit { inputs: Vec<str>, outputs: Vec<str>, flops: Vec<FlipFlop>, rules: Vec<LogicRule>, order: Vec<u64> }
+
+fn rule_at(rules: Vec<LogicRule>, label: str) -> Option<u64> {
+    for i in 0..rules.len() { if rules[i].label == label { return .Some(i) } }
+    .None
+}
+
+// Puts a signal after everything it needs. `ready` holds the states and inputs.
+fn order_signal(name: str, ready: Vec<str>, rules: Vec<LogicRule>, mut open: Vec<str>, mut order: Vec<u64>) fails { ExportProblem } {
+    if ready.contains(name) { return }
+    let at = rule_at(rules, name)
+    if at is .Some(i) { if order.contains(i) { return } }
+    if open.contains(name) { fail problem("Feedback loop at '$name' in combinational equations.") }
+    let .Some(i) = at else { fail problem("Signal '$name' is undefined.") }
+    open.push(name.clone())
+    for need in rules[i].names { order_signal(need, ready, rules, mut open, mut order)? }
+    let _ = open.pop() catch { _ => "" }
+    order.push(i)
+}
+
+struct Clocked { pins: Vec<bool>, next: Vec<bool>, outputs: Vec<bool> }
+
+fn clock_step(circuit: Circuit, state: Vec<bool>, inputs: Vec<bool>) -> Clocked {
+    let signals = Map.new<str, bool>()
+    for i in 0..circuit.flops.len() { let _ = signals.insert(circuit.flops[i].name.clone(), state[i]) }
+    for i in 0..circuit.inputs.len() { let _ = signals.insert(circuit.inputs[i].clone(), inputs[i]) }
+    for i in circuit.order { let _ = signals.insert(circuit.rules[i].label.clone(), rule_value(circuit.rules[i], signals)) }
+    let result = Clocked { pins: Vec.new<bool>(), next: Vec.new<bool>(), outputs: Vec.new<bool>() }
+    for i in 0..circuit.flops.len() {
+        let first = rule_value(circuit.flops[i].pins[0], signals)
+        result.pins.push(first)
+        match circuit.flops[i].type {
+            "D" => { result.next.push(first) }
+            "T" => { result.next.push(first != state[i]) }
+            _ => {
+                let k = rule_value(circuit.flops[i].pins[1], signals)
+                result.pins.push(k)
+                result.next.push(if state[i] { !k } else { first })
+            }
+        }
+    }
+    for name in circuit.outputs { result.outputs.push(signals.get(name) ?? false) }
+    result
+}
+
+fn bit_numbers(bits: Vec<bool>) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    for bit in bits { result.push(if bit { 1 } else { 0 }) }
+    result
+}
+
+fn joined_bits(first: Vec<u64>, parts: Vec<Vec<bool>>) -> Vec<u64> {
+    let result = first.clone()
+    for part in parts { for value in bit_numbers(part) { result.push(value) } }
+    result
+}
+
+@derive(std.Json)
+struct FlopKind { name: str, type: str }
+
+@derive(std.Json)
+struct BitTable { headers: Vec<str>, rows: Vec<Vec<u64>> }
+
+@derive(std.Json)
+struct TraceRow { cycle: u64, presentState: Vec<u64>, inputs: Vec<u64>, ffInputs: Vec<u64>, nextState: Vec<u64>, outputs: Vec<u64> }
+
+@derive(std.Json)
+struct WaveSignal { name: str, kind: str, values: Vec<u64> }
+
+@derive(std.Json)
+struct Waveform { cycles: u64, signals: Vec<WaveSignal> }
+
+@derive(std.Json)
+struct Simulation {
+    flipFlops: Vec<FlopKind>
+    inputs: Vec<str>
+    outputs: Vec<str>
+    initialState: Vec<u64>
+    finalState: Vec<u64>
+    stateTable: BitTable
+    traceTable: BitTable
+    trace: Vec<TraceRow>
+    waveform: Waveform
+}
+
+fn named_twice(name: str, a: Vec<str>, b: Vec<str>) -> bool { a.contains(name) || b.contains(name) }
+
+fn read_circuit(params: std.json.Value, flops: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Circuit fails { ExportProblem } {
+    let source = read_text(params, "equations")
+    if source.len() > 12000 { fail problem("Equations text is too long.") }
+    let lines = numbered_lines(source)
+    if lines.is_empty() { fail problem("Enter flip-flop next-input Boolean equations.") }
+    if lines.len() > 48 { fail problem("Use up to 48 equation lines.") }
+    let pins = Vec.new<LogicRule>()
+    let rules = Vec.new<LogicRule>()
+    for row in lines {
+        let (line, words) = row
+        let end: u64 = 0
+        while word_byte(byte_at(words, end)) { end += 1 }
+        let equals = end
+        while byte_at(words, equals) == 32 || byte_at(words, equals) == 9 { equals += 1 }
+        if end == 0 || digit_byte(words.byte(0)) || byte_at(words, equals) != 61 || equals + 1 >= words.len() { fail problem("Line $line must look like D_A = A ^ X.") }
+        let name = upper_text(words[0..end].clone())
+        let rule = logic_rule(name, words[(equals + 1)..words.len()].clone(), line)?
+        // D_A and DA both name the D input of A, unless DA is a signal of its own.
+        let rest = if name.len() > 1 { name[1..name.len()].clone() } else { "" }
+        let marked_pin = byte_at(rest, 0) == 95
+        let flop = if marked_pin { rest[1..rest.len()].clone() } else { rest }
+        let pin = name[0..1].clone()
+        if "DJKT".contains(pin) && flops.contains(flop) && (marked_pin || !(flops.contains(name) || named_twice(name, inputs, outputs))) {
+            let label = "${pin}_$flop"
+            if rule_at(pins, label) is .Some(_) { fail problem("Flip-flop input $label has multiple definitions.") }
+            pins.push(LogicRule { label, nodes: rule.nodes.clone(), root: rule.root, names: rule.names.clone() })
+            continue
+        }
+        if named_twice(name, flops, inputs) { fail problem("Line $line cannot redefine flip-flop or input '$name'.") }
+        if is_gate(name) { fail problem("Line $line cannot use reserved gate name '$name'.") }
+        if rule_at(rules, name) is .Some(_) { fail problem("Signal '$name' has multiple definitions.") }
+        rules.push(rule)
+    }
+    let specs = Vec.new<FlipFlop>()
+    for ff in flops {
+        let found = Vec.new<LogicRule>()
+        let kinds = ""
+        for pin in ["D", "T", "J", "K"] { if rule_at(pins, "${pin}_$ff") is .Some(i) { found.push(pins[i].clone()); kinds = "$kinds$pin" } }
+        match kinds {
+            "D" | "T" | "JK" => {}
+            "" => fail problem("Flip-flop $ff needs a D_$ff, T_$ff, or J_$ff/K_$ff equation."),
+            "J" | "K" => fail problem("JK flip-flop $ff needs both J_$ff and K_$ff equations."),
+            _ => fail problem("Flip-flop $ff cannot mix D, T, and JK equations.")
+        }
+        specs.push(FlipFlop { name: ff.clone(), type: kinds, pins: found })
+    }
+    for name in outputs { if rule_at(rules, name) is .None { fail problem("Declared output '$name' has no equation.") } }
+    let ready = flops.clone()
+    for name in inputs { ready.push(name.clone()) }
+    let open = Vec.new<str>()
+    let order = Vec.new<u64>()
+    for spec in specs { for pin in spec.pins { for name in pin.names { order_signal(name, ready, rules, mut open, mut order)? } } }
+    for name in outputs { order_signal(name, ready, rules, mut open, mut order)? }
+    for rule in rules { order_signal(rule.label, ready, rules, mut open, mut order)? }
+    Circuit { inputs: inputs.clone(), outputs: outputs.clone(), flops: specs, rules, order }
+}
+
+fn simulate(params: std.json.Value) -> Simulation fails { ExportProblem } {
+    let flops = signal_list(read_text(params, "flipFlops"), 1, 4, "flip-flop state variables")?
+    let inputs = signal_list(read_text(params, "inputs"), 0, 4, "external inputs")?
+    let outputs = signal_list(read_text(params, "outputs"), 0, 4, "combinational outputs")?
+    let total = flops.len() + inputs.len()
+    if total > 6 { fail problem("Total flip-flops plus external inputs can be at most 6 (so the state table stays within 64 rows).") }
+    for name in inputs { if flops.contains(name) { fail problem("Signal '$name' cannot be both a flip-flop and an input.") } }
+    for name in outputs { if named_twice(name, flops, inputs) { fail problem("Output '$name' cannot reuse a flip-flop or input name.") } }
+    let state = initial_bits(read_text(params, "initial"), flops.len())?
+    let cycles = input_cycles(read_text(params, "sequence"), inputs.len())?
+    let circuit = read_circuit(params, flops, inputs, outputs)?
+    let headers = Vec.new<str>()
+    let kinds = Vec.new<FlopKind>()
+    for name in flops { headers.push("$name(t)") }
+    for name in inputs { headers.push(name.clone()) }
+    for spec in circuit.flops {
+        kinds.push(FlopKind { name: spec.name.clone(), type: spec.type.clone() })
+        for pin in spec.pins { headers.push(pin.label.clone()) }
+    }
+    for name in flops { headers.push("$name(t+1)") }
+    for name in outputs { headers.push(name.clone()) }
+    let table = Vec.new<Vec<u64>>()
+    for row in 0..(1u64 << total) {
+        let bits = bits_of(base_text(row, 2, total))
+        let now = bits[0..flops.len()].to_vec()
+        let given_inputs = bits[flops.len()..total].to_vec()
+        let after = clock_step(circuit, now, given_inputs)
+        table.push(joined_bits(Vec.new<u64>(), [bits, after.pins.clone(), after.next.clone(), after.outputs.clone()].to_vec()))
+    }
+    let start = state.clone()
+    let trace = Vec.new<TraceRow>()
+    let lines = Vec.new<Vec<u64>>()
+    for cycle in 0..cycles.len() {
+        let after = clock_step(circuit, state, cycles[cycle])
+        lines.push(joined_bits([cycle].to_vec(), [state.clone(), cycles[cycle].clone(), after.pins.clone(), after.next.clone(), after.outputs.clone()].to_vec()))
+        trace.push(TraceRow { cycle, presentState: bit_numbers(state), inputs: bit_numbers(cycles[cycle]), ffInputs: bit_numbers(after.pins), nextState: bit_numbers(after.next), outputs: bit_numbers(after.outputs) })
+        state = after.next.clone()
+    }
+    let signals = Vec.new<WaveSignal>()
+    for i in 0..inputs.len() {
+        let values = Vec.new<u64>()
+        for row in trace { values.push(row.inputs[i]) }
+        signals.push(WaveSignal { name: inputs[i].clone(), kind: "input", values })
+    }
+    for i in 0..flops.len() {
+        let values = [bit_numbers(start)[i]].to_vec()
+        for row in trace { values.push(row.nextState[i]) }
+        signals.push(WaveSignal { name: flops[i].clone(), kind: "state", values })
+    }
+    for i in 0..outputs.len() {
+        let values = Vec.new<u64>()
+        for row in trace { values.push(row.outputs[i]) }
+        signals.push(WaveSignal { name: outputs[i].clone(), kind: "output", values })
+    }
+    let trace_headers = ["Cycle"].to_vec()
+    for name in headers { trace_headers.push(name.clone()) }
+    Simulation {
+        flipFlops: kinds, inputs, outputs, initialState: bit_numbers(start), finalState: bit_numbers(state), stateTable: BitTable { headers, rows: table },
+        traceTable: BitTable { headers: trace_headers, rows: lines }, trace, waveform: Waveform { cycles: cycles.len(), signals }
+    }
+}
+
+fn digital_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
+    let root = std.json.Value.parse_bytes(input)?
+    let params = value_at(root, "params")
+    match read_text(root, "op") {
+        "minimiseBoolean" => std.json.encode(minimise(params)?),
+        "simulateSequential" => std.json.encode(simulate(params)?),
+        _ => {
+            let out = std.json.object()
+            convert_number(params, mut out)?
+            out.finish().encode()
+        }
+    }
+}
+
+@export("digital_tool")
+pub fn digital_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = digital_result(input) catch {
+        ExportProblem { message } => std.json.encode(ExportFailure { error: message.clone() }),
+        _ => "null"
+    }
+    write_json(result, mut output)
+}

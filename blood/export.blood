@@ -1,0 +1,656 @@
+namespace planner
+
+struct ExportProblem { message: str }
+
+fn problem(message: str) -> ExportProblem { ExportProblem { message: message.clone() } }
+
+fn date_shaped(value: str) -> bool {
+    value.len() == 10 && value.byte(4) == 45 && value.byte(7) == 45 && decimal_part(value, 0, 4) >= 0 &&
+        decimal_part(value, 5, 2) >= 0 && decimal_part(value, 8, 2) >= 0
+}
+
+fn need_day(value: str, label: str) -> str fails { ExportProblem } {
+    let day = value.trim()
+    if !date_shaped(day) { fail problem("$label must be in YYYY-MM-DD format.") }
+    if !valid_day(day) { fail problem("$label is not a valid calendar date.") }
+    day
+}
+
+fn need_clock(value: str, label: str) -> str fails { ExportProblem } {
+    let time = value.trim()
+    if !valid_clock(time) { fail problem("$label must be in 24-hour HH:MM format.") }
+    time
+}
+
+// Ids may be numbers in old backups. A missing id keeps the text the first release put in event ids.
+fn id_text(row: std.json.Cursor, missing: str) -> str {
+    if (row.get_field("id") ?? .None) is .Some(id) {
+        if (id.as_i64() catch { _ => -1 }) >= 0 { return "${id.as_i64() ?? 0}" }
+        return field_text(row, "id")
+    }
+    missing.clone()
+}
+
+fn char_width(lead: u8) -> u64 {
+    if lead < 128 { 1 } else if lead < 224 { 2 } else if lead < 240 { 3 } else { 4 }
+}
+
+// The limit counts UTF-16 units, as the browser does. A pair is never split.
+fn short_text(value: str, limit: u64) -> str { cut_text(value.trim(), limit) }
+
+// The first characters, counted the way the browser counts them.
+fn cut_text(text: str, limit: u64) -> str {
+    let at: u64 = 0
+    let units: u64 = 0
+    while at < text.len() {
+        let width = char_width(text.byte(at))
+        units += if width == 4 { 2 } else { 1 }
+        if units > limit { return text[0..at].clone() }
+        at += width
+    }
+    text.clone()
+}
+
+fn control_byte(b: u8) -> bool { b == 127 || (b < 32 && b != 9 && b != 10 && b != 13) }
+
+fn escape_ics(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = value.len()
+    for i in 0..n {
+        let b = value.byte(i)
+        if control_byte(b) { continue }
+        if b == 13 || b == 10 {
+            // CRLF is one line break.
+            if b == 13 && i + 1 < n && value.byte(i + 1) == 10 { continue }
+            out.push_str("\\n")
+            continue
+        }
+        if b == 92 || b == 59 || b == 44 { out.push_byte(92) }
+        out.push_byte(b)
+    }
+    out.to_str() ?? ""
+}
+
+fn unescape_ics(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        i += 1
+        if b == 92 && i < value.len() {
+            let next = value.byte(i)
+            if next == 110 || next == 78 { out.push_byte(10); i += 1; continue }
+            if next == 92 || next == 59 || next == 44 { out.push_byte(next); i += 1; continue }
+        }
+        if !control_byte(b) { out.push_byte(b) }
+    }
+    (out.to_str() ?? "").trim()
+}
+
+// RFC 5545 section 3.1: at most 75 octets a line, never inside a character.
+fn fold_ics(value: str) -> str {
+    let line = value.replace("\r\n", " ").replace("\n", " ")
+    let out = ""
+    let used: u64 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let width = char_width(line.byte(at))
+        if used > 0 && used + width > 75 {
+            out.push("\r\n ")
+            used = 1
+        }
+        out.push(line[at..(at + width)])
+        used += width
+        at += width
+    }
+    out
+}
+
+@export("ics_text")
+pub fn ics_text(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Cursor.new(input)
+    let text = field_text(root, "text")
+    let result = match field_text(root, "op") {
+        "escape" => escape_ics(text), "unescape" => unescape_ics(text), _ => fold_ics(text)
+    }
+    write_json(std.json.encode(result), mut output)
+}
+
+fn uid_part(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    let text = value.trim()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let keep = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+        if keep { out.push_byte(b) } else if !gap { out.push_byte(45) }
+        gap = !keep
+    }
+    let clean = out.to_str() ?? ""
+    let first: u64 = 0
+    let last = clean.len()
+    while first < last && clean.byte(first) == 45 { first += 1 }
+    while last > first && clean.byte(last - 1) == 45 { last -= 1 }
+    if first == last { "item" } else { clean[first..last].clone() }
+}
+
+@derive(std.Json)
+struct TermBounds {
+    termStart: str
+    termEnd: str
+    source: str
+    knownDatesCount: u64
+}
+
+fn known_day(mut dates: Vec<str>, value: str) {
+    let day = value.trim()
+    if valid_day(day) { dates.push(day) }
+}
+
+fn other_term(row: std.json.Cursor, sem: str) -> bool {
+    let own = field_text(row, "sem")
+    !sem.is_empty() && !own.is_empty() && own != sem
+}
+
+fn term_window(root: std.json.Cursor, sem: str, today: str) -> TermBounds fails { std.json.Bad } {
+    let dates = Vec.new<str>()
+    let exam = false
+    for key in ["routine", "events", "marks", "assignments", "changes", "sessionalWork"] {
+        let rows = root.field(key)?
+        loop {
+            let .Some(row) = rows.next_elem()? else { break }
+            if (key == "changes" || key == "sessionalWork") && other_term(row, sem) { continue }
+            let date = field_text(row, "date")
+            if key == "changes" {
+                known_day(mut dates, field_text(row, "originalDate"))
+                if row.bool_or("cancelled", false) ?? false { continue }
+            }
+            if key == "events" && valid_day(date.trim()) && field_text(row, "type") == "exam" { exam = true }
+            known_day(mut dates, date)
+        }
+    }
+    let known = dates.len()
+    if known == 0 {
+        let start = saturday_start(today)
+        return TermBounds { termEnd: shift_local(start, 111), termStart: start, source: "default-16-weeks", knownDatesCount: 0 }
+    }
+    dates.sort()
+    let start = if dates[0] <= today { dates[0].clone() } else { today.clone() }
+    let end = dates[known - 1].clone()
+    let usual = shift_local(start, 111)
+    if !exam && end < usual { end = usual }
+    if day_number(end) - day_number(start) > 366 { start = shift_local(end, -366) }
+    TermBounds { termStart: start, termEnd: end, source: if exam { "inferred-exam" } else { "inferred-dates" }, knownDatesCount: known }
+}
+
+@export("term_bounds")
+pub fn term_bounds(input: [u8], mut output: [u8]) -> u32 {
+    let root = std.json.Cursor.new(input)
+    let sem = field_text(root, "sem").trim()
+    let today = field_text(root, "today")
+    let result = term_window(root, sem, today) catch { _ => { return write_json("null", mut output) } }
+    write_json(std.json.encode(result), mut output)
+}
+
+@derive(std.Json)
+struct EventTime {
+    @std.Json(omit_empty)
+    date: str
+    @std.Json(omit_empty)
+    dateTime: str
+    @std.Json(omit_empty)
+    timeZone: str
+}
+
+@derive(std.Json)
+struct GoogleEvent {
+    uid: str
+    start: EventTime
+    end: EventTime
+    @std.Json(omit_empty)
+    recurrence: Vec<str>
+    summary: str
+    @std.Json(omit_empty)
+    location: str
+    description: str
+}
+
+@derive(std.Json)
+struct CategoryCounts {
+    routine: i32
+    ct: i32
+    exam: i32
+    lab: i32
+    assignment: i32
+    other: i32
+}
+
+struct CalendarFile {
+    stamp: str
+    sem: str
+    label: str
+    lines: Vec<str>
+    events: Vec<GoogleEvent>
+    uids: Set<str>
+    counts: CategoryCounts
+}
+
+struct CalendarEntry {
+    key: str
+    // An empty start is an all-day entry.
+    date: str
+    start: str
+    end_date: str
+    end: str
+    recurrence: Vec<str>
+    summary: str
+    place: str
+    note: str
+    categories: str
+    course: str
+    kind: str
+}
+
+fn compact(date: str, time: str) -> str {
+    let day = date.replace("-", "")
+    if time.is_empty() { return day }
+    let clock = time.replace(":", "")
+    "${day}T${clock}00"
+}
+
+fn event_time(date: str, time: str) -> EventTime {
+    if time.is_empty() { return EventTime { date: date.clone(), dateTime: "", timeZone: "" } }
+    EventTime { date: "", dateTime: "${date}T${time}:00+06:00", timeZone: "Asia/Dhaka" }
+}
+
+fn time_line(name: str, date: str, time: str) -> str {
+    let value = compact(date, time)
+    if time.is_empty() { "$name;VALUE=DATE:$value" } else { "$name;TZID=Asia/Dhaka:$value" }
+}
+
+fn add_entry(mut file: CalendarFile, move entry: CalendarEntry) fails { ExportProblem } {
+    let base = "buet-planner-${uid_part(file.sem)}-${entry.key}"
+    let uid = base.clone()
+    let suffix: u64 = 2
+    while !file.uids.insert(uid.clone()) {
+        uid = "$base-$suffix"
+        suffix += 1
+    }
+    uid.push("@buet.eee.local")
+    if file.events.len() >= 500 { fail problem("Export exceeds the 500 event safety limit.") }
+    let summary = escape_ics(entry.summary)
+    let place = escape_ics(entry.place)
+    let description = escape_ics(entry.note)
+    file.lines.push("BEGIN:VEVENT")
+    file.lines.push("UID:$uid")
+    file.lines.push("DTSTAMP:${file.stamp}")
+    file.lines.push("SEQUENCE:0")
+    file.lines.push(time_line("DTSTART", entry.date, entry.start))
+    file.lines.push(time_line("DTEND", entry.end_date, entry.end))
+    for line in entry.recurrence { file.lines.push(line.clone()) }
+    file.lines.push("SUMMARY:$summary")
+    if !entry.place.is_empty() { file.lines.push("LOCATION:$place") }
+    file.lines.push("DESCRIPTION:$description")
+    file.lines.push("CATEGORIES:${entry.categories}")
+    if !entry.course.is_empty() { file.lines.push("X-BUET-COURSE:${escape_ics(entry.course)}") }
+    file.lines.push("X-BUET-TYPE:${entry.kind}")
+    file.lines.push("END:VEVENT")
+    match entry.kind {
+        "routine" => { file.counts.routine += 1 }
+        "ct" => { file.counts.ct += 1 }
+        "exam" => { file.counts.exam += 1 }
+        "lab" => { file.counts.lab += 1 }
+        "assignment" => { file.counts.assignment += 1 }
+        _ => { file.counts.other += 1 }
+    }
+    file.events.push(GoogleEvent {
+        uid,
+        start: event_time(entry.date, entry.start),
+        end: event_time(entry.end_date, entry.end),
+        recurrence: entry.recurrence.clone(),
+        summary: unescape_ics(summary),
+        location: unescape_ics(place),
+        description: unescape_ics(description)
+    })
+}
+
+fn category_label(kind: str) -> str {
+    match kind {
+        "ct" => "Class test", "exam" => "Term final / exam", "lab" => "Lab session / test",
+        "assignment" => "Assignment", "routine" => "Class routine", _ => "Other assessment"
+    }
+}
+
+fn known_category(kind: str) -> bool {
+    match kind {
+        "routine" | "ct" | "exam" | "lab" | "assignment" | "other" => true,
+        _ => false
+    }
+}
+
+fn chosen_categories(options: std.json.Cursor) -> Set<str> fails { std.json.Bad, ExportProblem } {
+    let chosen = Set.new<str>()
+    let .Some(value) = options.opt_field("categories")? else {
+        for kind in ["routine", "ct", "exam", "lab", "assignment", "other"] { let _ = chosen.insert(kind.clone()) }
+        return chosen
+    }
+    match value.kind()? {
+        .Array => {
+            let items = value
+            loop {
+                let .Some(item) = items.next_elem()? else { break }
+                let kind = item.as_str() ?? "undefined"
+                if !known_category(kind) { fail problem("Unknown export category: $kind") }
+                let _ = chosen.insert(kind)
+            }
+        }
+        .Object => {
+            let fields = value
+            loop {
+                let .Some(field) = fields.next_field()? else { break }
+                let kind = field.key_str()?
+                if !known_category(kind) { fail problem("Unknown export category: $kind") }
+                if field.value.as_bool() ?? false { let _ = chosen.insert(kind) }
+            }
+        }
+        _ => { fail problem("Export categories must be a list or selection map.") }
+    }
+    if chosen.len() == 0 { fail problem("Select at least one category to export.") }
+    chosen
+}
+
+struct ClassChange {
+    id: str
+    original: str
+    cancelled: bool
+    date: str
+    start: str
+    end: str
+    place: Option<str>
+}
+
+fn class_changes(root: std.json.Cursor, sem: str) -> Vec<ClassChange> fails { std.json.Bad } {
+    let found = Vec.new<ClassChange>()
+    let rows = root.field("changes")?
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let original = field_text(row, "originalDate").trim()
+        if other_term(row, sem) || !valid_day(original) { continue }
+        found.push(ClassChange {
+            id: id_text(row, ""), original, cancelled: row.bool_or("cancelled", false) ?? false,
+            date: field_text(row, "date").trim(), start: field_text(row, "start").trim(),
+            end: field_text(row, "end").trim(), place: row.opt_str("place") ?? .None
+        })
+    }
+    found
+}
+
+fn moved_place(change: ClassChange, usual: str) -> str {
+    if change.place is .Some(place) { short_text(place, 120) } else { usual.clone() }
+}
+
+fn weekday_number(row: std.json.Cursor) -> i64 {
+    let text = field_text(row, "day")
+    if !text.is_empty() { return std.num.parse_i64(text) ?? -1 }
+    row.i64_or("day", -1) ?? -1
+}
+
+fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, last_day: str) fails { std.json.Bad, ExportProblem } {
+    let sem = file.sem.clone()
+    let label = file.label.clone()
+    let changes = class_changes(root, sem)?
+    let names = Map.new<str, str>()
+    let courses = root.field("courses")?
+    loop {
+        let .Some(row) = courses.next_elem()? else { break }
+        names.insert(field_text(row, "code"), field_text(row, "name"))
+    }
+    let held_start = first_day.clone()
+    let held_end = last_day.clone()
+    let break_start = ""
+    let break_end = ""
+    // The student's own class dates decide when the weekly class runs; the term window is only a guess.
+    if root.opt_field("classDates")? is .Some(held) {
+        held_start = field_text(held, "start")
+        held_end = field_text(held, "end")
+        break_start = field_text(held, "breakStart")
+        break_end = field_text(held, "breakEnd")
+    }
+    let since = if held_start < first_day { held_start.clone() } else { first_day.clone() }
+    let until = if held_end > last_day { held_end.clone() } else { last_day.clone() }
+    let rows = root.field("routine")?
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let course = short_text(field_text(row, "course"), 32)
+        if course.is_empty() { continue }
+        let start = need_clock(field_text(row, "start"), "Routine start time")?
+        let end = need_clock(field_text(row, "end"), "Routine end time")?
+        if start >= end { fail problem("Routine end time must be after start time for $course.") }
+        let place = short_text(field_text(row, "place"), 120)
+        let name = names.lookup(course) ?? ""
+        let summary = if name.is_empty() { course.clone() } else { "$course - $name" }
+        let id = id_text(row, "")
+        let day = weekday_number(row)
+        let shown_day = if day < 0 { "undefined" } else { "$day" }
+        let token = uid_part(if id.is_empty() { "$course-$shown_day-$start" } else { id.clone() })
+        let own_date = field_text(row, "date")
+        if !own_date.is_empty() {
+            let date = need_day(own_date, "Extra class date")?
+            if date < first_day || date > last_day { continue }
+            let use_date = date.clone()
+            let use_start = start.clone()
+            let use_end = end.clone()
+            let use_place = place.clone()
+            let cancelled = false
+            for change in changes {
+                if id.is_empty() || change.id != id || change.original != date { continue }
+                cancelled = change.cancelled
+                if valid_day(change.date) { use_date = change.date.clone() }
+                if valid_clock(change.start) { use_start = change.start.clone() }
+                if valid_clock(change.end) { use_end = change.end.clone() }
+                use_place = moved_place(change, place)
+                break
+            }
+            if cancelled || use_date < first_day || use_date > last_day { continue }
+            add_entry(mut file, CalendarEntry {
+                key: "extra-$token", date: use_date.clone(), start: use_start, end_date: use_date, end: use_end,
+                recurrence: [], summary: "$summary (Extra class)", place: use_place,
+                note: "Semester: $label\nCategory: Extra class", categories: "CLASS,ROUTINE", course, kind: "routine"
+            })?
+            continue
+        }
+        if day < 0 || day > 6 { fail problem("Routine weekday must be an integer 0..6 for $course.") }
+        let weekday = day.to_i32()
+        let first = shift_local(held_start, (weekday - day_of_week(held_start) + 7) % 7)
+        let own = Vec.new<ClassChange>()
+        let skipped = Vec.new<str>()
+        for change in changes {
+            if id.is_empty() || change.id != id || change.original < since || change.original > until ||
+                day_of_week(change.original) != weekday { continue }
+            if !skipped.contains(change.original) { skipped.push(change.original.clone()) }
+            own.push(change.clone())
+        }
+        let runs = false
+        let date = first.clone()
+        while date <= held_end {
+            if !break_start.is_empty() && date >= break_start && date <= break_end {
+                if !skipped.contains(date) { skipped.push(date.clone()) }
+            } else { runs = true }
+            date = shift_local(date, 7)
+        }
+        if runs {
+            let code = match weekday { 0 => "SU", 1 => "MO", 2 => "TU", 3 => "WE", 4 => "TH", 5 => "FR", _ => "SA" }
+            // UNTIL is UTC: the last second of the day in Dhaka (UTC+6).
+            let recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=$code;UNTIL=${compact(held_end, "")}T175959Z"].to_vec()
+            for gone in skipped {
+                if gone >= first && gone <= held_end { recurrence.push(time_line("EXDATE", gone, start)) }
+            }
+            add_entry(mut file, CalendarEntry {
+                key: "routine-$token", date: first.clone(), start: start.clone(), end_date: first, end,
+                recurrence, summary: summary.clone(), place: place.clone(),
+                note: "Semester: $label\nCategory: Weekly class routine", categories: "CLASS,ROUTINE", course: course.clone(), kind: "routine"
+            })?
+        }
+        for change in own {
+            if change.cancelled || !valid_day(change.date) || !valid_clock(change.start) || !valid_clock(change.end) ||
+                change.start >= change.end || change.date < since || change.date > until { continue }
+            add_entry(mut file, CalendarEntry {
+                key: "moved-$token-${change.original}", date: change.date.clone(), start: change.start.clone(),
+                end_date: change.date.clone(), end: change.end.clone(), recurrence: [], summary: "$summary (Moved)",
+                place: moved_place(change, place), note: "Moved from ${change.original} $start\nSemester: $label",
+                categories: "CLASS,ROUTINE", course: course.clone(), kind: "routine"
+            })?
+        }
+    }
+}
+
+fn named(course: str, title: str) -> str {
+    if course.is_empty() { title.clone() } else { "$course: $title" }
+}
+
+fn title_or(row: std.json.Cursor, fallback: str) -> str {
+    let title = short_text(field_text(row, "title"), 120)
+    if title.is_empty() { fallback.clone() } else { title }
+}
+
+fn add_dated(mut file: CalendarFile, root: std.json.Cursor, wanted: Set<str>) fails { std.json.Bad, ExportProblem } {
+    let label = file.label.clone()
+    let seen = Set.new<str>()
+    let events = root.field("events")?
+    let index: i64 = -1
+    loop {
+        let .Some(row) = events.next_elem()? else { break }
+        index += 1
+        if row.kind()? is .Null { continue }
+        let given = field_text(row, "type")
+        let kind = if known_category(given) && given != "routine" { given } else { "other" }
+        let slot = field_text(row, "slotKey")
+        if !slot.is_empty() { let _ = seen.insert(slot.clone()) }
+        if !wanted.contains(kind) { continue }
+        let date = need_day(field_text(row, "date"), "Assessment date")?
+        let course = short_text(field_text(row, "course"), 32)
+        let name = category_label(kind)
+        let start = field_text(row, "time").trim()
+        let end = ""
+        let end_date = shift_local(date, 1)
+        if !start.is_empty() {
+            start = need_clock(start, "Assessment time")?
+            let length = match kind { "ct" => 30, "exam" => 180, _ => 60 }
+            let minutes = clock_minutes(start) + length
+            end = "${two_digits(minutes / 60 % 24)}:${two_digits(minutes % 60)}"
+            if minutes < 1440 { end_date = date.clone() }
+        }
+        let id = id_text(row, "")
+        let key = if !slot.is_empty() { "slot-${uid_part(slot)}" }
+            else if !id.is_empty() { "event-${uid_part(id)}" }
+            else { "event-${uid_part("$course-$kind-$date-$index")}" }
+        add_entry(mut file, CalendarEntry {
+            key, date, start, end_date, end, recurrence: [], summary: named(course, title_or(row, name)),
+            place: short_text(field_text(row, "place"), 120), note: "Semester: $label\nCategory: $name",
+            categories: std.text.ascii_upper_str(name), course, kind
+        })?
+    }
+    let wants_assignments = wanted.contains("assignment")
+    let assignments = root.field("assignments")?
+    loop {
+        let .Some(row) = assignments.next_elem()? else { break }
+        let date = field_text(row, "date").trim()
+        if !wants_assignments || !valid_day(date) { continue }
+        let course = short_text(field_text(row, "course"), 32)
+        let slot = "$course::asgn::${id_text(row, "undefined")}"
+        if !seen.insert(slot.clone()) { continue }
+        let status = if row.bool_or("done", false) ?? false { "\nStatus: Completed" } else { "" }
+        add_entry(mut file, CalendarEntry {
+            key: "slot-${uid_part(slot)}", end_date: shift_local(date, 1), date, start: "", end: "", recurrence: [],
+            summary: named(course, title_or(row, "Assignment")), place: "",
+            note: "Semester: $label\nCategory: Assignment$status", categories: "ASSIGNMENT", course, kind: "assignment"
+        })?
+    }
+    let work = root.field("sessionalWork")?
+    loop {
+        let .Some(row) = work.next_elem()? else { break }
+        let date = field_text(row, "date").trim()
+        if other_term(row, file.sem) || !valid_day(date) { continue }
+        let course = short_text(field_text(row, "course"), 32)
+        let slot = "$course::sess::${id_text(row, "undefined")}"
+        if !seen.insert(slot.clone()) { continue }
+        let form = field_text(row, "kind")
+        let kind = if form == "report" { "assignment" } else { "lab" }
+        if !wanted.contains(kind) { continue }
+        let shown = if form.is_empty() { "lab" } else { form.clone() }
+        add_entry(mut file, CalendarEntry {
+            key: "slot-${uid_part(slot)}", end_date: shift_local(date, 1), date, start: "", end: "", recurrence: [],
+            summary: named(course, title_or(row, "Lab work")), place: "",
+            note: "Semester: $label\nCategory: Sessional $shown", categories: std.text.ascii_upper_str(kind), course, kind
+        })?
+    }
+}
+
+@derive(std.Json)
+struct CalendarExport {
+    ics: str
+    eventCount: u64
+    countsByCategory: CategoryCounts
+    termStart: str
+    termEnd: str
+    events: Vec<GoogleEvent>
+}
+
+@derive(std.Json)
+struct ExportFailure { error: str }
+
+fn text_or(root: std.json.Cursor, key: str, fallback: str) -> str {
+    let text = field_text(root, key).trim()
+    if text.is_empty() { fallback.clone() } else { text }
+}
+
+fn calendar_export(input: [u8]) -> CalendarExport fails { std.json.Bad, ExportProblem } {
+    let request = std.json.Cursor.new(input)
+    let root = request.field("data")?
+    let options = request.field("options")?
+    let sem = text_or(root, "sem", "L2T2")
+    let label = text_or(root, "semLabel", sem)
+    let today = need_day(field_text(request, "today"), "Today")?
+    let guess = term_window(root, sem, today)?
+    let first = if options.get_field("termStart")? is .Some(_) { need_day(field_text(options, "termStart"), "Term start")? } else { guess.termStart.clone() }
+    let last = if options.get_field("termEnd")? is .Some(_) { need_day(field_text(options, "termEnd"), "Term end")? } else { guess.termEnd.clone() }
+    if last < first { fail problem("Term end date must be on or after term start date.") }
+    if day_number(last) - day_number(first) > 366 { fail problem("Term span cannot exceed 366 days.") }
+    let wanted = chosen_categories(options)?
+    let name = short_text(text_or(options, "calendarName", "BUET EEE $label"), 120)
+    let lines = [
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//BUET EEE Workspace//Calendar Sync//EN", "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH", "X-WR-CALNAME:${escape_ics(name)}", "X-WR-TIMEZONE:Asia/Dhaka", "BEGIN:VTIMEZONE",
+        "TZID:Asia/Dhaka", "X-LIC-LOCATION:Asia/Dhaka", "BEGIN:STANDARD", "TZOFFSETFROM:+0600", "TZOFFSETTO:+0600",
+        "TZNAME:+06", "DTSTART:19700101T000000", "END:STANDARD", "END:VTIMEZONE"
+    ].to_vec()
+    let file = CalendarFile {
+        stamp: field_text(request, "stamp"), sem, label, lines, events: [], uids: Set.new<str>(),
+        counts: CategoryCounts { routine: 0, ct: 0, exam: 0, lab: 0, assignment: 0, other: 0 }
+    }
+    if wanted.contains("routine") { add_routine(mut file, root, first, last)? }
+    add_dated(mut file, root, wanted)?
+    file.lines.push("END:VCALENDAR")
+    let ics = ""
+    for line in file.lines { ics.push(fold_ics(line)); ics.push("\r\n") }
+    CalendarExport {
+        ics, eventCount: file.events.len(), countsByCategory: file.counts, termStart: first, termEnd: last, events: file.events
+    }
+}
+
+@export("calendar_export")
+pub fn calendar_export_json(input: [u8], mut output: [u8]) -> u32 {
+    let result = calendar_export(input) catch {
+        ExportProblem { message } => { return write_json(std.json.encode(ExportFailure { error: message }), mut output) }
+        _ => { return write_json(std.json.encode(ExportFailure { error: "Planner export data could not be read." }), mut output) }
+    }
+    write_json(std.json.encode(result), mut output)
+}
+
+test "calendar text is escaped and folded by octets" {
+    assert escape_ics("a;b,c\\d\r\ne") == "a\\;b\\,c\\\\d\\ne"
+    assert unescape_ics(escape_ics("Lab; 1, 2\\3\nx")) == "Lab; 1, 2\\3\nx"
+    assert fold_ics("SUMMARY:মিতু") == "SUMMARY:মিতু"
+    assert uid_part(" EEE 205::ct::1 ") == "EEE-205-ct-1"
+    assert short_text("  abcdef ", 3) == "abc"
+}

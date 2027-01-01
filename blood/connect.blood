@@ -212,6 +212,8 @@ fn shared_copy(data: std.json.Value) -> std.json.Value {
         for key in ["start", "end"] { out.push(key, value_at(row, key)) }
         push_words(mut out, row, "place", 120)
         out.push("extra", std.json.Value.Bool { value: true_flag(row, "extra") })
+        let weeks = read_int(row, "weeks") ?? 0
+        if weeks == 1 || weeks == 2 { out.push("weeks", std.json.Value.from_i64(weeks)) }
         if !date.is_empty() { out.push("date", text(date)) }
         routine.push(out.finish())
     }

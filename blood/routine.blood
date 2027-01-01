@@ -6,6 +6,7 @@ struct ScheduledRow {
     id: str
     date: str
     day: i64
+    weeks: i64
     start: str
     end: str
 }
@@ -46,7 +47,18 @@ pub fn fits_change(input: [u8], mut output: [u8]) -> u32 {
     write_json(std.json.encode(fits), mut output)
 }
 
-fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrence> fails { std.json.Bad } {
+// The calendar's teaching_turn for the date, or only whether classes are held.
+fn class_turn(root: std.json.Cursor) -> i32 fails { std.json.Bad } {
+    let usual: i64 = if root.bool_or("held", true)? { -1 } else { 0 }
+    root.i64_or("turn", usual)?.to_i32()
+}
+
+// A lab shared by two groups: weeks is 1 for the group that starts, 2 for the other, 0 for every week.
+fn off_week(weeks: i64, turn: i32) -> bool {
+    (weeks == 1 || weeks == 2) && turn > 0 && (turn.to_i64() - weeks) % 2 != 0
+}
+
+fn scheduled(root: std.json.Cursor, date: str, turn: i32) -> Vec<TimedOccurrence> fails { std.json.Bad } {
     let sem = field_text(root, "sem")
     let day = day_of_week(date)
     let routine = root.field("routine")?
@@ -77,13 +89,13 @@ fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrenc
         rows.push(ScheduledRow {
             since: field_text(item, "validFrom"), until: field_text(item, "validUntil"),
             id: field_text(item, "id"), date: field_text(item, "date"),
-            day: item.i64_or("day", -1) ?? -1, start: field_text(item, "start"), end: field_text(item, "end")
+            day: item.i64_or("day", -1) ?? -1, weeks: item.i64_or("weeks", 0) ?? 0, start: field_text(item, "start"), end: field_text(item, "end")
         })
     }
     let entries = Vec.new<TimedOccurrence>()
     for i in 0..rows.len() {
         let row = rows[i]
-        let runs = if row.date.is_empty() { held && day >= 0 && row.day == day.to_i64() } else { row.date == date }
+        let runs = if row.date.is_empty() { turn != 0 && day >= 0 && row.day == day.to_i64() && !off_week(row.weeks, turn) } else { row.date == date }
         if runs && date >= row.since && (row.until.is_empty() || date < row.until) && !suppressed.contains(row.id) {
             let value = Occurrence { row: i, change: .None, day }
             entries.push(TimedOccurrence { value, start: row.start.clone(), end: row.end.clone(), order: i })
@@ -107,7 +119,7 @@ fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrenc
 
 fn occurrence_plan(input: [u8]) -> str fails { std.json.Bad } {
     let root = std.json.Cursor.new(input)
-    let entries = scheduled(root, field_text(root, "date"), root.bool_or("held", true)?)?
+    let entries = scheduled(root, field_text(root, "date"), class_turn(root)?)?
     let result = Vec.new<Occurrence>()
     for entry in move entries { result.push(entry.value) }
     std.json.encode(result)

@@ -27,6 +27,8 @@ try {
   execFileSync("blood", ["build", "planner", "--target", "wasm32-unknown-unknown",
     "--opt", "z", "--emit", "cdylib", "-o", output], { cwd: source, stdio: "inherit" });
   const bytes = readFileSync(output);
+  // Both the offline app and site package web/ as their document root.
+  if (!folder) cpSync(join(root, "data/routines/jul-2026.json"), join(root, "web/assets/jul-2026.json"));
   const module = new WebAssembly.Module(bytes);
   // The clock, for tic and toc in the Numeric Lab, is the only thing the rules may ask the page for.
   if (WebAssembly.Module.imports(module).some(x => x.module !== "env" || x.name !== "page_clock" || x.kind !== "function")) {

@@ -24,9 +24,18 @@ fn rs_message(root: std.json.Value) -> str {
     }
 }
 
+fn rs_group_missing(root: std.json.Value) -> bool {
+    // "All Groups" would tick both halves of a shared lab, so a student must pick their own group.
+    !value_list(root, "groups").is_empty() && read_text(root, "activeGroup").is_empty()
+}
+
+fn rs_apply_text(root: std.json.Value, count: u64) -> str {
+    if rs_group_missing(root) { "Choose your lab group first" } else { "Add Selected ($count) to Routine" }
+}
+
 fn rs_apply(root: std.json.Value) -> str {
     let count = amount_at(root, "count").to_u64()
-    "\u{7b}${attr("text", "Add Selected ($count) to Routine")},${flag("disabled", count == 0)}\u{7d}"
+    "\u{7b}${attr("text", rs_apply_text(root, count))},${flag("disabled", count == 0 || rs_group_missing(root))}\u{7d}"
 }
 
 fn rs_row(idx: u64, entry: std.json.Value, courses: Vec<std.json.Value>) -> str {
@@ -58,6 +67,9 @@ fn rs_row(idx: u64, entry: std.json.Value, courses: Vec<std.json.Value>) -> str 
         does("change", ["end", "$idx"].to_vec())].to_vec(), none_yet())
     let place = tree("input", [attr("type", "text"), attr("aria-label", "Room or note for $course"),
         attr("value", read_text(entry, "place")), does("input", ["place", "$idx"].to_vec())].to_vec(), none_yet())
+    let place_cell = [place].to_vec()
+    let weeks = read_int(entry, "weeks") ?? 0
+    if weeks > 0 { place_cell.push(boxed("div", "scan-hint", [quoted("Every other week, from week $weeks")].to_vec())) }
     let teacher = tree("input", [attr("type", "text"), attr("aria-label", "Teachers for $course"),
         attr("placeholder", "Name / name"), attr("value", read_text(entry, "teacher")),
         does("input", ["teacher", "$idx"].to_vec())].to_vec(), none_yet())
@@ -67,7 +79,7 @@ fn rs_row(idx: u64, entry: std.json.Value, courses: Vec<std.json.Value>) -> str 
         tree("td", none_yet(), [sel_day].to_vec()),
         tree("td", none_yet(), [start].to_vec()),
         tree("td", none_yet(), [end].to_vec()),
-        tree("td", none_yet(), [place].to_vec()),
+        tree("td", none_yet(), place_cell),
         tree("td", none_yet(), [teacher].to_vec())].to_vec()
     tree("tr", [if true_flag(entry, "isConsultation") { attr("class", "is-consult") } else { "" }].to_vec(), cells)
 }
@@ -99,12 +111,12 @@ fn rs_review(root: std.json.Value) -> str {
     let groups = value_list(root, "groups")
     if !groups.is_empty() {
         let active_group = read_text(root, "activeGroup")
-        toolbar.push(tree("span", [attr("style", "font-size:.78rem;font-weight:700;color:var(--ink-gray,#475569);")].to_vec(), [quoted("Group:")].to_vec()))
-        let all_groups = ["ALL"].to_vec()
+        toolbar.push(tree("span", [attr("style", "font-size:.78rem;font-weight:700;color:var(--ink-gray,#475569);")].to_vec(), [quoted("Which lab group are you in?")].to_vec()))
+        let all_groups = none_yet()
         for g in groups { all_groups.push(g.as_str() ?? "") }
         for g in all_groups {
             let class = if active_group == g { "scan-pill active" } else { "scan-pill" }
-            toolbar.push(press(class, if g == "ALL" { "All Groups" } else { g.clone() }, ["group", g.clone()].to_vec()))
+            toolbar.push(press(class, g.clone(), ["group", g.clone()].to_vec()))
         }
     }
     if consult_count > 0 {
@@ -124,8 +136,8 @@ fn rs_review(root: std.json.Value) -> str {
         "\"semSwitch\":${trees(sem_switch)}",
         "\"toolbar\":${trees(toolbar)}",
         "\"rows\":${trees(rows)}",
-        attr("applyText", "Add Selected ($checked_count) to Routine"),
-        flag("applyDisabled", checked_count == 0)].to_vec()
+        attr("applyText", rs_apply_text(root, checked_count)),
+        flag("applyDisabled", checked_count == 0 || rs_group_missing(root))].to_vec()
     "\u{7b}${std.text.join(fields, ",")}\u{7d}"
 }
 

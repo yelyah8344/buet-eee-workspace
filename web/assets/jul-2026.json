@@ -1,0 +1,1914 @@
+{
+ "source": "Levelwise_Routine_July26.pdf (EEE section pages 1-12), checked against each page picture; L-4/T-2 left out (electives)",
+ "term_start": "2027-01-02",
+ "term_end": "2027-04-30",
+ "break": [
+  "2027-02-27",
+  "2027-03-19"
+ ],
+ "sections": [
+  {
+   "page": 1,
+   "level": "L-1",
+   "term": "T-2",
+   "section": "A",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "PHY 165",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Sa",
+     "course": "MATH 257",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Sa",
+     "course": "CHEM 101",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Sa",
+     "course": "CHEM 114",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Sa",
+     "course": "CHEM 114",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Su",
+     "course": "MATH 257",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMZRK"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 106",
+     "type": "H",
+     "subgroup": "A1/A2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "NCL",
+     "teachers": "DMSR / MAMA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 106",
+     "type": "S",
+     "subgroup": "A2/A1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "ECSL",
+     "teachers": "DAR / NMM"
+    },
+    {
+     "day": "Su",
+     "course": "PHY 102",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Mo",
+     "course": "MATH 257",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMZRK"
+    },
+    {
+     "day": "Tu",
+     "course": "PHY 165",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Tu",
+     "course": "CHEM 101",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMZRK"
+    },
+    {
+     "day": "Tu",
+     "course": "PHY 102",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "We",
+     "course": "PHY 165",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "We",
+     "course": "CHEM 101",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 127 / HUM 277",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Mo",
+     "course": "HUM 127 / HUM 277",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "We",
+     "course": "HUM 127 / HUM 277",
+     "start": "10:00",
+     "end": "10:50"
+    }
+   ]
+  },
+  {
+   "page": 2,
+   "level": "L-1",
+   "term": "T-2",
+   "section": "B",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "PHY 165",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Sa",
+     "course": "CHEM 101",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Sa",
+     "course": "MATH 257",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMIHB"
+    },
+    {
+     "day": "Su",
+     "course": "MATH 257",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 106",
+     "type": "H",
+     "subgroup": "B1/B2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "OEL",
+     "teachers": "SSA / HA"
+    },
+    {
+     "day": "Su",
+     "course": "CHEM 114",
+     "subgroup": "B1",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMIHB"
+    },
+    {
+     "day": "Mo",
+     "course": "MATH 257",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Mo",
+     "course": "PHY 102",
+     "subgroup": "B1",
+     "start": "11:00",
+     "end": "13:30"
+    },
+    {
+     "day": "Mo",
+     "course": "CHEM 114",
+     "subgroup": "B2",
+     "start": "11:00",
+     "end": "13:30"
+    },
+    {
+     "day": "Mo",
+     "course": "PHY 102",
+     "subgroup": "B2",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMIHB"
+    },
+    {
+     "day": "Tu",
+     "course": "PHY 165",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Tu",
+     "course": "CHEM 101",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 106",
+     "type": "S",
+     "subgroup": "B2/B1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "ECSL",
+     "teachers": "DMZRK / AAZ"
+    },
+    {
+     "day": "We",
+     "course": "PHY 165",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "We",
+     "course": "CHEM 101",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 127 / HUM 277",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Mo",
+     "course": "HUM 127 / HUM 277",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "We",
+     "course": "HUM 127 / HUM 277",
+     "start": "11:00",
+     "end": "11:50"
+    }
+   ]
+  },
+  {
+   "page": 3,
+   "level": "L-1",
+   "term": "T-2",
+   "section": "C",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "PHY 165",
+     "start": "11:00",
+     "end": "11:50",
+     "room": "R923"
+    },
+    {
+     "day": "Sa",
+     "course": "CHEM 101",
+     "start": "09:00",
+     "end": "09:50",
+     "room": "R923"
+    },
+    {
+     "day": "Sa",
+     "course": "MATH 257",
+     "start": "12:00",
+     "end": "12:50",
+     "room": "R923"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "room": "R627",
+     "teachers": "DMJA"
+    },
+    {
+     "day": "Su",
+     "course": "MATH 257",
+     "start": "11:00",
+     "end": "11:50",
+     "room": "R918"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 106",
+     "type": "S",
+     "subgroup": "C2/C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "ECSL",
+     "teachers": "DAZ / AAZ"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "room": "R627",
+     "teachers": "DMJA"
+    },
+    {
+     "day": "Mo",
+     "course": "MATH 257",
+     "start": "11:00",
+     "end": "11:50",
+     "room": "R627"
+    },
+    {
+     "day": "Mo",
+     "course": "PHY 102",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "Lab 01"
+    },
+    {
+     "day": "Tu",
+     "course": "PHY 165",
+     "start": "08:00",
+     "end": "08:50",
+     "room": "R918"
+    },
+    {
+     "day": "Tu",
+     "course": "CHEM 101",
+     "start": "09:00",
+     "end": "09:50",
+     "room": "R918"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 105",
+     "start": "10:00",
+     "end": "10:50",
+     "room": "R627",
+     "teachers": "DMJA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 106",
+     "type": "H",
+     "subgroup": "C1/C2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "OEL",
+     "teachers": "DMIHB / SSA"
+    },
+    {
+     "day": "Tu",
+     "course": "CHEM 114",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Tu",
+     "course": "CHEM 114",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "We",
+     "course": "PHY 165",
+     "start": "10:00",
+     "end": "10:50",
+     "room": "R925"
+    },
+    {
+     "day": "We",
+     "course": "CHEM 101",
+     "start": "11:00",
+     "end": "11:50",
+     "room": "R925"
+    },
+    {
+     "day": "We",
+     "course": "PHY 102",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 127 / HUM 277",
+     "start": "12:00",
+     "end": "12:50",
+     "room": "R918"
+    },
+    {
+     "day": "Mo",
+     "course": "HUM 127 / HUM 277",
+     "start": "09:00",
+     "end": "09:50",
+     "room": "R627"
+    },
+    {
+     "day": "We",
+     "course": "HUM 127 / HUM 277",
+     "start": "09:00",
+     "end": "09:50",
+     "room": "R925"
+    }
+   ]
+  },
+  {
+   "page": 4,
+   "level": "L-2",
+   "term": "T-2",
+   "section": "A",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 205",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "YA"
+    },
+    {
+     "day": "Sa",
+     "course": "MATH 357",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 206",
+     "subgroup": "A1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "AML",
+     "teachers": "YA / MKH"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 207",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DSS"
+    },
+    {
+     "day": "Su",
+     "course": "MATH 357",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Su",
+     "course": "ME 267",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 209",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DZA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 208",
+     "type": "H",
+     "subgroup": "A1/A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "OEL",
+     "teachers": "DMA / NMM"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 207",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DSS"
+    },
+    {
+     "day": "Mo",
+     "course": "ME 267",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 209",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DZA"
+    },
+    {
+     "day": "Mo",
+     "course": "ME 268",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 205",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "YA"
+    },
+    {
+     "day": "Tu",
+     "course": "ME 267",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 208",
+     "type": "S",
+     "subgroup": "A2/A1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "RNL",
+     "teachers": "DSAM / DAS"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 206",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "AML",
+     "teachers": "KI / MNM"
+    },
+    {
+     "day": "We",
+     "course": "EEE 207",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSS"
+    },
+    {
+     "day": "We",
+     "course": "EEE 205",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "YA"
+    },
+    {
+     "day": "We",
+     "course": "MATH 357",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 209",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DZA"
+    }
+   ]
+  },
+  {
+   "page": 5,
+   "level": "L-2",
+   "term": "T-2",
+   "section": "B",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "MATH 357",
+     "start": "11:00",
+     "end": "11:50",
+     "room": "R921"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 208",
+     "type": "H",
+     "subgroup": "B1/B2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "OEL",
+     "teachers": "DMShR / NMM"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 207",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DAR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 209",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DMA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 205",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DHI"
+    },
+    {
+     "day": "Su",
+     "course": "ME 267",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 206",
+     "subgroup": "B1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "AML",
+     "teachers": "DER / DAS"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 207",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DAR"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 209",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMA"
+    },
+    {
+     "day": "Mo",
+     "course": "ME 267",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 206",
+     "subgroup": "B2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "AML",
+     "teachers": "ARJ / MHUR"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 207",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DAR"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 209",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 205",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "DHI"
+    },
+    {
+     "day": "Tu",
+     "course": "MATH 357",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Tu",
+     "course": "ME 267",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 205",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DHI"
+    },
+    {
+     "day": "We",
+     "course": "ME 268",
+     "start": "11:00",
+     "end": "13:30"
+    },
+    {
+     "day": "We",
+     "course": "MATH 357",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 208",
+     "type": "S",
+     "subgroup": "B2/B1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "ECSL",
+     "teachers": "DSS / HA"
+    }
+   ]
+  },
+  {
+   "page": 6,
+   "level": "L-2",
+   "term": "T-2",
+   "section": "C",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "MATH 357",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Sa",
+     "course": "MATH 357",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 209",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "AAF"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 206",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "AML",
+     "teachers": "MHUR / MRHR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 207",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DAZ"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 205",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DER"
+    },
+    {
+     "day": "Su",
+     "course": "MATH 357",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Su",
+     "course": "ME 267",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 209",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "AAF"
+    },
+    {
+     "day": "Su",
+     "course": "ME 268",
+     "start": "14:30",
+     "end": "17:00"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 206",
+     "subgroup": "C1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "AML",
+     "teachers": "ARJ / MHUR"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 207",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DAZ"
+    },
+    {
+     "day": "Mo",
+     "course": "ME 267",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 209",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "AAF"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 207",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DAZ"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 205",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DER"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 205",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DER"
+    },
+    {
+     "day": "Tu",
+     "course": "ME 267",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 208",
+     "type": "H",
+     "subgroup": "C1/C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "OEL",
+     "teachers": "DMKA / SS"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 208",
+     "type": "S",
+     "subgroup": "C2/C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "ECSL",
+     "teachers": "DMAA / MAMA"
+    }
+   ]
+  },
+  {
+   "page": 7,
+   "level": "L-3",
+   "term": "T-1",
+   "section": "A",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 309",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMFU"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 307",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMKA"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 310",
+     "subgroup": "A1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "TL",
+     "teachers": "DMFU / KA"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 312",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DSPL",
+     "teachers": "DMHRK / AAN"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 307",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMKA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 305",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMNAD"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 311",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DSAF"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 279",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 312",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DSPL",
+     "teachers": "DSMMR / MNM"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 310",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "TL",
+     "teachers": "DMF / KA"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 306",
+     "subgroup": "A2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "PSL",
+     "teachers": "MEK / MKH"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 309",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMFU"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 311",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DSAF"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 309",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMFU"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 307",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMKA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 305",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMNAD"
+    },
+    {
+     "day": "Tu",
+     "course": "HUM 279",
+     "start": "08:00",
+     "end": "08:50",
+     "room": "R236"
+    },
+    {
+     "day": "We",
+     "course": "EEE 306",
+     "subgroup": "A1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "PSL",
+     "teachers": "DMNAD / AI"
+    },
+    {
+     "day": "We",
+     "course": "EEE 305",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMNAD"
+    },
+    {
+     "day": "We",
+     "course": "EEE 311",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DSAF"
+    },
+    {
+     "day": "We",
+     "course": "HUM 279",
+     "start": "08:00",
+     "end": "08:50"
+    }
+   ]
+  },
+  {
+   "page": 8,
+   "level": "L-3",
+   "term": "T-1",
+   "section": "B",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 311",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSMMR"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 307",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DNC"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 306",
+     "subgroup": "B1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "PSL",
+     "teachers": "AI / MEK"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 306",
+     "subgroup": "B2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PSL",
+     "teachers": "AI / AAZ"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 305",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMSSR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 309",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DLA"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 279",
+     "start": "08:00",
+     "end": "08:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 311",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSMMR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 307",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DNC"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 311",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSMMR"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 307",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DNC"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 312",
+     "subgroup": "B2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "DSPL",
+     "teachers": "TMK / NMM"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 310",
+     "subgroup": "B2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "TL",
+     "teachers": "RHP / MNM"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 305",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMSSR"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 309",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DLA"
+    },
+    {
+     "day": "Tu",
+     "course": "HUM 279",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 312",
+     "subgroup": "B1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DSPL",
+     "teachers": "TMK / NMM"
+    },
+    {
+     "day": "We",
+     "course": "EEE 305",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMSSR"
+    },
+    {
+     "day": "We",
+     "course": "EEE 309",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DLA"
+    },
+    {
+     "day": "We",
+     "course": "HUM 279",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 310",
+     "subgroup": "B1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "TL",
+     "teachers": "DLA / NMM"
+    }
+   ]
+  },
+  {
+   "page": 9,
+   "level": "L-3",
+   "term": "T-1",
+   "section": "C",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 309",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMarA"
+    },
+    {
+     "day": "Sa",
+     "course": "HUM 279",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 305",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "MHUR"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 311",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMHRK"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 310",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "TL",
+     "teachers": "TH / HA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 309",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMarA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 307",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DMIK"
+    },
+    {
+     "day": "Su",
+     "course": "HUM 279",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 311",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMHRK"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 306",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PSL",
+     "teachers": "DMSSR / MEK"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 307",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMIK"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 305",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "MHUR"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 306",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PSL",
+     "teachers": "MEK / MKH"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 309",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMarA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 305",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "MHUR"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 311",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMHRK"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 310",
+     "subgroup": "C1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "TL",
+     "teachers": "DMarA / MNM"
+    },
+    {
+     "day": "We",
+     "course": "EEE 307",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMIK"
+    },
+    {
+     "day": "We",
+     "course": "HUM 279",
+     "start": "09:00",
+     "end": "09:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 312",
+     "subgroup": "C1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "DSPL",
+     "teachers": "RHP / AAN"
+    },
+    {
+     "day": "We",
+     "course": "EEE 312",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DSPL",
+     "teachers": "TMK / MNM"
+    }
+   ]
+  },
+  {
+   "page": 10,
+   "level": "L-3",
+   "term": "T-2",
+   "section": "A",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 303",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DHR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 303",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DHR"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 313",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSAM"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 315",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMAA"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 317",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMArH"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 304",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DEL",
+     "teachers": "DSMC / AAF"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 318",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "CSL",
+     "teachers": "DMArH / MAMA"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 313",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSAM"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 317",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMArH"
+    },
+    {
+     "day": "Mo",
+     "course": "IPE 493",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 316",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PEL",
+     "teachers": "KI / SS"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 313",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSAM"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 315",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DMAA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 317",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMArH"
+    },
+    {
+     "day": "Tu",
+     "course": "IPE 493",
+     "start": "11:00",
+     "end": "11:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 316",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PEL",
+     "teachers": "RHP / KA"
+    },
+    {
+     "day": "We",
+     "course": "EEE 303",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DHR"
+    },
+    {
+     "day": "We",
+     "course": "EEE 315",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DMAA"
+    },
+    {
+     "day": "We",
+     "course": "IPE 493",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 304",
+     "subgroup": "A2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DEL",
+     "teachers": "DMIK / NS"
+    },
+    {
+     "day": "We",
+     "course": "EEE 318",
+     "subgroup": "A1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "CSL",
+     "teachers": "MJUI / DAS"
+    }
+   ]
+  },
+  {
+   "page": 11,
+   "level": "L-3",
+   "term": "T-2",
+   "section": "B",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 317",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMShR"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 318",
+     "subgroup": "B1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "CSL",
+     "teachers": "MJUI / DAS"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 303",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DSMC"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 313",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMZB"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 316",
+     "subgroup": "B1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "PEL",
+     "teachers": "KI / SS"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 318",
+     "subgroup": "B2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "CSL",
+     "teachers": "DZA / TH"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 315",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "RHP"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 303",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DSMC"
+    },
+    {
+     "day": "Mo",
+     "course": "IPE 493",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 304",
+     "subgroup": "B1",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "DEL",
+     "teachers": "SSA / TH"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 316",
+     "subgroup": "B2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "PEL",
+     "teachers": "RHP / AAF"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 304",
+     "subgroup": "B2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DEL",
+     "teachers": "DSS / AAF"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 315",
+     "start": "08:00",
+     "end": "08:50",
+     "room": "R538",
+     "teachers": "RHP"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 313",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMZB"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 317",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMShR"
+    },
+    {
+     "day": "Tu",
+     "course": "IPE 493",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Tu",
+     "course": "IPE 493",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "We",
+     "course": "EEE 315",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "RHP"
+    },
+    {
+     "day": "We",
+     "course": "EEE 303",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DSMC"
+    },
+    {
+     "day": "We",
+     "course": "EEE 313",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMZB"
+    },
+    {
+     "day": "We",
+     "course": "EEE 317",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DMShR"
+    }
+   ]
+  },
+  {
+   "page": 12,
+   "level": "L-3",
+   "term": "T-2",
+   "section": "C",
+   "classes": [
+    {
+     "day": "Sa",
+     "course": "EEE 315",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "TH"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 313",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DMMRA"
+    },
+    {
+     "day": "Sa",
+     "course": "EEE 317",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "AAZ"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 303",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DOH"
+    },
+    {
+     "day": "Su",
+     "course": "IPE 493",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 317",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "AAZ"
+    },
+    {
+     "day": "Su",
+     "course": "EEE 316",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PEL",
+     "teachers": "KI / SS"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 315",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "TH"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 313",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "DMMRA"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 303",
+     "start": "10:00",
+     "end": "10:50",
+     "teachers": "DOH"
+    },
+    {
+     "day": "Mo",
+     "course": "IPE 493",
+     "start": "12:00",
+     "end": "12:50"
+    },
+    {
+     "day": "Mo",
+     "course": "EEE 318",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "CSL",
+     "teachers": "MJUI / TH"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 315",
+     "start": "09:00",
+     "end": "09:50",
+     "teachers": "TH"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 313",
+     "start": "12:00",
+     "end": "12:50",
+     "teachers": "DMMRA"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 303",
+     "start": "11:00",
+     "end": "11:50",
+     "teachers": "DOH"
+    },
+    {
+     "day": "Tu",
+     "course": "IPE 493",
+     "start": "10:00",
+     "end": "10:50"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 317",
+     "start": "08:00",
+     "end": "08:50",
+     "teachers": "AAZ"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 304",
+     "subgroup": "C1",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "DEL",
+     "teachers": "AAF / DAS"
+    },
+    {
+     "day": "Tu",
+     "course": "EEE 318",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "CSL",
+     "teachers": "DSAF / MRHR"
+    },
+    {
+     "day": "We",
+     "course": "EEE 304",
+     "subgroup": "C2",
+     "start": "11:00",
+     "end": "13:30",
+     "room": "DEL",
+     "teachers": "NS / TMK"
+    },
+    {
+     "day": "We",
+     "course": "EEE 316",
+     "subgroup": "C2",
+     "start": "14:30",
+     "end": "17:00",
+     "room": "PEL",
+     "teachers": "RHP / AAF"
+    }
+   ]
+  }
+ ]
+}

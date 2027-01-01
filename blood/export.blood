@@ -416,7 +416,9 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
     let break_start = ""
     let break_end = ""
     // The student's own class dates decide when the weekly class runs; the term window is only a guess.
+    let dated = false
     if root.opt_field("classDates")? is .Some(held) {
+        dated = true
         held_start = field_text(held, "start")
         held_end = field_text(held, "end")
         break_start = field_text(held, "breakStart")
@@ -484,11 +486,21 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
             own.push(change.clone())
         }
         let runs = false
-        let date = first.clone()
+        let weeks = if dated { row.i64_or("weeks", 0) ?? 0 } else { 0 }
+        let turn: i32 = 0
+        let date = shift_local(held_start, (weekday - day_of_week(held_start) + 7) % 7)
+        while date < first {
+            if break_start.is_empty() || date < break_start || date > break_end { turn += 1 }
+            date = shift_local(date, 7)
+        }
         while date <= upper {
             if !break_start.is_empty() && date >= break_start && date <= break_end {
                 if !skipped.contains(date) { skipped.push(date.clone()) }
-            } else { runs = true }
+            } else {
+                turn += 1
+                if !off_week(weeks, turn) { runs = true }
+                else if !skipped.contains(date) { skipped.push(date.clone()) }
+            }
             date = shift_local(date, 7)
         }
         if runs {

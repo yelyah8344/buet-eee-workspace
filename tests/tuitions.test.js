@@ -66,3 +66,66 @@ test("a batch is added in one write, refuses duplicates and can be undone once",
   batch.undo();
   assert.deepEqual(stored(), []);
 });
+
+const perDay = (marked, rate = 250, cycleDays = 12) => ({ ...tuition(marked), billing: "day", amount: rate, cycleDays });
+
+test("per-day tuitions record days times rate, and days past the cycle are not charged", () => {
+  const t = perDay(days(14).reverse());
+  assert.equal(T.settleCycle(t, "2026-11-14"), 2);
+  assert.equal(t.history[0].amount, 3000);
+  assert.equal(t.history[0].days, 12);
+
+  const small = perDay(days(3), 33.3, 3);
+  T.settleCycle(small, "2026-11-03");
+  assert.equal(small.history[0].amount, 99.9);
+});
+
+test("the headline and the due cycle use days times rate for per-day tuitions", () => {
+  assert.equal(T.headline([perDay(days(12))]), "Rafi owes you ৳3,000.");
+  assert.equal(T.headline([perDay(days(14))]), "Rafi owes you ৳3,000.");
+  assert.equal(T.headline([perDay(days(9))]), "Rafi pays in 3 days.");
+  assert.equal(T.headline([perDay(days(12), 12345.5, 12)]), "Rafi owes you ৳1,48,146.");
+});
+
+test("tuitions saved before per-day existed still count per cycle", () => {
+  const old = JSON.parse('{"id":"old1","name":"Mitu","amount":5000,"cycleDays":12,"currentDates":[],"paidDates":[],"history":[]}');
+  old.currentDates = days(12);
+  assert.equal(T.headline([old]), "Mitu owes you ৳5,000.");
+  assert.equal(T.settleCycle(old, "2026-11-12"), 0);
+  assert.equal(old.history[0].amount, 5000);
+});
+
+// Month-day basis: days taught in earlier calendar months are due; the count restarts each month.
+const ymd = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+const now = new Date();
+const monthDays = (offset, n) => Array.from({ length: n }, (_, i) => ymd(new Date(now.getFullYear(), now.getMonth() + offset, i + 1)));
+const monthly = (marked, rate = 1000) => ({ ...tuition(marked), billing: "month", amount: rate, cycleDays: 0 });
+
+test("month-day basis: 9 days taught last month come to 9000 and the count restarts", () => {
+  const t = monthly([...monthDays(-1, 9), ...monthDays(0, 2)]);
+  assert.equal(T.headline([t]), "Rafi owes you ৳9,000.");
+  T.settleCycle(t, ymd(now));
+  assert.equal(t.history[0].amount, 9000);
+  assert.equal(t.history[0].days, 9);
+  assert.deepEqual(plain(t.currentDates), monthDays(0, 2));
+  assert.equal(T.headline([t]), "None yet.");
+});
+
+test("month-day basis: a month with no classes and a first-of-month day owe nothing", () => {
+  assert.equal(T.headline([monthly([])]), "None yet.");
+  assert.equal(T.headline([monthly(monthDays(0, 3))]), "None yet.");
+  assert.equal(T.headline([monthly([...monthDays(-1, 1), ...monthDays(0, 3)])]), "Rafi owes you ৳1,000.");
+});
+
+test("per-day over a cycle stays 12000 for 12 taught days, even across months", () => {
+  const t = perDay(monthDays(-1, 8).concat(monthDays(0, 4)), 1000, 12);
+  assert.equal(T.headline([t]), "Rafi owes you ৳12,000.");
+});
+
+test("month-day basis: days from two unpaid months still add up until they are paid", () => {
+  const t = monthly([...monthDays(-2, 5), ...monthDays(-1, 4), ...monthDays(0, 2)]);
+  assert.equal(T.headline([t]), "Rafi owes you ৳9,000.");
+  T.settleCycle(t, ymd(now));
+  assert.equal(t.history[0].amount, 9000);
+  assert.deepEqual(plain(t.currentDates), monthDays(0, 2));
+});

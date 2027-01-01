@@ -205,6 +205,7 @@ if(sem)sub.textContent=appMsg("header",{name:sem.label});
 function switchSemester(semId){
 if(!SEMESTERS[semId])return;
 activeSemester=semId;
+setTimeout(checkRoutineSwitch,300);
 try{BSDStore.setItem("bsd_active_sem_v1",semId);}catch(e){}
 
 var keys=semKeys(semId);
@@ -303,7 +304,7 @@ return true;
 function importRoutineEntriesBatch(items,replaceExisting){
 if(!Array.isArray(items))return 0;
 var batch=core.records(core.routine_batch,{routine:routine,replace:!!replaceExisting,ids:items.map(uid),
-items:items.map(function(item){return{course:item.course,day:parseInt(item.day,10),start:item.start,end:item.end,place:item.place||"",teacher:item.teacher||""};})});
+items:items.map(function(item){return{course:item.course,day:parseInt(item.day,10),start:item.start,end:item.end,place:item.place||"",teacher:item.teacher||"",weeks:item.weeks||0};})});
 if(!batch)return null;
 var next=batch.next,removed=batch.removed,added=batch.added;
 if(!saveRoutine(next,removed))return null;
@@ -382,6 +383,17 @@ tabs[index].focus();
 tabs[index].click();
 });
 });
+/* Dashboard week: keep the day names in place while the hours scroll sideways. */
+document.addEventListener("scroll",function(e){if(e.target.classList&&e.target.classList.contains("week-board-scene"))e.target.style.setProperty("--sx",e.target.scrollLeft+"px");},true);
+
+/* Grid (default) or List view; the choice is kept on this device. */
+function setRoutineView(mode){
+document.getElementById("routine-week-pane").classList.toggle("routine-list",mode==="list");
+document.querySelectorAll("[data-routine-view]").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.routineView===mode));});
+try{localStorage.setItem("planner:routine-view",mode);}catch(e){}
+}
+document.querySelectorAll("[data-routine-view]").forEach(function(b){b.addEventListener("click",function(){setRoutineView(b.dataset.routineView);});});
+setRoutineView((function(){try{return localStorage.getItem("planner:routine-view");}catch(e){return null;}})()==="list"?"list":"grid");
 var picture=document.getElementById("routine-picture");
 picture.addEventListener("click",function(){
 var card=document.getElementById("routine-scan-card");
@@ -507,7 +519,7 @@ nextIndex:next?entries.indexOf(next.entry):null
 view.draw(document.getElementById("routine-week"),drawn.week,function(){});
 tools.renderChanges(plannerSnapshot(),start);
 gridContainer.classList.remove("is-turning");
-document.getElementById("scan-choose-btn").classList.toggle("daily-main",drawn.dailyMain);
+window.RoutinePicker?.sync(activeSemester,drawn.dailyMain);
 document.getElementById("routine-fact").textContent=routineHeadline(entries,start,next);
 document.getElementById("routine-scan-card").hidden=!drawn.dailyMain;
 document.getElementById("routine-picture").hidden=drawn.dailyMain;
@@ -1323,6 +1335,130 @@ importFile.value="";
 });
 }
 }
+
+/* ── Routine switch to the built-in subsections (device-only once-per-term record) ── */
+var ROUTINE_SWITCH_KEY="bsd_routine_switch_v1_";
+var SWAP_KEY="bsd_routine_swap_v1_";
+function swapAnswered(semId){try{return !!BSDStore.getItem(SWAP_KEY+semId);}catch(e){return false;}}
+function askEeeSwap(semId,section,options,rows){
+var box=document.createElement("div");
+box.id="routine-switch-notice";
+box.className="routine-switch-notice";
+box.setAttribute("role","dialog");
+box.setAttribute("aria-label","EEE 208 was swapped between "+section+"1 and "+section+"2");
+var title=document.createElement("p");
+title.textContent="EEE 208 was swapped between "+section+"1 and "+section+"2. Which one are you in?";
+box.appendChild(title);
+options.forEach(function(candidate){
+var b=document.createElement("button");
+b.type="button";
+b.className="planner-button";
+b.textContent="Section "+candidate.section+", subsection "+candidate.group;
+b.onclick=function(){
+box.remove();
+if(applyRoutineSwitch(semId,candidate,rows)){try{BSDStore.setItem(SWAP_KEY+semId,JSON.stringify({label:candidate.label}));}catch(e){}}
+};
+box.appendChild(b);
+});
+var old=document.getElementById("routine-switch-notice");
+if(old)old.remove();
+document.body.appendChild(box);
+}
+function routineSwitchState(semId){
+try{var s=BSDStore.getItem(ROUTINE_SWITCH_KEY+semId);return s?JSON.parse(s):null;}catch(e){return null;}
+}
+function saveRoutineSwitchState(semId,state){
+try{BSDStore.setItem(ROUTINE_SWITCH_KEY+semId,JSON.stringify(state));}catch(e){}
+}
+function routineNotice(text,buttons){
+var old=document.getElementById("routine-switch-notice");
+if(old)old.remove();
+var box=document.createElement("div");
+box.id="routine-switch-notice";
+box.className="routine-switch-notice";
+box.setAttribute("role","status");
+var line=document.createElement("p");
+line.textContent=text;
+box.appendChild(line);
+buttons.forEach(function(item){
+var b=document.createElement("button");
+b.type="button";
+b.className="planner-button";
+b.textContent=item.label;
+b.onclick=function(){box.remove();item.run();};
+box.appendChild(b);
+});
+document.body.appendChild(box);
+}
+function applyRoutineSwitch(semId,candidate,rows){
+var res=window.RoutineSwitch.apply(rows,candidate,semId);
+var kept=res.next.map(function(row){return row.id;});
+var removed=rows.filter(function(row){return !row.date&&kept.indexOf(row.id)<0;}).map(function(row){return row.id;});
+if(!saveRoutine(res.next,removed))return false;
+saveRoutineSwitchState(semId,{status:"switched",backup:res.backup,label:candidate.label});
+renderRoutine();
+routineNotice("Your routine was updated to Section "+candidate.section+", subsection "+candidate.group+".",[
+{label:"Undo",run:function(){undoRoutineSwitch(semId);}},
+{label:"OK",run:function(){}}
+]);
+return true;
+}
+function undoRoutineSwitch(semId){
+var state=routineSwitchState(semId);
+if(!state||state.status!=="switched")return;
+var current=load(semKeys(semId).routine);
+var oldWeekly=window.RoutineSwitch.undo(state.backup).filter(function(row){return !row.date;});
+var dated=current.filter(function(row){return row.date;});
+var keptIds=oldWeekly.map(function(row){return row.id;});
+var removed=current.filter(function(row){return !row.date&&keptIds.indexOf(row.id)<0;}).map(function(row){return row.id;});
+if(!saveRoutine(oldWeekly.concat(dated),removed))return;
+saveRoutineSwitchState(semId,{status:"undone"});
+try{BSDStore.removeItem(SWAP_KEY+semId);}catch(e){}
+renderRoutine();
+setStatus("Routine switch undone.");
+}
+function askRoutineSubsection(semId,options,rows){
+var box=document.createElement("div");
+box.id="routine-switch-notice";
+box.className="routine-switch-notice";
+box.setAttribute("role","dialog");
+box.setAttribute("aria-label","Which subsection are you in?");
+var title=document.createElement("p");
+title.textContent="Which subsection are you in?";
+box.appendChild(title);
+options.forEach(function(candidate){
+var b=document.createElement("button");
+b.type="button";
+b.className="planner-button";
+b.textContent="Section "+candidate.section+", subsection "+candidate.group;
+b.onclick=function(){box.remove();applyRoutineSwitch(semId,candidate,rows);};
+box.appendChild(b);
+});
+var keep=document.createElement("button");
+keep.type="button";
+keep.className="planner-button";
+keep.textContent="Keep my routine";
+keep.onclick=function(){box.remove();saveRoutineSwitchState(semId,{status:"kept"});};
+box.appendChild(keep);
+var old=document.getElementById("routine-switch-notice");
+if(old)old.remove();
+document.body.appendChild(box);
+}
+function checkRoutineSwitch(){
+if(!window.RoutineSwitch)return;
+var semId=activeSemester;
+var rows=load(semKeys(semId).routine);
+fetch("assets/jul-2026.json").then(function(r){return r.json();}).then(function(data){
+if(semId!==activeSemester)return;
+var swap=window.RoutineSwitch.decideSwap(rows,data,semId);
+if(swap){if(!swapAnswered(semId))askEeeSwap(semId,swap.section,swap.options,rows);return;}
+if(routineSwitchState(semId))return;
+var d=window.RoutineSwitch.decide(rows,data,semId);
+if(d.action==="switch")applyRoutineSwitch(semId,d.candidate,rows);
+else if(d.action==="ask")askRoutineSubsection(semId,d.options,rows);
+}).catch(function(e){console.error("Routine switch failed",e);});
+}
+window.addEventListener("load",function(){setTimeout(checkRoutineSwitch,300);});
 
 /* ── Init ── */
 function init(){

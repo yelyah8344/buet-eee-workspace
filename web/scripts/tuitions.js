@@ -57,7 +57,9 @@
     var nameVal = (form.elements.name.value || "").trim();
     var subjectVal = (form.elements.subject.value || "").trim();
     var amountVal = parseFloat(form.elements.amount.value);
-    var cycleDaysVal = parseInt(form.elements.cycleDays.value, 10);
+    var billingVal = ["day", "month"].indexOf(form.elements.billing.value) >= 0 ? form.elements.billing.value : "cycle";
+    // The cycle length does not apply to the month-day basis, so its box is hidden and not checked.
+    var cycleDaysVal = billingVal === "month" ? 1 : parseInt(form.elements.cycleDays.value, 10);
 
     var problem = core.tuition_form(!!nameVal, amountVal, cycleDaysVal);
     if (problem) {
@@ -75,11 +77,17 @@
     t.subject = subjectVal;
     t.amount = amountVal;
     t.cycleDays = cycleDaysVal;
+    t.billing = billingVal;
     save();
     renderTuitions();
     renderOverview();
     document.getElementById("tuition-dialog").close();
     setStatus(message("saved", t, { added }));
+  }
+
+  function syncBilling(form) {
+    var month = form.elements.billing.value === "month";
+    form.elements.cycleDays.closest("label").hidden = month;
   }
 
   function formError(msg) {
@@ -97,6 +105,8 @@
       form.elements.amount.value = t.amount;
       form.elements.cycleDays.value = t.cycleDays;
     }
+    form.elements.billing.value = t && t.billing ? t.billing : "cycle";
+    syncBilling(form);
     document.getElementById("tuition-dialog-title").textContent = message("title", t);
     form.querySelector("button[type=submit]").textContent = message("submit", t);
     formError("");
@@ -135,16 +145,27 @@
     setStatus(message("marked", t));
   }
 
+  // What `count` marked days come to: the fixed amount, or days x rate for a per-day tuition.
+  function dueText(t, count) {
+    return core.records(core.tuition_due, { amount: String(t.amount), rate: t.amount, billing: t.billing, count, cycle: t.billing === "month" ? 0 : t.cycleDays });
+  }
+
+  // Days the next payment covers: on the month-day basis, the days taught before this month.
+  function dueCount(t) {
+    if (t.billing !== "month") return t.currentDates.length;
+    return core.records(core.tuition_closed, { current: t.currentDates, today: todayStr() });
+  }
+
   // --- Mark paid / settle cycle ---
   // Settles one cycle: the earliest cycleDays marked dates are paid, and any
   // days marked past the cycle (paid late) carry over into the next cycle.
   function settleCycle(t, paidAt) {
-    var result = core.records(core.settle_payment, { current: t.currentDates, paid: t.paidDates, cycle: t.cycleDays });
+    var result = core.records(core.settle_payment, { current: t.currentDates, paid: t.paidDates, cycle: t.billing === "month" ? dueCount(t) : t.cycleDays });
     if (!result) throw new Error(say("daysUnsafe"));
     t.history.push({
       id: genId(),
       paidAt: paidAt,
-      amount: t.amount,
+      amount: Number(dueText(t, result.settled.length)),
       days: result.settled.length,
       dates: result.settled
     });
@@ -155,9 +176,9 @@
 
   function markPaid(id) {
     var t = tuitions.find(function (x) { return x.id === id; });
-    if (!t || t.currentDates.length === 0) return;
+    if (!t || dueCount(t) === 0) return;
 
-    if (!confirm(message("pay", t, { amount: core.records(core.format_money, String(t.amount)) }))) return;
+    if (!confirm(message("pay", t, { amount: core.records(core.format_money, dueText(t, dueCount(t))) }))) return;
 
     var carried = settleCycle(t, todayStr());
     save();
@@ -169,7 +190,7 @@
   // The page's headline: money due first, otherwise the tuition closest to payday.
   function headline(list) {
     return core.records(core.tuition_headline, list.map(function (t) {
-      return { name: t.name, amount: String(t.amount), cycle: t.cycleDays, count: t.currentDates.length };
+      return { name: t.name, amount: String(t.amount), rate: t.amount, billing: t.billing, cycle: t.billing === "month" ? 0 : t.cycleDays, count: dueCount(t) };
     }));
   }
 
@@ -267,6 +288,7 @@
     var form = document.getElementById("tuition-form");
     if (form) {
       form.addEventListener("submit", handleFormSubmit);
+      form.elements.billing.addEventListener("change", function () { syncBilling(form); });
       document.getElementById("tuition-add-open").addEventListener("click", function () { openForm(); });
       document.getElementById("tuition-dialog-close").addEventListener("click", function () {
         document.getElementById("tuition-dialog").close();

@@ -25,7 +25,7 @@
     const calendar = window.TermCalendar;
     while (ids.length < 2) ids.push(env.uid());
     const input = { sem: draft.sem, courses: draft.courses, action, today: env.today, confirmDelete: Boolean(env.confirmDelete),
-      held: !calendar || !env.tools.validDate(action.originalDate) || calendar.isClassDay(draft.sem, action.originalDate, draft.termDates),
+      turn: calendar && env.tools.validDate(action.originalDate) ? calendar.classTurn(draft.sem, action.originalDate, draft.termDates) : -1,
       uids: ids };
     for (const field of lists) input[field] = draft[field];
     const result = core.records(core.planner_edit, input);

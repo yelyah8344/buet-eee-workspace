@@ -1,0 +1,91 @@
+namespace planner
+
+fn picker_select(key: str, label: str, values: Vec<str>, selected: str) -> str {
+    let options = [tree("option", [attr("value", "")].to_vec(), [quoted("Choose…")].to_vec())].to_vec()
+    for value in values {
+        let title = if key == "term" { value.replace("T", " T") } else { value.clone() }
+        options.push(tree("option", [attr("value", value)].to_vec(), [quoted(title)].to_vec()))
+    }
+    let field = tree("select", [attr("name", key), attr("value", selected), does("change", [key.clone()].to_vec())].to_vec(), options)
+    boxed("label", "picker-field", [quoted(label), field].to_vec())
+}
+
+fn picker_page(root: std.json.Value) -> str {
+    let term = read_text(root, "term")
+    let section = read_text(root, "section")
+    let group = read_text(root, "group")
+    let terms = none_yet()
+    let sections = none_yet()
+    for item in value_list(root, "index") {
+        let id = read_text(item, "id")
+        if !terms.contains(id) { terms.push(id.clone()) }
+        if id == term { sections.push(read_text(item, "section")) }
+    }
+    let kids = [picker_select("term", "Term", terms, term)].to_vec()
+    if !sections.is_empty() { kids.push(picker_select("section", "Section", sections, section)) }
+    let classes = value_list(root, "classes")
+    let groups = none_yet()
+    for row in classes {
+        for name in read_text(row, "subgroup").split("/") {
+            if !name.is_empty() && !groups.contains(name) { groups.push(name.clone()) }
+        }
+    }
+    groups.sort()
+    if !groups.is_empty() { kids.push(picker_select("group", "Subsection", groups, group)) }
+    let ready = groups.contains(group)
+    let choices = value_at(root, "choices")
+    let asked = none_yet()
+    let rows = Vec.new<std.json.Value>()
+    if ready {
+        for row in classes {
+            let subgroup = read_text(row, "subgroup")
+            if !subgroup.is_empty() && !subgroup.split("/").contains(group) { continue }
+            rows.push(row.clone())
+            let course = read_text(row, "course")
+            if !course.contains("/") || asked.contains(course) { continue }
+            asked.push(course.clone())
+            let options = none_yet()
+            for option in course.split("/") { options.push(option.trim().clone()) }
+            let selected = read_text(choices, course)
+            kids.push(picker_select(course, "Which one are you taking?", options, selected))
+            if !options.contains(selected) { ready = false }
+        }
+    }
+    let entries = none_yet()
+    if ready {
+        rows.sort_by { a, b => read_text(a, "start").cmp(read_text(b, "start")) }
+        kids.push(worded("h4", "", "Your week"))
+        for code in ["Sa", "Su", "Mo", "Tu", "We"] {
+            let day = read_weekday(code)
+            let lines = none_yet()
+            for row in rows {
+                if read_text(row, "day") != code { continue }
+                let raw = read_text(row, "course")
+                let course = if raw.contains("/") { read_text(choices, raw) } else { raw.clone() }
+                let turns = read_text(row, "subgroup").split("/")
+                let weeks: i64 = if turns.len() != 2 { 0 } else if turns[0] == group { 1 } else { 2 }
+                let start = read_text(row, "start")
+                let end = read_text(row, "end")
+                let room = read_text(row, "room")
+                let teacher = read_text(row, "teachers")
+                let kind = match read_text(row, "type") { "H" => "Hardware", "S" => "Software", _ => "" }
+                let week = if weeks == 0 { "" } else { "Week $weeks" }
+                let detail = dotted([kind, week, room.clone(), teacher.clone()].to_vec())
+                let line = [worded("span", "", "$start to $end"), worded("strong", "", course)].to_vec()
+                if !detail.is_empty() { line.push(worded("small", "", detail)) }
+                lines.push(boxed("li", "", line))
+                let fields = [attr("course", course), "\"day\":$day", attr("start", start), attr("end", end),
+                    attr("place", room), attr("teacher", teacher), "\"weeks\":$weeks"].to_vec()
+                entries.push("\u{7b}${std.text.join(fields, ",")}\u{7d}")
+            }
+            if !lines.is_empty() {
+                kids.push(worded("h5", "", rs_day_name(day)))
+                kids.push(boxed("ul", "picker-day", lines))
+            }
+        }
+        let check = tree("input", [attr("type", "checkbox"), flag("checked", !true_flag(root, "keep")), does("change", ["replace"].to_vec())].to_vec(), none_yet())
+        kids.push(boxed("label", "scan-toggle", [check, quoted("Replace regular timetable for $term")].to_vec()))
+        kids.push(press("planner-button daily-main", "Add to routine", ["add"].to_vec()))
+    }
+    "\u{7b}\"kids\":${trees(kids)},\"entries\":${trees(entries)}\u{7d}"
+}

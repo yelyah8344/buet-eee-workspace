@@ -118,6 +118,8 @@
 
 .week-board { position: relative; margin-top: 6px; }
 .week-board-grid { position: relative; }
+.week-board-scene { overflow-x: auto; overscroll-behavior-x: contain; }
+:root:root .week-board-scene .week-board-day { transform: translateX(var(--sx, 0px)); z-index: 2; background: var(--c-inner); }
 .week-board-grid > * { position: absolute; }
 .week-board-floor {
   right: 0; bottom: 0; border-radius: 2px;
@@ -766,6 +768,17 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 #routine-actions small { display: block; font-size: .85rem; }
 #routine-actions .class-delete strong { color: var(--c-bad); }
 :root:root #routine-actions button:is(:hover, :focus-visible) { background: var(--c-inner); }
+#routine-picker { max-width: 36rem; margin-bottom: 20px; }
+#routine-picker summary { cursor: pointer; font: 700 1.3rem/1.5 var(--font-body); padding: 9px 0; }
+#picker-fields, #picker-fields .picker-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#picker-fields { gap: 14px; padding-top: 10px; }
+#picker-fields select, #picker-fields button { width: 100%; min-width: 0; min-height: 46px; }
+#picker-fields .scan-toggle { min-height: 46px; white-space: normal; }
+#picker-fields :is(h4, h5, ul) { margin: 0; padding: 0; }
+#picker-fields h4 { margin-top: 10px; font-size: 1.3rem; }
+#picker-fields h5 { font-size: 1rem; color: var(--c-muted); }
+.picker-day li { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; padding: 10px 0; border-top: 1px solid var(--edge); font-variant-numeric: tabular-nums; }
+.picker-day small { grid-column: 1 / -1; color: var(--c-muted); overflow-wrap: anywhere; }
 .routine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 :root:root .routine-bar #routine-week { margin: 0 12px 0 8px; font: 700 1.2rem var(--font-body); }
 .routine-bar #routine-picture, .routine-bar #routine-picture[hidden] + button { margin-left: auto; }
@@ -814,21 +827,29 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 :root:root:root #view-routine #scan-choose-btn:not(.daily-main) { background: var(--fill); color: var(--c-ink); }
 :root:root #view-routine :is(.scan-table, .scan-toggle, .scan-table th) { font-size: 1rem; text-transform: none; letter-spacing: 0; }
 
-/* The table reads as a day-by-day list once an hour column would be too narrow for a course code. */
-@container (max-width: 860px) {
-  :root:root .timetable-grid { display: block; min-width: 0; }
-  :root:root .timetable-grid :is(tbody, tr) { display: block; }
-  :root:root .timetable-grid :is(thead, .tt-empty) { display: none; }
-  :root:root .timetable-grid tr { padding: 12px 0; border-top: 1px solid var(--c-line); }
-  :root:root .timetable-grid td { display: block; border: 0; padding: 3px 0; }
-  :root:root .tt-day-add { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0; font-size: 1.3rem; font-weight: 700; }
-  :root:root .tt-day-add::after { content: "+"; width: 44px; font-size: 1.7rem; font-weight: 500; text-align: center; }
-  :root:root:root .tt-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 60px; padding: 8px 12px; }
-  .tt-time { font-size: 1rem; grid-column: 1; grid-row: 1; }
-  :root:root .tt-block strong { grid-column: 2; grid-row: 1; white-space: normal; }
-  .tt-place { grid-column: 2 / -1; padding-bottom: 4px; }
-  :root:root .tt-extra-pill { grid-column: 3; }
-}
+/* Grid is the default: the table scrolls sideways inside #routine-grid and the day names stay put. */
+:root:root #routine-grid { overflow-x: auto; overscroll-behavior-x: contain; }
+:root:root #routine-grid :is(.tt-day-label, thead th:first-child) { position: sticky; left: 0; z-index: 1; background: var(--c-bg); }
+:root:root #routine-grid > .empty-msg { position: sticky; left: 0; }
+
+/* Grid / List switch: shown on narrow screens, or whenever List is the chosen view. */
+:root:root .routine-view-switch { display: none; gap: 4px; }
+@media (max-width: 860px) { :root:root .routine-view-switch { display: inline-flex; } }
+:root:root .routine-list .routine-view-switch { display: inline-flex; }
+
+/* List view: the day-by-day list, used only when the user picks List. */
+:root:root .routine-list .timetable-grid { display: block; min-width: 0; }
+:root:root .routine-list .timetable-grid :is(tbody, tr) { display: block; }
+:root:root .routine-list .timetable-grid :is(thead, .tt-empty) { display: none; }
+:root:root .routine-list .timetable-grid tr { padding: 12px 0; border-top: 1px solid var(--c-line); }
+:root:root .routine-list .timetable-grid td { display: block; border: 0; padding: 3px 0; }
+:root:root .routine-list .tt-day-add { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0; font-size: 1.3rem; font-weight: 700; }
+:root:root .routine-list .tt-day-add::after { content: "+"; width: 44px; font-size: 1.7rem; font-weight: 500; text-align: center; }
+:root:root:root .routine-list .tt-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 60px; padding: 8px 12px; }
+:root:root .routine-list .tt-time { font-size: 1rem; grid-column: 1; grid-row: 1; }
+:root:root .routine-list .tt-block strong { grid-column: 2; grid-row: 1; white-space: normal; }
+:root:root .routine-list .tt-place { grid-column: 2 / -1; padding-bottom: 4px; }
+:root:root .routine-list .tt-extra-pill { grid-column: 3; }
 
 /* ── Tuitions ─────────────────────────────────────────────── */
 :root:root:root #tuition-list .tuition-card { margin: 0 0 36px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
@@ -1802,3 +1823,7 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 .math-inputs { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap: .65rem; margin: .75rem 0; }
 .math-answer { white-space: pre-line; overflow-wrap: anywhere; font-weight: 600; margin-bottom: 1rem; }
 [data-engineering-panel=math] [hidden] { display: none !important; }
+
+/* Routine switch notice and subsection question */
+.routine-switch-notice { position: fixed; left: 12px; right: 12px; bottom: 84px; max-height: 60vh; overflow: auto; z-index: 50; display: grid; gap: 8px; padding: 14px; background: var(--surface-1, #fbf7ee); border: 1px solid var(--border, #ae9d79); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.routine-switch-notice p { margin: 0; font-weight: 600; }

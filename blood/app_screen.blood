@@ -183,7 +183,7 @@ fn app_routine_grid(root: std.json.Value) -> str {
     let table = tree("table", [attr("class", "timetable-grid"), attr("style", "--hours:${max_hour - min_hour}")].to_vec(),
         [thead, tree("tbody", none_yet(), rows)].to_vec())
     let grid = none_yet()
-    if !true_flag(root, "hasRoutine") { grid.push(worded("p", "empty-msg", "Add a screenshot of your routine below, or press a slot to add one class.")) }
+    if !true_flag(root, "hasRoutine") { grid.push(worded("p", "empty-msg", "Pick your routine above, press a slot to add a class, or scan a picture below.")) }
     grid.push(table)
     let week = [quoted("${date_words(root, start, "label")} – ${date_words(root, end, "label")}"),
         tree("small", none_yet(), [quoted(read_text(root, "weekNote"))].to_vec())].to_vec()
@@ -219,7 +219,8 @@ fn app_occurrence_dialog(root: std.json.Value) -> str {
     let series = read_text(root, "operation") == "series"
     let item = if series { base.clone() } else { entry.clone() }
     let when = if series { "From $original on" } else { "${date_words(root, date, "long")}, ${date_words(root, date, "monthDay")}" }
-    let detail = app_joined([when, "${read_text(item, "start")}–${read_text(item, "end")}", read_text(item, "place"), read_text(item, "teacher")].to_vec(), ", ")
+    let detail = app_joined([when, "${read_text(item, "start")}–${read_text(item, "end")}", read_text(item, "place"), read_text(item, "teacher"),
+        if (read_int(base, "weeks") ?? 0) > 0 { "every other week" } else { "" }].to_vec(), ", ")
     let fields = [attr("title", read_text(entry, "course")), attr("detail", detail), flag("hideDate", series),
         "\"actions\":${trees(actions)}", "\"ids\":${trees(ids)}"].to_vec()
     "\u{7b}${std.text.join(fields, ",")}\u{7d}"

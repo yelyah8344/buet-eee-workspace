@@ -908,12 +908,21 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
     <button type="button" role="tab" data-routine-tab="dates" id="routine-dates-tab" aria-controls="routine-dates-pane" aria-selected="false" tabindex="-1">Term dates</button>
   </div>
   <div id="routine-week-pane" role="tabpanel" aria-labelledby="routine-week-tab">
+  <details class="card" id="routine-picker">
+    <summary>Pick your routine</summary>
+    <div id="picker-fields"></div>
+    <div id="picker-status" role="status"></div>
+  </details>
   <div class="card">
     <div class="routine-bar">
       <button type="button" id="week-prev" class="planner-button" aria-label="Previous week">←</button>
       <button type="button" id="week-next" class="planner-button" aria-label="Next week">→</button>
       <strong id="routine-week" aria-live="polite"></strong>
       <button type="button" id="week-current" class="planner-button">This week</button>
+      <div class="routine-view-switch" role="group" aria-label="Routine view">
+        <button type="button" class="planner-button" data-routine-view="grid" aria-pressed="true">Grid</button>
+        <button type="button" class="planner-button" data-routine-view="list" aria-pressed="false">List</button>
+      </div>
       <button type="button" id="routine-picture" class="planner-button" aria-controls="routine-scan-card" aria-expanded="false">Fill from a picture</button>
       <button type="button" id="routine-add-open" class="planner-button daily-main">Add a class</button>
     </div>
@@ -951,7 +960,7 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
     <div class="card" id="routine-scan-card">
       <h3>Fill the week from a picture</h3>
       <div id="scan-dropzone" class="scan-dropzone" tabindex="0" role="button" aria-label="Upload, drop, or paste routine image to scan">
-        <div class="scan-dropzone-label">Drop or paste (Ctrl+V) a screenshot of your routine</div>
+        <div class="scan-dropzone-label">Choose a screenshot of your routine, or drop or paste one on a computer</div>
         <div class="scan-hint">PNG or JPG. Windows reads it offline.</div>
         <div class="scan-btn-row">
           <button type="button" id="scan-choose-btn" class="scan-dropzone-btn">Choose Routine Image</button>
@@ -1179,10 +1188,12 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
     <h3 id="tuition-dialog-title">Add a tuition</h3>
     <label><span>Student / Tuition Name</span><input type="text" name="name" placeholder="e.g. Class 10, Dhanmondi" required></label>
     <label><span>Subject / Note</span><input type="text" name="subject" placeholder="e.g. Physics &amp; Math (optional)"></label>
+    <label><span>How you are paid</span><select name="billing"><option value="cycle">Paid per cycle (fixed amount)</option><option value="day">Paid per day over a cycle of taught days</option><option value="month">Paid per month day basis</option></select></label>
     <div class="form-row">
       <label><span>Payment Amount (&#2547;)</span><input type="number" name="amount" step="any" min="0" placeholder="e.g. 12000" required></label>
       <label><span>Days per Payment Cycle</span><input type="number" name="cycleDays" min="1" step="1" placeholder="e.g. 12" value="12" required></label>
     </div>
+    <p class="field-hint">Per cycle: one fixed amount for the whole cycle. Per day over a cycle: the amount is for each day taught; the payment is at the end of the cycle. Per month day basis: the amount is for each day taught; the payment is for last month, and the count starts again each month.</p>
     <output id="tuition-error" aria-live="polite"></output>
     <div class="planner-actions">
       <button type="submit">Add Tuition</button>
@@ -3266,7 +3277,9 @@ Y = A &amp; B &amp; X</textarea></label>
 <script src="scripts/sessional.js"></script>
 <script src="scripts/tuitions.js"></script>
 <script src="scripts/routine-scan.js"></script>
+<script src="scripts/routine-switch.js"></script>
 <script src="scripts/app.js"></script>
+<script src="scripts/routine-picker.js"></script>
 <script src="scripts/cgpa.js"></script>
 <script src="scripts/study-catalog.js"></script>
 <script src="scripts/study-draw.js"></script>

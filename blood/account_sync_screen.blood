@@ -89,7 +89,7 @@ fn acs_render(root: std.json.Value) -> str {
         hint = if handoff {
             "Send a sign-in code for the Windows app with your BUET EEE email."
         } else {
-            "Sign in with your BUET EEE email to sync your planner across devices. The synced copy is encrypted with a passphrase only you know, so the planner's server can't read it. If you connect an AI app, the server also keeps a readable copy of your classes, tests and deadlines. Anyone with your phone widget link can see those too."
+            "Sign in with your BUET EEE email to sync your planner across devices. The synced copy is encrypted with a passphrase only you know, so the planner's server can't read it. If you connect an AI app, the server also keeps a readable copy of your classes, tests and deadlines."
         }
         if !pending {
             let email = tree("input", [attr("type", "email"), attr("autocomplete", "email"), attr("placeholder", "id@eee.buet.ac.bd"),

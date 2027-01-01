@@ -9,11 +9,13 @@
   const isRecord = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const view = window.PlannerView; // absent on the server, which only uses the dates
 
-  // Other terms use the same class fields with dates entered by the student.
   // `week` is what the routine calls a week inside that period; `from` and `to` bound a correction.
   const TERMS = window.PlannerBlood.ask("screen_tool", "fixed", { name: "termDates" });
 
-  const OWN = { from: "2020-01-01", to: "2049-12-31" }; // bounds for a term without published dates
+  const OWN = { from: "2020-01-01", to: "2049-12-31" }; // bounds for a term without its own notice
+  // Every level follows the same BUET calendar this term, so a term without its own notice uses this one.
+  // shortcut: the July 2026 term only, replace the dates in fixed_lists.blood before the next term begins on 2027-07-10
+  const noticeFor = sem => TERMS[sem] || (/^L[1-4]T[12]$/.test(sem) ? { ...TERMS.L2T2, ...OWN } : null);
 
   const core = window.PlannerBlood;
   const normalize = raw => core.records(core.calendar_fixes, raw);
@@ -31,9 +33,9 @@
   }
 
   function termInput(sem, all = saved()) {
-    const term = TERMS[sem] || OWN;
+    const term = noticeFor(sem) || OWN;
     return {
-      published: !!TERMS[sem], lower: term.from, upper: term.to,
+      published: !!term.rows, lower: term.from, upper: term.to,
       rows: term.rows || TERMS.L2T2.rows, fixes: all[sem] || {}
     };
   }
@@ -41,6 +43,7 @@
   const rowsFor = (sem, all) => core.records(core.calendar_rows, termInput(sem, all));
   const query = (op, sem, date, all) => core.records(core.calendar_action, { ...termInput(sem, all), op, date });
   const classDates = (sem, all) => query("bounds", sem, "", all);
+  const classTurn = (sem, date, all) => query("turn", sem, date, all);
   const isClassDay = (sem, date, all) => query("day", sem, date, all);
 
   function withClassDates(all, sem, change) {
@@ -57,7 +60,7 @@
   const localize = value => value.replace(/\d{4}-\d{2}-\d{2}/g, day => tools.dateLabel(day));
   const weekNote = (sem, saturday) => localize(query("week", sem, saturday));
   function summary(sem, today) {
-    if (!TERMS[sem]) return [];
+    if (!noticeFor(sem)) return [];
     return query("summary", sem, today).map(item => ({ ...item, detail: localize(item.detail) }));
   }
 
@@ -110,7 +113,7 @@
   }
 
   window.TermCalendar = Object.freeze({
-    KEY, saved, classDates, isClassDay, withClassDates, render,
+    KEY, saved, classDates, isClassDay, classTurn, withClassDates, render,
     weekNote, summary, rowsFor,
     getBackup: () => ({ terms: saved() }),
     restoreBackup: raw => isRecord(raw?.terms) && store(normalize(raw.terms)),

@@ -144,7 +144,7 @@ fn change_occurrence(mut draft: Draft, root: std.json.Cursor, sem: str, code: st
     let original = asked_date(action, "originalDate", "date of the existing class")?
     let wanted = if has(action, "originalStart") { asked_time(action, "originalStart", "original start time")? } else { "" }
     let matches = Vec.new<Occurrence>()
-    for entry in scheduled(root, original, root.bool_or("held", true)?)? {
+    for entry in scheduled(root, original, class_turn(root)?)? {
         if read_text(draft.routine[entry.value.row], "course") == code && (wanted.is_empty() || entry.start == wanted) { matches.push(entry.value.clone()) }
     }
     if matches.is_empty() {

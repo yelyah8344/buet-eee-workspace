@@ -43,7 +43,7 @@ test("App routine grid draws literal teachers, rooms, dated series, moved/extra 
     span: { first: 8, last: 9, overlaps: [], blocks: [] }, hasRoutine: false, courses: [], weekNote: "", nextIndex: null,
   });
   assert.equal(empty.dailyMain, true);
-  assert.equal(text(empty.grid[0]), "Add a screenshot of your routine below, or press a slot to add one class.");
+  assert.equal(text(empty.grid[0]), "Pick your routine above, press a slot to add a class, or scan a picture below.");
   const slot = empty.grid[1][2][1][2][0][2][1][2][0];
   assert.equal(slot[1].tabindex, undefined);
   assert.deepEqual(slot[1].do.click, ["add", start, "8"]);
@@ -166,8 +166,8 @@ test("RoutineScan draws literal courses, rooms, teachers, toolbar pills and empt
   });
   assert.equal(review.summary, special + " · 9 periods · 5 days · 0 classes found · 1 consultation skipped by default");
   assert.equal(text(review.semSwitch[0]), "Switch to " + special);
-  assert.equal(review.toolbar[2][1].class, "scan-pill active");
-  assert.equal(text(review.toolbar[3]), "Include Consultations (1)");
+  assert.equal(review.toolbar[1][1].class, "scan-pill active");
+  assert.equal(text(review.toolbar[2]), "Include Consultations (1)");
   const row = review.rows[0];
   assert.equal(row[1].class, "is-consult");
   assert.equal(row[2][1][2][0][1].value, special);
@@ -185,6 +185,19 @@ test("RoutineScan draws literal courses, rooms, teachers, toolbar pills and empt
   });
   assert.equal(empty.applyDisabled, true);
   assert.equal(empty.rows[0][2][0][1].colspan, "6");
+
+  // Two lab groups and no answer yet: nothing can be added until the student picks one.
+  const unasked = ask("routineScan", {
+    part: "review", entries: [{ course: "EEE 205", day: 1, start: "09:00", end: "09:50", checked: true }], courses: [], groups: ["B1", "B2"], activeGroup: "",
+    includeConsultations: false, periodCount: 9, dayRowCount: 5, detectedSemester: "", detectedLabel: "", activeSemester: "L1T1",
+  });
+  assert.deepEqual(unasked.toolbar.map(text), ["Which lab group are you in?", "B1", "B2"]);
+  assert.equal(unasked.applyText, "Choose your lab group first");
+  assert.equal(unasked.applyDisabled, true);
+  const apply = activeGroup => ask("routineScan", { part: "apply", count: 2, groups: ["B1", "B2"], activeGroup });
+  assert.deepEqual([apply("").disabled, apply("B1").disabled], [true, false]);
+  const shared = ask("routineScan", { part: "review", entries: [{ course: "EEE 208", day: 6, start: "14:30", end: "17:00", weeks: 2, checked: true }], courses: [], groups: ["B1", "B2"], activeGroup: "B1" });
+  assert.match(text(shared.rows[0]), /Every other week, from week 2/);
 });
 
 test("AccountSync draws sign-in, unlock, conflict and ready states without storing credentials", () => {

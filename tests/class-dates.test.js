@@ -41,11 +41,16 @@ test("L-2 T-2 starts with the notice dates: no weekly class before, after or in 
   assert.match(h.say("when is my next class?").answer, /2027|2 Jan|2027-01-02/);
 });
 
-test("a term without dates repeats every week as before", () => {
-  const h = student({ sem: "L3T1" });
-  assert.equal(h.dated(), null);
-  assert.deepEqual(["2020-01-04", "2026-12-26", "2035-01-06"].map(h.on), [["a"], ["a"], ["a"]]);
-  assert.equal(h.calendar.weekNote("L3T1", "2026-12-26"), "");
+test("every term follows the same BUET dates until the student changes them", () => {
+  for (const sem of ["L1T1", "L1T2", "L2T1", "L2T2", "L3T1", "L3T2", "L4T1", "L4T2"]) {
+    const h = student({ sem });
+    assert.deepEqual(h.dated(), NOTICE, sem);
+    assert.deepEqual(["2026-12-26", "2027-01-02", "2027-02-27", "2027-03-20", "2027-05-01"].map(h.on), [[], ["a"], [], ["a"], []], sem);
+    assert.equal(h.calendar.weekNote(sem, "2027-01-02"), "Class week 1 (tentative)");
+    assert.equal(h.calendar.summary(sem, "2027-01-02")[0].title, "Class week 1");
+  }
+  // Dates a student saved earlier, even for another year, still win.
+  assert.deepEqual(student({ sem: "L2T1", dates: { classes: ["2026-06-20", "2026-10-02"] } }).dated(), { start: "2026-06-20", end: "2026-10-02" });
 });
 
 test("dates can be set for any term, with or without a break, and bad ones are refused", () => {
@@ -57,26 +62,23 @@ test("dates can be set for any term, with or without a break, and bad ones are r
   const broken = set({ breakStart: "2027-08-01", breakEnd: "2027-08-14" }, plainTerm);
   assert.deepEqual(read(broken), { start: "2027-07-10", end: "2027-10-22", breakStart: "2027-08-01", breakEnd: "2027-08-14" });
   assert.deepEqual(read(set({ noBreak: true }, broken)), read(plainTerm));
-  assert.equal(read(set({ clear: true }, broken)), null);
+  assert.deepEqual(read(set({ clear: true }, broken)), NOTICE);
   assert.deepEqual(read(set({ noBreak: true }, {}, "L2T2"), "L2T2"), { start: NOTICE.start, end: NOTICE.end });
   assert.deepEqual(JSON.parse(JSON.stringify(set({ ...NOTICE }, {}, "L2T2"))), {}, "the notice dates are not stored");
-  for (const [change, message] of [[{ start: "2027-07-10" }, /both/], [{ start: "2027-07-10", end: "2027-07-01" }, /before the first/],
+  for (const [change, message] of [[{ start: "2027-07-10" }, /before the first/], [{ start: "2027-07-10", end: "2027-07-01" }, /before the first/],
     [{ start: "2027-07-10", end: "2029-07-01" }, /year/], [{ start: "2027-07-10", end: "2027-10-22", breakStart: "2027-08-01" }, /break/],
     [{ start: "2027-07-10", end: "2027-10-22", breakStart: "2027-07-01", breakEnd: "2027-07-20" }, /between/]]) assert.throws(() => set(change), message);
 });
 
-test("week notes for the student's own dates do not say tentative", () => {
+test("week notes count the student's own dates", () => {
   const { calendar } = student({ sem: "L3T1", dates: { classes1: ["2027-07-10", "2027-07-30"], break: ["2027-07-31", "2027-08-13"], classes2: ["2027-08-14", "2027-10-22"] } });
-  assert.match(calendar.weekNote("L3T1", "2027-07-03"), /^Classes start [^(]*$/);
-  assert.equal(calendar.weekNote("L3T1", "2027-07-10"), "Class week 1");
-  assert.equal(calendar.weekNote("L3T1", "2027-08-07"), "Break");
-  assert.equal(calendar.weekNote("L3T1", "2027-08-14"), "Class week 4");
-  assert.match(calendar.weekNote("L3T1", "2027-10-23"), /^Classes ended /);
-  assert.equal(calendar.summary("L3T1", "2027-07-10").length, 0);
+  assert.match(calendar.weekNote("L3T1", "2027-07-10"), /^Class week 1\b/);
+  assert.match(calendar.weekNote("L3T1", "2027-08-07"), /^Break\b/);
+  assert.match(calendar.weekNote("L3T1", "2027-08-14"), /^Class week 4\b/);
 });
 
 test("the Assistant sets class dates from plain words, and Undo puts the old ones back", () => {
-  const both = { start: "2027-01-02", end: "2027-04-30" }, pause = { breakStart: "2027-02-27", breakEnd: "2027-03-19" };
+  const both = NOTICE, pause = {}; // a break that is not mentioned stays
   for (const [text, want] of [
     ["classes start on 2 January and end on 30 April", both],
     ["Classes start on 2 january. They end on 30 april.", both],
@@ -87,7 +89,7 @@ test("the Assistant sets class dates from plain words, and Undo puts the old one
     ["clases strat on 2 jan and end on 30 april", both],
     ["classes start on 2 january, end on 30 april, with a break from 27 feb to 19 march", { ...both, ...pause }],
     ["classes start 2 jan and end 30 april, break starts 27 feb and classes resume on 20 march", { ...both, ...pause }],
-    ["classes are from 2 jan to 30 april with no break", both],
+    ["classes are from 2 jan to 30 april with no break", { start: NOTICE.start, end: NOTICE.end }],
   ]) {
     const h = student({ sem: "L3T1" });
     h.run(text);
@@ -111,13 +113,11 @@ test("the Assistant sets class dates from plain words, and Undo puts the old one
   }
   const h = student({ sem: "L3T1", dates: { classes: ["2027-01-02", "2027-04-30"] } });
   h.run("clear the class dates");
-  assert.equal(h.dated(), null);
+  assert.deepEqual(h.dated(), NOTICE);
 });
 
 test("a missing date is asked for, and the answer finishes the change", () => {
-  const h = student({ sem: "L3T1" });
-  assert.match(h.say("classes start on 2 january").ask, /When do classes end/);
-  h.run("30 april");
+  const h = student({ sem: "L3T1", dates: { classes: ["2027-01-02", "2027-04-30"] } });
   assert.deepEqual(h.dated(), { start: "2027-01-02", end: "2027-04-30" });
   assert.match(h.say("there is a break from 27 feb").ask, /When does the break end/);
   h.run("19 march");
@@ -127,7 +127,7 @@ test("a missing date is asked for, and the answer finishes the change", () => {
 
 test("questions about the dates are answered, and other requests are left alone", () => {
   assert.match(student().say("when do classes start?").answer, /2027-01-02 to 2027-04-30, with a break/);
-  assert.match(student({ sem: "L3T1" }).say("when do classes end?").answer, /No class dates/);
+  assert.match(student({ sem: "L3T1" }).say("when do classes end?").answer, /2027-04-30/);
   const h = student();
   for (const text of ["cancel tomorrow's 205 class", "add a class for 205 on sunday at 11", "term finals start on 29 may", "remove classes",
     "eee 205 class starts at 10 tomorrow", "course registration starts on 2 january", "classes do not start on 2 january",
@@ -181,4 +181,43 @@ test("assistant horizon reports unsliced counts and respects the exact class sta
   assert.equal(start.deadlineCount, 18);
   assert.equal(start.deadlines.length, 15);
   assert.equal(query("2027-01-02T09:00:00.001").nextClass.date, "2027-01-09");
+});
+
+test("labs shared by two groups alternate, and the break does not change whose turn it is", () => {
+  const lab = (id, day, weeks) => ({ id, course: "EEE 208", day, start: "14:30", end: "17:00", place: "", weeks });
+  // B1 in a routine with EEE 208 (H) as B2/B1 on Saturday and EEE 208 (S) as B1/B2 on Wednesday.
+  const routine = [lab("h", 6, 2), lab("s", 3, 1), lab("all", 6, 0)];
+  const s = student({ routine });
+  const dates = (first, count) => Array.from({ length: count }, (_, i) => s.window.PlannerTools.shiftDate(first, i * 7));
+  const kept = (id, days) => days.filter(day => s.on(day).includes(id));
+  // Saturdays 1 to 8 end on February 20. Number 9 is March 20, after the break.
+  assert.deepEqual(kept("h", dates("2027-01-02", 18)),
+    ["2027-01-09", "2027-01-23", "2027-02-06", "2027-02-20", "2027-03-27", "2027-04-10", "2027-04-24"]);
+  assert.deepEqual(kept("s", dates("2027-01-06", 12)),
+    ["2027-01-06", "2027-01-20", "2027-02-03", "2027-02-17", "2027-03-24"]);
+  assert.equal(kept("all", dates("2027-01-02", 18)).length, 14);
+  // The exported calendar skips the same days.
+  const [event] = JSON.parse(JSON.stringify(s.window.CalendarSync.buildGoogleEvents({ sem: "L2T2", routine: [routine[0]], changes: [], events: [],
+    classDates: s.window.TermCalendar.classDates("L2T2") })));
+  const gone = event.recurrence.slice(1).map(line => line.match(/:(\d{8})T/)[1]);
+  assert.deepEqual(gone, dates("2027-01-02", 17).filter(day => !s.on(day).includes("h")).map(day => day.replaceAll("-", "")));
+  const other = student({ sem: "L4T1", routine });
+  assert.ok(!other.on("2027-01-02").includes("h") && other.on("2027-01-09").includes("h"));
+});
+
+test("each section has exactly one of the hardware or software lab in every week, in either order", () => {
+  // Section B: hardware on Saturday as B2/B1, software on Wednesday as B1/B2. Section C: C2/C1 and C1/C2 the other way round.
+  const pair = (hw, sw) => [
+    { id: "h", course: "EEE 208", day: 6, start: "14:30", end: "17:00", place: "", weeks: hw },
+    { id: "s", course: "EEE 208", day: 3, start: "14:30", end: "17:00", place: "", weeks: sw },
+  ];
+  const weekStarts = ["2027-01-02", "2027-01-09", "2027-01-16", "2027-01-23", "2027-01-30", "2027-02-06", "2027-02-13", "2027-02-20", "2027-03-20", "2027-03-27"];
+  const counts = (routine, sem) => weekStarts.map(sat => {
+    const s = student({ sem, routine });
+    const days = [0, 1, 2, 3, 4, 5, 6].map(i => s.window.PlannerTools.shiftDate(sat, i));
+    return days.flatMap(day => s.on(day)).filter(id => id === "h" || id === "s").length;
+  });
+  for (const [routine, label] of [[pair(2, 1), "B2/B1 hardware, B1/B2 software"], [pair(1, 2), "B1/B2 hardware, B2/B1 software"]]) {
+    for (const sem of ["L2T2", "L3T1"]) assert.deepEqual(counts(routine, sem), weekStarts.map(() => 1), label + " " + sem);
+  }
 });

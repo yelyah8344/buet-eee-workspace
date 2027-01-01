@@ -184,6 +184,8 @@ fn batch_routine(input: [u8]) -> RoutineBatch fails { std.json.Bad } {
         row.push("end", text(read_text(item, "end")))
         row.push("place", text(read_text(item, "place")))
         if has(item, "teacher") { row.push("teacher", text(read_text(item, "teacher"))) }
+        let weeks = read_int(item, "weeks") ?? 0
+        if weeks == 1 || weeks == 2 { row.push("weeks", std.json.Value.from_i64(weeks)) }
         next.push(row.finish())
         added += 1
     }

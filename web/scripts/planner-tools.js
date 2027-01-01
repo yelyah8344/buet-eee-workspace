@@ -76,8 +76,8 @@
   });
 
   function occurrenceList(routine, sem, date, allChanges = state.changes, dates) {
-    const held = !window.TermCalendar || window.TermCalendar.isClassDay(sem, date, dates);
-    const plan = core.records(core.routine_occurrences, { routine, sem, date, changes: allChanges, held });
+    const turn = window.TermCalendar ? window.TermCalendar.classTurn(sem, date, dates) : -1;
+    const plan = core.records(core.routine_occurrences, { routine, sem, date, changes: allChanges, turn });
     return expandSchedule(plan, routine, date, allChanges);
   }
 

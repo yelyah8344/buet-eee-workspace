@@ -50,8 +50,8 @@ test("a corrected break in the middle of a week shows both and keeps the count",
   assert.equal(note("2027-03-13", calendar), "Class week 9, Break (tentative)");
 });
 
-test("terms without known dates show nothing", () => {
-  for (const sem of ["L2T1", "L3T1", "", undefined]) {
+test("an unknown term shows nothing", () => {
+  for (const sem of ["L5T1", "", undefined]) {
     assert.deepEqual(plain(TermCalendar.summary(sem, "2027-01-02")), []);
     assert.equal(TermCalendar.weekNote(sem, "2027-01-02"), "");
   }
@@ -112,7 +112,7 @@ test("Blood accepts a full leap-year range and preserves other corrections on cl
   }), /year/);
 });
 
-test("one date editor saves a notice row and an unpublished term through the same dialog", () => {
+test("one date editor saves the dates of two terms through the same dialog", () => {
   const dialog = { showModal() {}, close() {}, querySelector() { return null; } };
   const list = {};
   let choose, editor;
@@ -136,8 +136,8 @@ test("one date editor saves a notice row and an unpublished term through the sam
   };
   press("L2T2", "finals", { "finals-start": "2027-06-01", "finals-end": "2027-06-19" });
   press("L2T2", "break", { "break-start": "2027-02-26", "break-end": "2027-03-20" });
-  press("L3T1", "start", { start: "2027-07-10", end: "2027-11-30", breakStart: "", breakEnd: "" });
+  press("L3T1", "break", { "break-start": "2027-02-25", "break-end": "2027-03-19" });
   assert.equal(calendar.classDates("L2T2").breakStart, "2027-02-26");
-  assert.equal(calendar.classDates("L3T1").start, "2027-07-10");
+  assert.equal(calendar.classDates("L3T1").breakStart, "2027-02-25");
   assert.deepEqual(plain(calendar.saved().L2T2.finals), ["2027-06-01", "2027-06-19"]);
 });

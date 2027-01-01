@@ -240,7 +240,7 @@ fn week_page(root: std.json.Value) -> str {
         }
     }
     let note = read_text(root, "note")
-    let grid = tree("div", [attr("class", if upright && width > 0.0 { "week-board-grid is-upright" } else { "week-board-grid" }), if width > 0.0 { attr("style", "height:${px(m[4])}") } else { "" }].to_vec(), kids)
+    let grid = tree("div", [attr("class", "week-board-grid"), if width > 0.0 { attr("style", "height:${px(m[4])};width:${px(m[0] + (last - first) * m[3])}") } else { "" }].to_vec(), kids)
     let parts = [tree("p", [attr("class", "week-board-term"), flag("hidden", note.is_empty())].to_vec(), [quoted(note)].to_vec()),
         tree("div", [attr("class", "week-board-scene"), attr("role", "group"), attr("aria-label", "This week's classes")].to_vec(), [grid].to_vec()),
         week_detail(root, days[at], if found { id.clone() } else { "" })].to_vec()
@@ -277,6 +277,7 @@ fn screen_answer(input: [u8]) -> str fails { std.json.Bad } {
         "app" => app_page(root),
         "plannerTools" => pt_page(root),
         "routineScan" => rs_page(root),
+        "routinePicker" => picker_page(root),
         "accountSync" => acs_page(root),
         "academicLibrary" => alib_page(root),
         "engineeringResult" => er_result(root),

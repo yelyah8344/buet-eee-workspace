@@ -3,6 +3,13 @@ namespace planner
 fn tui_plural(n: i64, unit: str) -> str { "$n $unit${if n == 1 { "" } else { "s" }}" }
 fn tui_money(t: std.json.Value) -> str { grouped_amount(number_words(amount_at(t, "amount"))) }
 
+// What the payment for `days` days comes to: the fixed amount, or days x rate for a per-day tuition.
+fn tui_pay(t: std.json.Value, days: i64) -> str {
+    let billing = read_text(t, "billing")
+    if billing != "day" && billing != "month" { return tui_money(t) }
+    grouped_amount(day_total(amount_at(t, "amount"), days))
+}
+
 fn tui_dates(t: std.json.Value, key: str) -> Vec<str> {
     let dates = none_yet()
     for d in value_list(t, key) { dates.push(d.as_str() ?? "") }
@@ -97,15 +104,21 @@ fn tui_card(t: std.json.Value, today: str, fresh: str) -> str {
     let title = [quoted(read_text(t, "name"))].to_vec()
     let subject = read_text(t, "subject")
     if !subject.is_empty() { title.push(worded("span", "tuition-subject", " $subject")) }
-    let header = boxed("div", "tuition-header", [boxed("h3", "tuition-title", title), worded("span", "tuition-count", "$done / $cycle")].to_vec())
-    let line = if left > 0 { "${tui_plural(left, "day")} left until ৳${tui_money(t)}." }
-        else { "Cycle complete. ৳${tui_money(t)} is due${if left == 0 { "." } else { ", and ${tui_plural(-left, "day")} ${if left == -1 { "counts" } else { "count" }} toward the next cycle." }}" }
+    let month = read_text(t, "billing") == "month"
+    let closed = if month { closed_count(current.clone(), today) } else { 0 }
+    let header = boxed("div", "tuition-header", [boxed("h3", "tuition-title", title), worded("span", "tuition-count", if month { "$done taught" } else { "$done / $cycle" })].to_vec())
+    let per_day = read_text(t, "billing") == "day"
+    let line = if month && closed > 0 { "${tui_plural(closed, "day")} before this month come to ৳${tui_pay(t, closed)}. ${tui_plural(done - closed, "day")} this month." }
+        else if month { "${tui_plural(done, "day")} taught this month, ৳${tui_pay(t, done)} so far." }
+        else if left > 0 && per_day { "${tui_plural(done, "day")} taught, ৳${tui_pay(t, done)} so far. ${tui_plural(left, "day")} to go." }
+        else if left > 0 { "${tui_plural(left, "day")} left until ৳${tui_money(t)}." }
+        else { "Cycle complete. ৳${tui_pay(t, cycle)} is due${if left == 0 { "." } else { ", and ${tui_plural(-left, "day")} ${if left == -1 { "counts" } else { "count" }} toward the next cycle." }}" }
     let actions = none_yet()
-    if left <= 0 { actions.push(tui_button(t, "tuition-pay-btn is-due", "Mark paid", "pay", "", false)) }
+    if (month && closed > 0) || (!month && left <= 0) { actions.push(tui_button(t, "tuition-pay-btn is-due", "Mark paid", "pay", "", false)) }
     let (settled, logged) = (paid.contains(today), current.contains(today))
     actions.push(tui_button(t, if !settled && !logged && left > 0 { "tuition-log daily-main" } else { "tuition-log" },
         if settled { "Today is paid for" } else if logged { "Undo today" } else { "Log today" }, "log", today, settled))
-    if left > 0 && done > 0 { actions.push(tui_button(t, "tuition-pay-btn", "Settle early", "pay", "", false)) }
+    if !month && left > 0 && done > 0 { actions.push(tui_button(t, "tuition-pay-btn", "Settle early", "pay", "", false)) }
     actions.push(tui_button(t, "tuition-edit-btn", "Edit", "edit", "", false))
     actions.push(tui_button(t, "tuition-remove-btn", "Remove", "remove", "", false))
     let calendar = tui_panel(t, "calendar", "Mark other days", tui_calendar(t, today, current, paid))
@@ -120,7 +133,7 @@ fn tui_page(root: std.json.Value) -> str {
     for t in value_list(root, "list") {
         if !overview { rows.push(tui_card(t, read_text(root, "today"), read_text(root, "fresh"))); continue }
         let (done, cycle) = (value_list(t, "currentDates").len().to_i64(), amount_at(t, "cycleDays").to_i64())
-        let kids = [quoted("${read_text(t, "name")} — $done/$cycle days (৳${tui_money(t)})")].to_vec()
+        let kids = [quoted("${read_text(t, "name")} — $done/$cycle days (৳${tui_pay(t, done)})")].to_vec()
         if done >= cycle { kids.push(quoted(" ")); kids.push(worded("span", "badge badge-exam", "Payment Due")) }
         rows.push(boxed("li", "ov-tuition-item", kids))
     }

@@ -188,6 +188,20 @@ fn teaching_day(rows: Vec<Period>, date: str) -> bool {
     !known
 }
 
+// Which meeting of its weekday this date is, skipping the break: 0 when no class is held, -1 without class dates.
+fn teaching_turn(rows: Vec<Period>, date: str) -> i32 {
+    if !teaching_day(rows, date) { return 0 }
+    let day = day_number(date)
+    let count: i32 = 0
+    for row in rows {
+        if !is_teaching(row) { continue }
+        let first = day_number(row.start)
+        let last = std.num.min(day_number(row.end), day)
+        if first <= last { count += (day - first) / 7 - (day - last + 6) / 7 + 1 }
+    }
+    if count == 0 { -1 } else { count }
+}
+
 fn overlaps_week(row: Period, saturday: i32) -> bool {
     day_number(row.start) <= saturday + 4 && day_number(row.end) >= saturday
 }
@@ -213,6 +227,7 @@ fn calendar_action(input: [u8]) -> str fails { std.json.Bad } {
     match field_text(root, "op") {
         "edit" => apply_dates(root, rows)?,
         "day" => std.json.encode(teaching_day(rows, date)),
+        "turn" => std.json.encode(teaching_turn(rows, date)),
         "bounds" => {
             let bounds = class_bounds(rows)
             if bounds.is_empty() { "null" } else { std.json.encode(bounds) }

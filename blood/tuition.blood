@@ -83,6 +83,53 @@ pub fn toggle_date(input: [u8], mut output: [u8]) -> u32 {
     write_json(std.json.encode(changed), mut output)
 }
 
+// Per-day tuitions owe days x rate, summed in paisa so float error never shows (33.3 x 3 is 99.90, not 99.89999).
+fn day_total(rate: f64, days: i64) -> str {
+    let paisa = std.f64.floor(rate * 100.0 + 0.5) * days.to_f64()
+    let whole = std.f64.floor(paisa / 100.0)
+    let cents = (paisa - whole * 100.0).to_i32()
+    if cents == 0 { number_words(whole) } else { "${number_words(whole)}.${two_digits(cents)}" }
+}
+
+// What one payment is for: a per-cycle tuition's amount, or days x rate for a per-day tuition.
+// Days past the cycle carry over, so they are not part of the payment.
+fn due_text(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    let cycle = row.i64_or("cycle", 0)?
+    let count = row.i64_or("count", 0)?
+    let days = if cycle > 0 && cycle < count { cycle } else { count }
+    let billing = field_text(row, "billing")
+    if billing == "day" || billing == "month" { day_total(row.f64_or("rate", 0.0)?, days) } else { field_text(row, "amount") }
+}
+
+// Month-day basis: the days taught before this month are paid at month end; the count then starts again.
+fn closed_count(dates: Vec<str>, today: str) -> i64 {
+    let start = "${today[0..7]}-01"
+    let n: i64 = 0
+    for d in dates { if d < start { n += 1 } }
+    n
+}
+
+fn closed_amount(input: [u8]) -> i64 fails { std.json.Bad } {
+    let root = std.json.Cursor.new(input)
+    closed_count(root.field("current")?.decode<Vec<str>>()?, field_text(root, "today"))
+}
+
+@export("tuition_closed")
+pub fn tuition_closed(input: [u8], mut output: [u8]) -> u32 {
+    let result = closed_amount(input) ?? 0
+    write_json(std.json.encode(result), mut output)
+}
+
+@export("tuition_due")
+pub fn tuition_due(input: [u8], mut output: [u8]) -> u32 {
+    let result = due_amount(input) ?? "0"
+    write_json(std.json.encode(result), mut output)
+}
+
+fn due_amount(input: [u8]) -> str fails { std.json.Bad } {
+    due_text(std.json.Cursor.new(input))?
+}
+
 fn payment_headline(input: [u8]) -> str fails { std.json.Bad } {
     let rows = std.json.Cursor.new(input)
     let due: u64 = 0
@@ -92,12 +139,13 @@ fn payment_headline(input: [u8]) -> str fails { std.json.Bad } {
     loop {
         let .Some(row) = rows.next_elem()? else { break }
         let name = field_text(row, "name")
+        let month = field_text(row, "billing") == "month"
         let remaining = row.i64_or("cycle", 0)? - row.i64_or("count", 0)?
-        if remaining <= 0 {
+        if (month && row.i64_or("count", 0)? > 0) || (!month && remaining <= 0) {
             due += 1
-            let amount = grouped_amount(field_text(row, "amount"))
+            let amount = grouped_amount(due_text(row)?)
             single = "$name owes you ৳$amount."
-        } else if remaining < closest {
+        } else if !month && remaining < closest {
             next = name
             closest = remaining
         }
@@ -154,6 +202,14 @@ pub fn tuition_form(named: bool, amount: f64, cycle: f64) -> i32 {
     else if !std.f64.is_finite(amount) || amount < 0.0 { 2 }
     else if !std.f64.is_finite(cycle) || cycle < 1.0 || cycle != std.f64.floor(cycle) { 3 }
     else { 0 }
+}
+
+test "per-day tuitions owe days times rate, exact to the paisa" {
+    assert day_total(250.0, 12) == "3000"
+    assert day_total(33.3, 3) == "99.90"
+    assert day_total(33.33, 3) == "99.99"
+    assert day_total(0.5, 3) == "1.50"
+    assert day_total(100.0, 0) == "0"
 }
 
 test "payments take the earliest dates and leave the surplus" {

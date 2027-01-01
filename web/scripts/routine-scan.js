@@ -172,25 +172,42 @@
   }
 
   var currentScanResult = null;
-  var activeGroupFilter = "ALL";
+  var activeGroupFilter = ""; // empty until the student picks a lab group
   var includeConsultations = false;
 
-  function setScanStatus(msg, isErr) {
+  function setScanStatus(msg, isErr, details) {
     var el = document.getElementById("scan-status");
     if (!el) return;
     el.textContent = msg || "";
     el.className = isErr ? "scan-status error" : "scan-status";
+    if (!details) return;
+    // Only the reader's error and phone details, never planner data, so a failure can be reported.
+    var box = document.createElement("details");
+    var summary = document.createElement("summary");
+    summary.textContent = "Details";
+    var pre = document.createElement("pre");
+    pre.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;";
+    pre.textContent = details;
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "scan-paste-btn";
+    copy.textContent = "Copy details";
+    copy.addEventListener("click", function () {
+      navigator.clipboard.writeText(details).then(function () { copy.textContent = "Copied"; },
+        function () { copy.textContent = "Could not copy"; });
+    });
+    box.append(summary, pre, copy);
+    el.append(box);
   }
 
   function applyFiltersToEntries() {
     if (!currentScanResult) return;
     currentScanResult.entries.forEach(function (e) {
+      // "C2/C1": C2 has the lab in the first week, C1 in the second, and so on.
+      var turns = (e.subgroup || "").split("/");
+      e.weeks = turns.length === 2 ? turns.indexOf(activeGroupFilter) + 1 : 0;
       if (e.isConsultation && !includeConsultations) {
         e.checked = false;
-        return;
-      }
-      if (activeGroupFilter === "ALL") {
-        e.checked = !e.isConsultation || includeConsultations;
         return;
       }
       if (!e.subgroup) {
@@ -206,7 +223,7 @@
     var btn = document.getElementById("scan-apply-btn");
     if (!btn || !currentScanResult) return;
     var count = currentScanResult.entries.filter(function (e) { return e.checked; }).length;
-    var state = rsAsk("apply", { count: count });
+    var state = rsAsk("apply", { count: count, groups: currentScanResult.groups, activeGroup: activeGroupFilter });
     btn.textContent = state.text;
     btn.disabled = state.disabled;
   }
@@ -312,13 +329,14 @@
       var known = hook ? hook.getActiveCourses() : [];
       var result = await scanRoutineImageFile(file, known);
       currentScanResult = result;
-      activeGroupFilter = "ALL";
+      activeGroupFilter = "";
       includeConsultations = false;
       applyFiltersToEntries();
       renderScanReview();
+      document.getElementById("scan-review-card").scrollIntoView({ block: "start" });
       setScanStatus(rsMsg("scanComplete"), false);
     } catch (err) {
-      setScanStatus(err && err.message ? err.message : String(err), true);
+      setScanStatus(err && err.message ? err.message : String(err), true, err && err.details);
     }
   }
 

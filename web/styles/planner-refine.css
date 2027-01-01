@@ -1514,3 +1514,5 @@ html.hbr-open { overflow: hidden; }
 #ai-setup ul, #ai-setup p { margin: 10px 0; }
 #ai-setup h4 { margin: 14px 0 6px; }
 @media (max-width: 700px) { :root:root .ai-box { bottom: calc(64px + env(safe-area-inset-bottom)); } } /* above the phone menu */
+
+:root:root #tuition-form .field-hint { font-size: .82rem; color: #64748b; margin: 2px 0 10px; }

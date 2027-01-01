@@ -1825,5 +1825,6 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 [data-engineering-panel=math] [hidden] { display: none !important; }
 
 /* Routine switch notice and subsection question */
-.routine-switch-notice { position: fixed; left: 12px; right: 12px; bottom: 84px; max-height: 60vh; overflow: auto; z-index: 50; display: grid; gap: 8px; padding: 14px; background: var(--surface-1, #fbf7ee); border: 1px solid var(--border, #ae9d79); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.routine-switch-notice { position: fixed; left: calc(var(--rail) + 12px); right: 12px; bottom: calc(84px + env(safe-area-inset-bottom)); max-width: 640px; max-height: 60vh; overflow: auto; z-index: 9500; display: grid; gap: 8px; padding: 14px; font: 1rem var(--font-body); color: var(--c-ink); background: var(--c-surface); border: 1px solid var(--c-ink); border-radius: 2px; box-shadow: 0 12px 30px rgba(20,14,12,.25); }
+.routine-switch-notice button { min-height: 40px; padding: 0 14px; font: 650 .95rem var(--font-body); color: var(--c-ink); background: var(--c-bg, #f4ecdb); border: 1px solid var(--c-ink); border-radius: 2px; cursor: pointer; text-align: center; }
 .routine-switch-notice p { margin: 0; font-weight: 600; }

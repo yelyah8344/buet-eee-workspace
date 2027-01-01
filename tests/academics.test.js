@@ -5,6 +5,72 @@ const { boot, stub } = require("./harness");
 
 const scripts = ["bsd-store.js", "handbooks-manifest.js", "planner-tools.js", "sessional.js", "app.js", "cgpa.js", "term-final-practice.js", "academics.js"];
 
+function makeDom() {
+  const makeNode = (tag = "div") => {
+    const node = {
+      localName: tag.toLowerCase(),
+      tagName: tag.toUpperCase(),
+      parentNode: null,
+      children: [],
+      childNodes: [],
+      attrs: {},
+      style: { setProperty() {}, cssText: "" },
+      dataset: {},
+      classList: { add() {}, remove() {} },
+      listeners: {},
+      get textContent() {
+        return this.childNodes.map(c => c.nodeType === 3 ? c.data : c.textContent).join("");
+      },
+      set textContent(v) {
+        this.childNodes = v === "" || v == null ? [] : [{ nodeType: 3, data: String(v), parentNode: this }];
+        this.children = [];
+      },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null; },
+      append(...items) {
+        for (const item of items) {
+          item.parentNode = this;
+          this.childNodes.push(item);
+          if (item.nodeType !== 3) this.children.push(item);
+        }
+      },
+      replaceChildren(...items) {
+        this.childNodes = [];
+        this.children = [];
+        this.append(...items);
+      },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const p = this.parentNode;
+        const i = p.childNodes.indexOf(this);
+        if (i >= 0) { next.parentNode = p; p.childNodes[i] = next; }
+        const ci = p.children.indexOf(this);
+        if (ci >= 0 && next.nodeType !== 3) p.children[ci] = next;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const p = this.parentNode;
+        const i = p.childNodes.indexOf(this);
+        if (i >= 0) p.childNodes.splice(i, 1);
+        const ci = p.children.indexOf(this);
+        if (ci >= 0) p.children.splice(ci, 1);
+      },
+      setAttribute(name, value) { this.attrs[name] = value; if (name === "class") this.className = value; },
+      removeAttribute(name) { delete this.attrs[name]; },
+      addEventListener(type, run) { (this.listeners[type] ||= []).push(run); },
+      click() {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        for (const cur of path) {
+          for (const fn of cur.listeners.click || []) fn({ type: "click", target: this, currentTarget: cur, composedPath: () => path });
+        }
+      },
+    };
+    return node;
+  };
+  const makeText = data => ({ nodeType: 3, data: String(data), parentNode: null, remove() {}, replaceWith() {} });
+  return { makeNode, makeText };
+}
+
 test("question counts group the same valid entries shown in Term Final Practice", () => {
   const { window } = boot({ scripts });
   window.BUET_TERM_FINALS = { L2T2: { "EEE 207": { chapters: [
@@ -31,14 +97,14 @@ test("a lab course opens its own sheets, and one without sheets opens its notes"
     scripts: ["bsd-store.js", "handbooks-manifest.js", "planner-tools.js", "sessional.js", "app.js", "cgpa.js",
       "study-catalog.js", "study.js", "term-final-practice.js", "lab-sheets.js", "academics.js"],
   });
-  const node = () => ({ children: [], style: { setProperty() {} }, dataset: {}, classList: { add() {} },
-    append(...items) { this.children.push(...items); }, setAttribute() {}, addEventListener(type, run) { this[type] = run; } });
+  const { makeNode, makeText } = makeDom();
   const nodes = {};
   window.document.getElementById = id => nodes[id] ||= stub();
-  window.document.createElement = node;
-  let rows = [];
-  nodes["academics-courses"] = { replaceChildren: (...items) => { rows = items; } };
+  window.document.createElement = makeNode;
+  window.document.createTextNode = makeText;
+  nodes["academics-courses"] = makeNode("ul");
   window.document.dispatchEvent({ type: "planner:view", detail: "academics" });
+  const rows = nodes["academics-courses"].children;
   const main = code => rows.map(row => row.children[0]).find(button => button.children[0].textContent === code);
 
   let opened;
@@ -58,18 +124,15 @@ test("the combined HUM row opens the HUM 277 topics, handbook and questions, and
     scripts: ["bsd-store.js", "handbooks-manifest.js", "planner-tools.js", "sessional.js", "app.js", "cgpa.js",
       "study-catalog.js", "study.js", "term-finals-index.js", "term-final-practice.js", "academics.js"],
   });
+  const { makeNode, makeText } = makeDom();
   const nodes = {};
   window.document.getElementById = id => nodes[id] ||= stub();
-  window.document.createElement = () => ({
-    children: [], style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {} },
-    append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; },
-    setAttribute() {}, addEventListener(type, run) { this[type] = run; },
-  });
-  let rows = [];
-  window.document.getElementById("academics-courses").replaceChildren = (...items) => { rows = items; };
+  window.document.createElement = makeNode;
+  window.document.createTextNode = makeText;
+  nodes["academics-courses"] = makeNode("ul");
   window.document.dispatchEvent({ type: "planner:view", detail: "academics" });
 
-  const row = rows.find(item => item.children[0].children[0].textContent === "HUM 127/277/137");
+  const row = nodes["academics-courses"].children.find(item => item.children[0].children[0].textContent === "HUM 127/277/137");
   const [main, more] = row.children;
   const topics = window.BUET_STUDY.L1T2.find(c => c.code === "HUM 277").topics.length;
   assert.equal(main.children[2].textContent, "0 of " + topics + " topics done");

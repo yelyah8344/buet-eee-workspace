@@ -1,0 +1,241 @@
+namespace planner
+
+// Numeric Lab subplots share the planner canvas command stream and the
+// same axis limits and tick rules as the numeric pages tool.
+struct NcSeries { kind: str, spec: str, color: str, xs: Vec<f64>, ys: Vec<f64> }
+struct NcScale { low: f64, high: f64, start: f64, end: f64, ticks: Vec<f64>, log: bool }
+
+fn nc_first(spec: str, chars: str) -> str {
+    for i in 0..spec.len() {
+        if spec.byte(i) >= 128 { continue }
+        let c = spec[i..(i + 1)].clone()
+        if chars.contains(c) { return c }
+    }
+    ""
+}
+
+fn nc_color(spec: str, i: u64, dark: bool) -> str {
+    let light = ["#0072bd", "#d95319", "#edb120", "#7e2f8e", "#77ac30", "#4dbeee", "#a2142f"]
+    let night = ["#268cdd", "#f56729", "#ffd04a", "#b678ff", "#8fce3f", "#4dbeee", "#ff6482"]
+    match nc_first(spec, "rbkmgcyw") {
+        "r" => if dark { "#ef8391" } else { "#c04550" },
+        "b" => if dark { "#79b8f0" } else { "#3778b9" },
+        "g" => if dark { "#6cba9b" } else { "#358468" },
+        "k" => if dark { "#b7b2ac" } else { "#555555" },
+        "m" => if dark { "#db91cb" } else { "#ac559b" },
+        "c" => if dark { "#69becd" } else { "#28869a" },
+        "y" => if dark { "#e2b76a" } else { "#9e761f" },
+        "w" => if dark { "#e5dfd8" } else { "#aaaaaa" },
+        _ => if dark { night[i % 7].clone() } else { light[i % 7].clone() }
+    }
+}
+
+fn nc_values(values: Vec<std.json.Value>, log: bool) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    for v in values {
+        let x = v.as_f64() ?? std.f64.NAN
+        out.push(if log { std.f64.log10(x) } else { x })
+    }
+    out
+}
+
+fn nc_scale(limits: Vec<std.json.Value>, low: f64, high: f64, start: f64, end: f64, log: bool, spacing: f64) -> NcScale {
+    let count = std.f64.min(8.0, std.f64.max(2.0, std.f64.floor(std.f64.abs(end - start) / spacing)))
+    let args = [flag("log", log), er_field("count", number_words(count))].to_vec()
+    let params = args.clone()
+    params.push(er_field("limits", numbers_json(nc_values(limits, log))))
+    if std.f64.is_finite(low) { params.push(er_field("low", number_words(low))) }
+    if std.f64.is_finite(high) { params.push(er_field("high", number_words(high))) }
+    let (a, b) = pl_pair(er_parse(axis_range(er_parse(er_object(params)))))
+    args.push(er_field("min", number_words(a)))
+    args.push(er_field("max", number_words(b)))
+    let ticks = nc_values(list_items(er_parse(axis_ticks(er_parse(er_object(args))))), false)
+    NcScale { low: a, high: b, start, end, ticks, log }
+}
+fn nc_pos(axis: NcScale, v: f64) -> f64 { axis.start + (v - axis.low) / (axis.high - axis.low) * (axis.end - axis.start) }
+fn nc_label(t: f64, log: bool) -> str {
+    let n = if log { std.f64.pow(10.0, t) } else { t }
+    if std.f64.is_finite(n) { number_words(significant(n, 4)) } else { number_words(n) }
+}
+fn nc_axes(mut p: PlPen, axis: std.json.Value, x: NcScale, y: NcScale) {
+    let (ink, line) = (p.ink.clone(), p.grid.clone())
+    let (left, right, top, bottom) = (x.start, x.end, y.end, y.start)
+    let grid = true_flag(axis, "grid")
+    pl_set(mut p, "fillStyle", ink)
+    pl_set(mut p, "textAlign", "center")
+    pl_op(mut p, "save")
+    pl_set(mut p, "font", "bold 12px system-ui")
+    pl_fit_text(mut p, read_text(axis, "title"), (left + right) / 2.0, top - 10.0, right - left)
+    pl_xy(mut p, "translate", left - 54.0, (top + bottom) / 2.0)
+    pl_num(mut p, "rotate", -std.f64.PI / 2.0)
+    pl_set(mut p, "font", "12px system-ui")
+    pl_fit_text(mut p, read_text(axis, "ylabel"), 0.0, 0.0, bottom - top)
+    pl_op(mut p, "restore")
+    pl_fit_text(mut p, read_text(axis, "xlabel"), (left + right) / 2.0, bottom + 34.0, right - left)
+    pl_set(mut p, "strokeStyle", line)
+    for tick in x.ticks {
+        let u = nc_pos(x, tick)
+        if grid { pl_line(mut p, u, top, u, bottom) }
+        pl_set(mut p, "strokeStyle", ink)
+        pl_line(mut p, u, bottom, u, bottom - 5.0)
+        pl_line(mut p, u, top, u, top + 5.0)
+        pl_set(mut p, "strokeStyle", line)
+        pl_set(mut p, "textAlign", if u < left + 12.0 { "left" } else if u > right - 12.0 { "right" } else { "center" })
+        pl_text(mut p, nc_label(tick, x.log), u, bottom + 16.0)
+    }
+    for tick in y.ticks {
+        let v = nc_pos(y, tick)
+        if grid { pl_line(mut p, left, v, right, v) }
+        pl_set(mut p, "strokeStyle", ink)
+        pl_line(mut p, left, v, left + 5.0, v)
+        pl_line(mut p, right, v, right - 5.0, v)
+        pl_set(mut p, "strokeStyle", line)
+        pl_set(mut p, "textAlign", "right")
+        pl_fit_text(mut p, nc_label(tick, y.log), left - 5.0, v + 4.0, 44.0)
+    }
+    pl_set(mut p, "strokeStyle", ink)
+    pl_rect(mut p, "strokeRect", left, top, right - left, bottom - top)
+}
+
+fn nc_series(mut p: PlPen, s: NcSeries, x: NcScale, y: NcScale) {
+    let marker = nc_first(s.spec, "o.+x*s^dv")
+    let dash = if s.spec.contains("--") { "[6,4]" } else if s.spec.contains(":") { "[2,4]" } else { "[]" }
+    let connect = marker.is_empty() || s.spec.contains("-") || s.spec.contains(":")
+    pl_set(mut p, "fillStyle", s.color)
+    pl_set(mut p, "strokeStyle", s.color)
+    pl_num(mut p, "lineWidth", 1.6)
+    pl_dash(mut p, dash)
+    pl_op(mut p, "beginPath")
+    let previous = false
+    let zero = nc_pos(y, std.f64.max(y.low, std.f64.min(y.high, 0.0)))
+    for i in 0..s.xs.len() {
+        if i >= s.ys.len() || !pl_valid(s.xs[i], s.ys[i]) { previous = false; continue }
+        let (a, b) = (nc_pos(x, s.xs[i]), nc_pos(y, s.ys[i]))
+        if s.kind == "bar" {
+            let bw = std.f64.min(28.0, std.f64.max(2.0, (x.end - x.start) / s.xs.len().to_f64() * 0.7))
+            pl_rect(mut p, "fillRect", a - bw / 2.0, std.f64.min(b, zero), bw, std.f64.abs(b - zero))
+        } else if s.kind == "stem" {
+            pl_xy(mut p, "moveTo", a, zero)
+            pl_xy(mut p, "lineTo", a, b)
+        } else if connect { pl_xy(mut p, if previous { "lineTo" } else { "moveTo" }, a, b) }
+        previous = true
+    }
+    pl_op(mut p, "stroke")
+    pl_dash(mut p, "[]")
+    if marker.is_empty() && s.kind != "stem" { return }
+    for i in 0..s.xs.len() {
+        if i >= s.ys.len() || !pl_valid(s.xs[i], s.ys[i]) { continue }
+        let (a, b) = (nc_pos(x, s.xs[i]), nc_pos(y, s.ys[i]))
+        pl_op(mut p, "beginPath")
+        if marker == "+" || marker == "x" || marker == "*" {
+            let d = if marker == "x" { 3.0 } else { 0.0 }
+            pl_xy(mut p, "moveTo", a - 3.0, b - d)
+            pl_xy(mut p, "lineTo", a + 3.0, b + d)
+            pl_xy(mut p, "moveTo", a + d, b - 3.0)
+            pl_xy(mut p, "lineTo", a - d, b + 3.0)
+        } else if marker == "s" { pl_rect(mut p, "rect", a - 3.0, b - 3.0, 6.0, 6.0) }
+        else { pl_circle(mut p, a, b, if marker == "." { 1.0 } else { 3.0 }) }
+        pl_op(mut p, "stroke")
+    }
+}
+
+fn nc_legend(mut p: PlPen, labels: Vec<str>, widths: Vec<std.json.Value>, series: Vec<NcSeries>, x: NcScale, top: f64) {
+    let n = std.num.min(labels.len(), series.len())
+    if n == 0 { return }
+    let longest = 0.0
+    for i in 0..n { if i < widths.len() { longest = std.f64.max(longest, widths[i].as_f64() ?? 0.0) } }
+    let w = std.f64.min(x.end - x.start - 16.0, 40.0 + longest)
+    let h = n.to_f64() * 16.0 + 6.0
+    let left = x.end - w - 8.0
+    let (ink, surface, grid) = (p.ink.clone(), p.surface.clone(), p.grid.clone())
+    pl_set(mut p, "fillStyle", surface)
+    pl_rect(mut p, "fillRect", left, top + 8.0, w, h)
+    pl_set(mut p, "strokeStyle", grid)
+    pl_num(mut p, "lineWidth", 1.0)
+    pl_rect(mut p, "strokeRect", left, top + 8.0, w, h)
+    pl_set(mut p, "textAlign", "left")
+    for i in 0..n {
+        let y = top + 19.0 + i.to_f64() * 16.0
+        pl_set(mut p, "fillStyle", series[i].color)
+        pl_rect(mut p, "fillRect", left + 6.0, y - 1.0, 20.0, 2.0)
+        pl_set(mut p, "fillStyle", ink)
+        pl_fit_text(mut p, labels[i], left + 32.0, y + 4.0, w - 36.0)
+    }
+}
+
+fn nc_subplot(mut p: PlPen, axis: std.json.Value, widths: Vec<std.json.Value>, dark: bool, left: f64, right: f64, top: f64, bottom: f64) {
+    if right <= left { return }
+    let inputs = value_list(axis, "series")
+    let (xlog, ylog) = (false, false)
+    for s in inputs {
+        let kind = read_text(s, "kind")
+        if kind == "semilogx" || kind == "loglog" { xlog = true }
+        if kind == "semilogy" || kind == "loglog" { ylog = true }
+    }
+    let box = pl_empty()
+    let bars = false
+    let max_bars = 0.0
+    let series = Vec.new<NcSeries>()
+    for s in inputs {
+        let kind = read_text(s, "kind")
+        let spec = read_text(s, "spec")
+        let xs = nc_values(value_list(s, "x"), xlog)
+        let ys = nc_values(value_list(s, "y"), ylog)
+        for i in 0..std.num.min(xs.len(), ys.len()) { pl_include(mut box, xs[i], ys[i]) }
+        if !ylog && (kind == "bar" || kind == "stem") {
+            box.low = std.f64.min(box.low, 0.0)
+            box.high = std.f64.max(box.high, 0.0)
+        }
+        if kind == "bar" { bars = true; max_bars = std.f64.max(max_bars, xs.len().to_f64()) }
+        let color = nc_color(spec, series.len(), dark)
+        series.push(NcSeries { kind, spec, color, xs, ys })
+    }
+    if bars && !xlog {
+        let span = if box.right == box.left { 1.0 } else { box.right - box.left }
+        let room = 0.6 * span / std.f64.max(1.0, max_bars - 1.0)
+        box.left -= room
+        box.right += room
+    }
+    if box.empty {
+        box.left = std.f64.NAN
+        box.right = std.f64.NAN
+        box.low = std.f64.NAN
+        box.high = std.f64.NAN
+    }
+    let x = nc_scale(value_list(axis, "xlim"), box.left, box.right, left, right, xlog, 75.0)
+    let y = nc_scale(value_list(axis, "ylim"), box.low, box.high, bottom, top, ylog, 28.0)
+    nc_axes(mut p, axis, x, y)
+    pl_op(mut p, "save")
+    pl_op(mut p, "beginPath")
+    pl_rect(mut p, "rect", left, top, right - left, bottom - top)
+    pl_op(mut p, "clip")
+    for s in series { nc_series(mut p, s, x, y) }
+    pl_op(mut p, "restore")
+    nc_legend(mut p, text_items(axis, "legend"), widths, series, x, top)
+}
+
+fn nc_figure(root: std.json.Value, spec: std.json.Value) -> str {
+    let (nr, nc) = pl_pair(value_at(spec, "grid"))
+    if !pl_valid(nr, nc) || nr < 1.0 || nc < 1.0 { return "null" }
+    let row = std.f64.max(150.0, std.f64.floor(amount_at(root, "space") / nr))
+    let height = nr * row
+    let width = amount_at(root, "width")
+    let p = pl_pen(root)
+    let surface = p.surface.clone()
+    pl_set(mut p, "fillStyle", surface)
+    pl_rect(mut p, "fillRect", 0.0, 0.0, width, height)
+    pl_set(mut p, "font", "11px system-ui")
+    let axes = value_at(spec, "axes")
+    let widths = value_at(root, "widths")
+    if axes is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let spot = std.num.parse_u64(keys[i]) ?? 0
+            if spot == 0 { continue }
+            let x0 = ((spot - 1) % nc.to_u64()).to_f64() * width / nc
+            let y0 = std.f64.floor((spot - 1).to_f64() / nc) * row
+            nc_subplot(mut p, values[i], value_list(widths, keys[i]), true_flag(root, "dark"),
+                x0 + 68.0, x0 + width / nc - 20.0, y0 + 30.0, y0 + row - 44.0)
+        }
+    }
+    pl_done(p, height, true, "null")
+}

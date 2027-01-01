@@ -9,17 +9,48 @@ const chapters = ["10. First in manifest", "02. Second in manifest"].map(title =
 
 function setup(web = true, alreadyKnown = false) {
   const listeners = new Map();
-  function node() {
+  function node(tag = "div") {
     const events = new Map();
-    return {
-      children: [], hidden: true, isConnected: true, focused: false,
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; this.value = children[0]?.value; },
-      addEventListener(name, fn) { events.set(name, fn); },
-      click() { return events.get("click")(); },
-      closest() { return this; },
-      focus() { this.focused = true; },
+    const el = {
+      localName: tag.toLowerCase(),
+      childNodes: [], children: [], hidden: true, isConnected: true, focused: false, attrs: {},
+      get textContent() { return el._text ?? el.childNodes.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent).join(""); },
+      set textContent(v) { el._text = String(v); },
+      get lastChild() { return el.childNodes.at(-1); },
+      setAttribute(k, v) { el.attrs[k] = v; },
+      removeAttribute(k) { delete el.attrs[k]; },
+      append(...children) {
+        for (const c of children) if (c && typeof c === "object") c.parentNode = el;
+        el.childNodes.push(...children);
+        el.children = el.childNodes.filter(c => c && c.nodeType !== 3);
+      },
+      replaceChildren(...children) {
+        el._text = undefined;
+        el.childNodes = [];
+        el.children = [];
+        el.append(...children);
+        if (el.localName === "select") el.value = el.children[0]?.attrs?.value ?? el.children[0]?.value;
+      },
+      replaceWith(next) {
+        const i = el.parentNode?.childNodes.indexOf(el) ?? -1;
+        if (i >= 0) { if (next && typeof next === "object") next.parentNode = el.parentNode; el.parentNode.childNodes[i] = next; el.parentNode.children = el.parentNode.childNodes.filter(c => c && c.nodeType !== 3); }
+      },
+      _events: events,
+      addEventListener(name, fn) { (events.get(name) || events.set(name, []).get(name)).push(fn); },
+      click() {
+        const path = [];
+        for (let cur = el; cur; cur = cur.parentNode) path.push(cur);
+        for (const cur of path) {
+          for (const fn of cur._events?.get("click") || []) {
+            fn({ type: "click", target: el, currentTarget: cur, composedPath: () => path });
+          }
+        }
+        return new Promise(done => setImmediate(done));
+      },
+      closest() { return el; },
+      focus() { el.focused = true; },
     };
+    return el;
   }
   const ids = new Map(["course-books", "books-term", "books-course", "books-chapters", "books-status"].map(id => [id, node()]));
   const bytes = new ArrayBuffer(1);
@@ -34,6 +65,7 @@ function setup(web = true, alreadyKnown = false) {
     getElementById: id => ids.get(id),
     querySelectorAll: () => [],
     createElement: node,
+    createTextNode: data => ({ nodeType: 3, data }),
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);

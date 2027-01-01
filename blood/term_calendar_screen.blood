@@ -1,0 +1,108 @@
+namespace planner
+
+fn tc_field(root: std.json.Value, label: str, name: str, value: str, required: bool) -> str {
+    let input = tree("input", [attr("class", ""), attr("type", "date"), attr("name", name), flag("required", required),
+        attr("min", read_text(root, "lower")), attr("max", read_text(root, "upper")), attr("value", value), attr("defaultValue", value)].to_vec(), none_yet())
+    boxed("label", "", [worded("span", "", label), input].to_vec())
+}
+
+fn tc_error(id: str) -> str {
+    tree("output", [attr("class", "term-error"), attr("aria-live", "polite"), if id.is_empty() { "" } else { attr("id", id) }].to_vec(), none_yet())
+}
+
+fn tc_actions() -> Vec<str> {
+    [tree("button", [attr("class", ""), attr("type", "submit")].to_vec(), [quoted("Save dates")].to_vec())].to_vec()
+}
+
+fn tc_row(name: str, dates: str, id: str, note: str) -> str {
+    let button = tree("button", [attr("type", "button"), attr("class", "planner-button"),
+        attr("aria-label", "Change $name"), does("click", ["change", id.clone()].to_vec())].to_vec(), [quoted("Change")].to_vec())
+    boxed("li", "", [worded("strong", "", name), boxed("span", "", [quoted(dates), worded("b", "", note)].to_vec()), button].to_vec())
+}
+
+fn tc_page(root: std.json.Value) -> str {
+    let published = true_flag(root, "published")
+    let now = value_at(root, "now")
+    let today = read_text(root, "today")
+    let edit = read_text(root, "edit")
+    let list = none_yet()
+    let fields = none_yet()
+    let actions = tc_actions()
+    let title = "Class dates"
+    let headline = "Set the class dates."
+    let note = "Weekly classes show only on the class dates."
+    let changed = false
+    let next = ""
+    let periods = value_list(root, "periods")
+    if published {
+        note = "Dates for ${read_text(root, "label")} from the BUET notice. They are tentative. $note"
+        for row in periods {
+            let first = read_text(row, "start")
+            if !true_flag(row, "deadline") && first > today && (next.is_empty() || first < next) { next = first }
+        }
+    }
+    let start = read_text(now, "start")
+    if !start.is_empty() {
+        headline = if today < start { "Classes start ${std.text.ascii_lower_str(days_label(day_number(start) - day_number(today), true))}." }
+            else if today > read_text(now, "end") { "Classes have ended." } else { "Classes end ${date_words(root, read_text(now, "end"), "label")}." }
+    }
+    if published {
+        for row in periods {
+            let (id, name) = (read_text(row, "id"), read_text(row, "name"))
+            let (first, end) = (read_text(row, "start"), read_text(row, "end"))
+            let (single, deadline) = (true_flag(row, "single"), true_flag(row, "deadline"))
+            let prefix = if single { if deadline { "By " } else { "About " } } else { "${date_words(root, first, "label")} to " }
+            let suffix = if true_flag(row, "changed") { changed = true; " (changed by you)" } else { "" }
+            let tag = if !deadline && first == next { "Next, ${std.text.ascii_lower_str(days_label(day_number(first) - day_number(today), true))}" } else { "" }
+            list.push(tc_row(name.clone(), "$prefix${date_words(root, end, "label")}$suffix", id.clone(), tag))
+            if id != edit { continue }
+            title = name
+            if !single { fields.push(tc_field(root, "First day", "$id-start", first, true)) }
+            fields.push(tc_field(root, if single { "Date" } else { "Last day" }, "$id-end", end, true))
+        }
+    } else {
+        for key in ["start", "end", "breakStart", "breakEnd"] {
+            let value = read_text(now, key)
+            let label = match key { "start" => "First day of classes", "end" => "Last day of classes", "breakStart" => "Break starts", _ => "Break ends" }
+            list.push(tc_row(label.clone(), if value.is_empty() { "Not set" } else { date_words(root, value, "label") }, key.clone(), ""))
+            fields.push(tc_field(root, label, key.clone(), value, key == "start" || key == "end"))
+        }
+        fields.push(worded("p", "", "Leave both break dates empty if there is no break."))
+        changed = !start.is_empty()
+    }
+    let page = [worded("p", "", note), boxed("ul", "term-dates", list)].to_vec()
+    if changed { page.push(press("planner-button", if published { "Use the original dates" } else { "Remove dates" }, ["reset"].to_vec())) }
+    actions.push(press("planner-button", "Close", ["close"].to_vec()))
+    fields.push(tc_error("term-calendar-error"))
+    fields.push(boxed("div", "planner-actions", actions))
+    let editor = [tree("h3", [attr("id", "term-calendar-title")].to_vec(), [quoted(title)].to_vec()), boxed("form", "", fields)].to_vec()
+    "\u{7b}${attr("headline", headline)},\"page\":${trees(page)},\"editor\":${trees(editor)}\u{7d}"
+}
+
+fn tc_submit(root: std.json.Value) -> str {
+    let values = value_at(root, "values")
+    if !true_flag(root, "published") {
+        let (a, b) = (read_text(values, "breakStart"), read_text(values, "breakEnd"))
+        if a.is_empty() != b.is_empty() { return "\u{7b}\"problem\":\"Give both the first and the last day of the break.\"\u{7d}" }
+        return "\u{7b}\"change\":\u{7b}${attr("start", read_text(values, "start"))},${attr("end", read_text(values, "end"))},${attr("breakStart", a)},${attr("breakEnd", b)},${flag("noBreak", a.is_empty())}\u{7d}\u{7d}"
+    }
+    let fixes = none_yet()
+    for row in value_list(root, "periods") {
+        let id = read_text(row, "id")
+        let last = value_at(values, "$id-end").as_str() ?? read_text(row, "end")
+        let first = if true_flag(row, "single") { last.clone() } else { value_at(values, "$id-start").as_str() ?? read_text(row, "start") }
+        if last < first {
+            let msg = "${read_text(row, "name")}: the last day is before the first day."
+            return "\u{7b}${attr("problem", msg)},${attr("field", "$id-end")},\"attrs\":\u{7b}\"aria-invalid\":\"true\",\"aria-describedby\":\"term-calendar-error\"\u{7d}\u{7d}"
+        }
+        if id == "break" && has(values, "break-end") {
+            return "\u{7b}\"change\":\u{7b}${attr("breakStart", first)},${attr("breakEnd", last)}\u{7d}\u{7d}"
+        }
+        let same = false
+        for original in value_list(root, "rows") {
+            if read_text(original, "id") == id { same = first == read_text(original, "start") && last == read_text(original, "end"); break }
+        }
+        if !same { fixes.push("${quoted(id)}:[${quoted(first)},${quoted(last)}]") }
+    }
+    "\u{7b}\"fixes\":\u{7b}${std.text.join(fixes, ",")}\u{7d}\u{7d}"
+}

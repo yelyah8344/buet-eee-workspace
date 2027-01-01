@@ -1,0 +1,347 @@
+namespace planner
+
+fn er_show_dsp(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_solver_model("dsp", fields)?)
+    let signal = value_at(out, "signal")
+    let spectrum = value_at(out, "spectrum")
+    er_add_plot(mut page, "Sampled waveform", signal.encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Amplitude")].to_vec())
+    er_add_plot(mut page, "One-sided amplitude spectrum", spectrum.encode(),
+        [attr("xLabel", "Frequency (Hz)"), attr("yLabel", "Amplitude"), flag("bars", true)].to_vec())
+    let strongest = er_strongest(spectrum)
+    page.view.push(eng_data_table("Strongest frequency bins", ["Frequency (Hz)", "Amplitude"].to_vec(), er_rows(strongest)))
+    return "${list_items(signal).len()} samples · ${er_cell(er_at(er_at(spectrum, 1), 0))} Hz bin spacing."
+}
+
+fn er_show_control(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_solver_model("control", fields)?)
+    let poles = value_at(out, "poles")
+    let stable = value_at(out, "stable")
+    let step = value_at(out, "step")
+    let frequency = value_at(out, "frequency")
+    page.view.push(eng_data_table("System poles", ["Real part (rad/s)", "Imaginary part (rad/s)"].to_vec(), er_rows(poles)))
+    er_add_plot(mut page, "Unit step response", step.encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Output")].to_vec())
+    let finite = er_defined(frequency)
+    if finite {
+        er_add_plot(mut page, "Frequency response magnitude", frequency.encode(),
+            [attr("xLabel", "Frequency (rad/s, log scale)"), attr("yLabel", "Magnitude (dB)"), attr("xTick", "log")].to_vec())
+    }
+    let status = if er_truth(stable) { "Asymptotically stable." } else { "Undamped. The poles lie on the imaginary axis." }
+    return "${status.clone()}${if !finite { " Zero gain has no finite dB magnitude." } else { "" }}"
+}
+
+fn er_show_tf(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_control_model("transferFunction", fields)?)
+    page.view.push(eng_p("Open-loop G(s) = (${er_raw(out, "numText")}) / (${er_raw(out, "denText")})"))
+    page.view.push(eng_p("PID closed-loop T(s) = (${er_words(value_at(value_at(out, "pid"), "numText"))}) / (${er_words(value_at(value_at(out, "pid"), "denText"))})"))
+    let bode = value_at(out, "bode")
+    let sm = value_at(out, "stepMetrics")
+    let summary_rows = Vec.new<Vec<str>>()
+    summary_rows.push(["Open-loop stability", er_display(out, "stability")].to_vec())
+    summary_rows.push(["RHP poles (Routh sign changes)", er_cell(value_at(value_at(out, "routh"), "signChanges"))].to_vec())
+    summary_rows.push(["DC gain G(0)", if value_at(out, "dcGain").is_null() { "Infinite (pole at s = 0)" } else { er_display(out, "dcGain") }].to_vec())
+    summary_rows.push(["Gain margin (linear)", if value_at(bode, "gainMargin").is_null() { "Infinite" } else { er_display(bode, "gainMargin") }].to_vec())
+    summary_rows.push(["Gain margin (dB)", if value_at(bode, "gainMarginDb").is_null() { "Infinite" } else { er_display(bode, "gainMarginDb") }].to_vec())
+    summary_rows.push(["Phase crossover w_pc (rad/s)", if value_at(bode, "wpc").is_null() { "None" } else { er_display(bode, "wpc") }].to_vec())
+    summary_rows.push(["Phase margin (deg)", if value_at(bode, "phaseMargin").is_null() { "Infinite" } else { er_display(bode, "phaseMargin") }].to_vec())
+    summary_rows.push(["Gain crossover w_gc (rad/s)", if value_at(bode, "wgc").is_null() { "None" } else { er_display(bode, "wgc") }].to_vec())
+    summary_rows.push(["Open-loop step final value", if value_at(sm, "finalValue").is_null() { "Undefined" } else { er_display(sm, "finalValue") }].to_vec())
+    summary_rows.push(["Open-loop overshoot (%)", if value_at(sm, "overshootPct").is_null() { "N/A" } else { er_display(sm, "overshootPct") }].to_vec())
+    summary_rows.push(["Open-loop peak time (s)", if value_at(sm, "peakTime").is_null() { "N/A" } else { er_display(sm, "peakTime") }].to_vec())
+    summary_rows.push(["Open-loop rise time 10%-90% (s)", if value_at(sm, "riseTime").is_null() { "N/A" } else { er_display(sm, "riseTime") }].to_vec())
+    summary_rows.push(["Open-loop settling time 2% (s)", if value_at(sm, "settlingTime").is_null() { "N/A" } else { er_display(sm, "settlingTime") }].to_vec())
+    summary_rows.push(["PID closed-loop stability", er_cell(value_at(value_at(out, "pid"), "stability"))].to_vec())
+    summary_rows.push(["PID closed-loop final value", if value_at(value_at(value_at(out, "pid"), "metrics"), "finalValue").is_null() { "Undefined" } else { er_cell(value_at(value_at(value_at(out, "pid"), "metrics"), "finalValue")) }].to_vec())
+    summary_rows.push(["PID closed-loop overshoot (%)", if value_at(value_at(value_at(out, "pid"), "metrics"), "overshootPct").is_null() { "N/A" } else { er_cell(value_at(value_at(value_at(out, "pid"), "metrics"), "overshootPct")) }].to_vec())
+    summary_rows.push(["PID closed-loop settling time 2% (s)", if value_at(value_at(value_at(out, "pid"), "metrics"), "settlingTime").is_null() { "N/A" } else { er_cell(value_at(value_at(value_at(out, "pid"), "metrics"), "settlingTime")) }].to_vec())
+    page.view.push(eng_data_table("Transfer function summary", ["Metric", "Value"].to_vec(), summary_rows.clone()))
+    let pz_rows = Vec.new<Vec<str>>()
+    let items1 = list_items(value_at(out, "poles"))
+    for i in 0..items1.len() {
+        let p = items1[i].clone()
+        pz_rows.push(["Pole", "p${i + 1}", er_display(p, "re"), er_display(p, "im"), er_complex_text(amount_at(p, "re"), amount_at(p, "im"))].to_vec())
+    }
+    let items2 = list_items(value_at(out, "zeros"))
+    for i in 0..items2.len() {
+        let z = items2[i].clone()
+        pz_rows.push(["Zero", "z${i + 1}", er_display(z, "re"), er_display(z, "im"), er_complex_text(amount_at(z, "re"), amount_at(z, "im"))].to_vec())
+    }
+    page.view.push(eng_data_table("Open-loop poles and zeros", ["Kind", "Index", "Real (rad/s)", "Imaginary (rad/s)", "Form"].to_vec(), pz_rows.clone()))
+    let routh_cols = list_items(value_at(er_at(value_at(value_at(out, "routh"), "rows"), 0), "values")).len()
+    let cells3 = none_yet()
+    cells3.push("Power")
+    for i in 0..routh_cols {
+        cells3.push("Col ${i + 1}")
+    }
+    cells3.push("Note")
+    let routh_headers = cells3
+    let routh_rows = Vec.new<Vec<str>>()
+    for r in list_items(value_at(value_at(out, "routh"), "rows")) {
+        let cells5 = none_yet()
+        cells5.push(er_display(r, "power"))
+        cells5.append_move(er_cells(value_at(r, "values")))
+        cells5.push(if !er_truth(value_at(r, "note")) { "-" } else { er_display(r, "note") })
+        routh_rows.push(cells5)
+    }
+    page.view.push(eng_data_table("Routh-Hurwitz array", routh_headers.clone(), routh_rows.clone()))
+    er_add_plot(mut page, "Open-loop unit step response", value_at(out, "step").encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Output y(t)")].to_vec())
+    er_add_plot(mut page, "Open-loop impulse response${if er_truth(value_at(out, "hasImpulseDelta")) { " (plus ${er_display(out, "impulseDelta")}*delta(t) at t = 0)" } else { "" }}", value_at(out, "impulse").encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Output h(t)")].to_vec())
+    if er_defined(value_at(bode, "magnitudePoints")) {
+        er_add_plot(mut page, "Bode magnitude", value_at(bode, "magnitudePoints").encode(),
+            [attr("xLabel", "Frequency (rad/s, log scale)"), attr("yLabel", "Magnitude (dB)"), attr("xTick", "log")].to_vec())
+    }
+    if er_defined(value_at(bode, "phasePoints")) {
+        er_add_plot(mut page, "Bode phase", value_at(bode, "phasePoints").encode(),
+            [attr("xLabel", "Frequency (rad/s, log scale)"), attr("yLabel", "Phase (deg)"), attr("xTick", "log")].to_vec())
+    }
+    let nyq_max_mag = er_peak(value_at(value_at(out, "nyquist"), "positivePoints"))
+    let parts10 = none_yet()
+    parts10.push(er_object([er_field("x", number_words(-1.0)), er_field("y", "0"), attr("kind", "cross"), flag("muted", true)].to_vec()))
+    let parts11 = none_yet()
+    let nyq_markers = if nyq_max_mag >= 0.05 { trees(parts10) } else { trees(parts11) }
+    let parts12 = none_yet()
+    parts12.push(er_object([er_field("points", value_at(value_at(out, "nyquist"), "negativePoints").encode()), flag("dashed", true)].to_vec()))
+    er_add_plot(mut page, "Nyquist plot (solid: w >= 0, dashed: w <= 0)", value_at(value_at(out, "nyquist"), "positivePoints").encode(),
+        [attr("xLabel", "Re(G(jw))"), attr("yLabel", "Im(G(jw))"), flag("xy", true), flag("zeroLines", true), er_field("extraTraces", trees(parts12)), er_field("markers", nyq_markers.clone())].to_vec())
+    let parts14 = none_yet()
+    for p in value_list(out, "poles") {
+        parts14.push(er_object([er_field("x", value_at(p, "re").encode()), er_field("y", value_at(p, "im").encode()), attr("kind", "cross")].to_vec()))
+    }
+    for z in value_list(out, "zeros") {
+        parts14.push(er_object([er_field("x", value_at(z, "re").encode()), er_field("y", value_at(z, "im").encode()), attr("kind", "circle")].to_vec()))
+    }
+    for p in list_items(value_at(value_at(out, "rootLocus"), "nominalClosedLoopPoles")) {
+        parts14.push(er_object([er_field("x", value_at(p, "re").encode()), er_field("y", value_at(p, "im").encode()), attr("kind", "dot"), flag("muted", true)].to_vec()))
+    }
+    let locus_markers = trees(parts14)
+    er_add_plot(mut page, "Root locus (x: poles, o: zeros, dot: K = 1)", value_at(value_at(out, "rootLocus"), "plotPoints").encode(),
+        [attr("xLabel", "Real axis (rad/s)"), attr("yLabel", "Imaginary axis (rad/s)"), flag("xy", true), flag("zeroLines", true), er_field("markers", locus_markers.clone())].to_vec())
+    let rows19 = Vec.new<Vec<str>>()
+    let items20 = list_items(value_at(value_at(out, "pid"), "poles"))
+    for i in 0..items20.len() {
+        let p = items20[i].clone()
+        rows19.push(["s${i + 1}", er_display(p, "re"), er_display(p, "im"), er_complex_text(amount_at(p, "re"), amount_at(p, "im"))].to_vec())
+    }
+    page.view.push(eng_data_table("PID closed-loop poles", ["Index", "Real (rad/s)", "Imaginary (rad/s)", "Form"].to_vec(), rows19))
+    er_add_plot(mut page, "Unity-feedback PID closed-loop step response", value_at(value_at(out, "pid"), "step").encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Output y_cl(t)")].to_vec())
+    return "Open-loop: ${er_raw(out, "stability")}. PID closed-loop: ${er_words(value_at(value_at(out, "pid"), "stability"))}."
+}
+
+fn er_show_statespace(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_control_model("stateSpace", er_parse(er_object([attr("a", read_text(fields, "matrixA")), attr("b", read_text(fields, "matrixB")), attr("c", read_text(fields, "matrixC")), attr("d", read_text(fields, "matrixD"))].to_vec())))?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Dimensions", "${er_raw(out, "n")} states, ${er_raw(out, "m")} input(s), ${er_raw(out, "p")} output(s)"].to_vec())
+    rows1.push(["Stability", er_display(out, "stability")].to_vec())
+    rows1.push(["Controllability rank", "${er_raw(out, "controllabilityRank")} / ${er_raw(out, "n")}${if er_truth(value_at(out, "controllable")) { " (Controllable)" } else { " (Not controllable)" }}"].to_vec())
+    rows1.push(["Observability rank", "${er_raw(out, "observabilityRank")} / ${er_raw(out, "n")}${if er_truth(value_at(out, "observable")) { " (Observable)" } else { " (Not observable)" }}"].to_vec())
+    page.view.push(eng_data_table("State-space properties", ["Property", "Value"].to_vec(), rows1))
+    let rows2 = Vec.new<Vec<str>>()
+    let items3 = list_items(value_at(out, "eigenvalues"))
+    for i in 0..items3.len() {
+        let e = items3[i].clone()
+        rows2.push(["lambda ${i + 1}", er_display(e, "re"), er_display(e, "im"), er_fmt(std.f64.hypot(amount_at(e, "re"), amount_at(e, "im"))), er_complex_text(amount_at(e, "re"), amount_at(e, "im"))].to_vec())
+    }
+    page.view.push(eng_data_table("Eigenvalues of A", ["Index", "Real (1/s)", "Imaginary (1/s)", "Magnitude", "Form"].to_vec(), rows2))
+    let rows4 = Vec.new<Vec<str>>()
+    for ch in value_list(out, "channels") {
+        rows4.push([er_display(ch, "label"), er_display(ch, "numText"), er_display(ch, "denText"), "(${er_raw(ch, "numText")}) / (${er_raw(ch, "denText")})"].to_vec())
+    }
+    page.view.push(eng_data_table("Transfer function G(s) = C(sI - A)^(-1)B + D", ["Channel", "Numerator N(s)", "Denominator D(s)", "Expression"].to_vec(), rows4))
+    if amount_at(er_at(value_at(out, "controllabilityMatrix"), 0), "length") <= 8.0 {
+        let cells6 = none_yet()
+        let items7 = list_items(er_at(value_at(out, "controllabilityMatrix"), 0))
+        for j in 0..items7.len() {
+            cells6.push("Col ${j + 1}")
+        }
+        let cols = cells6
+        let cells8 = none_yet()
+        cells8.push("Row")
+        cells8.append_move(cols.clone())
+        let rows9 = Vec.new<Vec<str>>()
+        let items10 = list_items(value_at(out, "controllabilityMatrix"))
+        for i in 0..items10.len() {
+            let row = items10[i].clone()
+            let cells11 = none_yet()
+            cells11.push("Row ${i + 1}")
+            cells11.append_move(er_cells(row))
+            rows9.push(cells11)
+        }
+        page.view.push(eng_data_table("Controllability matrix [B, AB, ...]", cells8, rows9))
+    }
+    if amount_at(value_at(out, "observabilityMatrix"), "length") <= 8.0 {
+        let cells12 = none_yet()
+        let items13 = list_items(er_at(value_at(out, "observabilityMatrix"), 0))
+        for j in 0..items13.len() {
+            cells12.push("Col ${j + 1}")
+        }
+        let cols = cells12
+        let cells14 = none_yet()
+        cells14.push("Row")
+        cells14.append_move(cols.clone())
+        let rows15 = Vec.new<Vec<str>>()
+        let items16 = list_items(value_at(out, "observabilityMatrix"))
+        for i in 0..items16.len() {
+            let row = items16[i].clone()
+            let cells17 = none_yet()
+            cells17.push("Row ${i + 1}")
+            cells17.append_move(er_cells(row))
+            rows15.push(cells17)
+        }
+        page.view.push(eng_data_table("Observability matrix [C; CA; ...]", cells14, rows15))
+    }
+    return "${er_raw(out, "stability")}. Controllability rank ${er_raw(out, "controllabilityRank")}/${er_raw(out, "n")}, observability rank ${er_raw(out, "observabilityRank")}/${er_raw(out, "n")}."
+}
+
+fn er_show_logic(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_solver_model("logic", fields)?)
+    let labels = value_at(out, "labels")
+    let rows = value_at(out, "rows")
+    page.view.push(eng_data_table("Truth table", er_cells(labels), er_rows(rows)))
+    return "${list_items(rows).len()} input combinations."
+}
+
+fn er_show_numconv(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_digital_model("convertNumber", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    rows.push(["Decimal (base 10)", er_display(out, "decimal")].to_vec())
+    rows.push(["Binary (base 2)", er_display(out, "binary")].to_vec())
+    rows.push(["Octal (base 8)", er_display(out, "octal")].to_vec())
+    rows.push(["Hexadecimal (base 16)", er_display(out, "hex")].to_vec())
+    rows.push(["Two's complement (${er_raw(out, "width")}-bit signed, ${er_words(value_at(value_at(out, "twosRange"), "min"))} to ${er_words(value_at(value_at(out, "twosRange"), "max"))})", if value_at(out, "twosComplement").is_null() { "Out of signed ${er_raw(out, "width")}-bit range" } else { er_display(out, "twosComplement") }].to_vec())
+    rows.push(["Unsigned (${er_raw(out, "width")}-bit, 0 to ${er_words(value_at(value_at(out, "unsignedRange"), "max"))})", if value_at(out, "unsignedBinary").is_null() { "Out of unsigned ${er_raw(out, "width")}-bit range" } else { er_display(out, "unsignedBinary") }].to_vec())
+    rows.push(["8421 BCD", if value_at(out, "bcd").is_null() { "Not defined for negative integers" } else { er_display(out, "bcd") }].to_vec())
+    rows.push(["Gray code", if value_at(out, "gray").is_null() { "Not defined for negative integers" } else { er_display(out, "gray") }].to_vec())
+    page.view.push(eng_data_table("Number conversions (width W = ${er_raw(out, "width")} bits)", ["Representation", "Value"].to_vec(), rows.clone()))
+    return "Converted ${er_raw(out, "decimal")} across bases and codes."
+}
+
+fn er_show_kmap(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_digital_model("minimiseBoolean", fields)?)
+    page.view.push(eng_p("Minimal SOP: F(${std.text.join(er_cells(value_at(out, "variables")), ", ")}) = ${er_raw(out, "sop")}"))
+    page.view.push(eng_p("Minimal POS: F(${std.text.join(er_cells(value_at(out, "variables")), ", ")}) = ${er_raw(out, "pos")}"))
+    if er_truth(value_at(out, "kmap")) {
+        page.view.push(eng_kmap(value_at(out, "kmap")))
+    }
+    else {
+        let note = eng_hint("Karnaugh map grid is displayed for 2 to 4 variables; exact Quine-McCluskey SOP and POS are shown above.")
+        page.view.push(note.clone())
+    }
+    if !list_items(value_at(out, "primeImplicants")).is_empty() {
+        let rows1 = Vec.new<Vec<str>>()
+        for pi in value_list(out, "primeImplicants") {
+            rows1.push([er_display(pi, "pattern"), er_display(pi, "term"), std.text.join(er_cells(value_at(pi, "minterms")), ", "), if er_truth(value_at(pi, "essential")) { "Yes" } else { "No" }, if er_truth(value_at(pi, "selected")) { "Yes" } else { "No" }].to_vec())
+        }
+        page.view.push(eng_data_table("Prime implicants (SOP)", ["Pattern", "Term", "Covered minterms", "Essential", "Selected"].to_vec(), rows1))
+    }
+    return "Minimised ${list_items(value_at(out, "variables")).len()}-variable function (${list_items(value_at(out, "sopTerms")).len()} SOP term(s), ${list_items(value_at(out, "posTerms")).len()} POS factor(s))."
+}
+
+fn er_show_sequential(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_digital_model("simulateSequential", fields)?)
+    let cells1 = none_yet()
+    for f in value_list(out, "flipFlops") {
+        cells1.push("${er_raw(f, "name")} (${er_raw(f, "type")})")
+    }
+    let ff_desc = std.text.join(cells1, ", ")
+    page.view.push(eng_p("Flip-flops: ${ff_desc.clone()}. Initial state Q(0) = ${std.text.join(er_cells(value_at(out, "initialState")), "")}, final state Q(${er_words(value_at(value_at(out, "waveform"), "cycles"))}) = ${std.text.join(er_cells(value_at(out, "finalState")), "")}."))
+    let chart3 = er_diagram(mut page, "timing", "Clocked timing diagram (rising-edge triggered)", value_at(out, "waveform"))
+    page.view.push(chart3)
+    page.view.push(eng_data_table("Clocked simulation trace", er_cells(value_at(value_at(out, "traceTable"), "headers")), er_rows(value_at(value_at(out, "traceTable"), "rows"))))
+    page.view.push(eng_data_table("State transition table", er_cells(value_at(value_at(out, "stateTable"), "headers")), er_rows(value_at(value_at(out, "stateTable"), "rows"))))
+    return "Simulated ${er_words(value_at(value_at(out, "waveform"), "cycles"))} clock cycle(s); final state = ${std.text.join(er_cells(value_at(out, "finalState")), "")}."
+}
+
+fn er_show_complex(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let op = read_text(fields, "operation")
+    let unit = read_text(fields, "angleUnit")
+    let out = er_complex_value(fields, op, unit)?
+    let mark = if unit.clone() == "deg" { "°" } else { " rad" }
+    let polar = "${er_display(out, "magnitude")} ∠ ${if value_at(out, "angle").is_null() { "undefined" } else { "${er_display(out, "angle")}${mark.clone()}" }}"
+    page.view.push(eng_answer(er_complex_text(amount_at(out, "re"), amount_at(out, "im"))))
+    page.view.push(eng_answer(polar.clone()))
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Real part", er_display(out, "re")].to_vec())
+    rows1.push(["Imaginary part", er_display(out, "im")].to_vec())
+    rows1.push(["Size |z|", er_display(out, "magnitude")].to_vec())
+    rows1.push(["Angle (degrees)", if value_at(out, "angleDeg").is_null() { "Undefined" } else { er_display(out, "angleDeg") }].to_vec())
+    rows1.push(["Angle (radians)", if value_at(out, "angleRad").is_null() { "Undefined" } else { er_display(out, "angleRad") }].to_vec())
+    rows1.push(["Conjugate", er_complex_text(amount_at(value_at(out, "conjugate"), "re"), amount_at(value_at(out, "conjugate"), "im"))].to_vec())
+    page.view.push(eng_data_table("More about this number", ["Property", "Value"].to_vec(), rows1))
+    return "The same answer in both forms."
+}
+
+fn er_show_stats(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let m = read_text(fields, "mode")
+    if m.clone() == "summary" {
+        let s = er_parse(er_maths_model("stats", fields)?)
+        let rows = Vec.new<Vec<str>>()
+        rows.push(["Count (n)", er_display(s, "count")].to_vec())
+        rows.push(["Sum", er_display(s, "sum")].to_vec())
+        rows.push(["Mean", er_display(s, "mean")].to_vec())
+        rows.push(["Median", er_display(s, "median")].to_vec())
+        rows.push(["Minimum", er_display(s, "min")].to_vec())
+        rows.push(["Maximum", er_display(s, "max")].to_vec())
+        rows.push(["Range", er_display(s, "range")].to_vec())
+        rows.push(["First quartile (Q1)", er_display(s, "q1")].to_vec())
+        rows.push(["Third quartile (Q3)", er_display(s, "q3")].to_vec())
+        rows.push(["Interquartile range (IQR)", er_display(s, "iqr")].to_vec())
+        rows.push(["Sample std dev (n - 1)", if value_at(s, "sampleStdDev").is_null() { "Undefined for n < 2" } else { er_display(s, "sampleStdDev") }].to_vec())
+        rows.push(["Population std dev (n)", er_display(s, "populationStdDev")].to_vec())
+        rows.push(["Sample variance (n - 1)", if value_at(s, "sampleVariance").is_null() { "Undefined for n < 2" } else { er_display(s, "sampleVariance") }].to_vec())
+        rows.push(["Population variance (n)", er_display(s, "populationVariance")].to_vec())
+        rows.push(["Standard error of mean", if value_at(s, "standardError").is_null() { "Undefined for n < 2" } else { er_display(s, "standardError") }].to_vec())
+        page.view.push(eng_data_table("Summary statistics", ["Statistic", "Value"].to_vec(), rows.clone()))
+        return "Summary computed for ${er_raw(s, "count")} values."
+    }
+    if m.clone() == "normal" {
+        let n = er_parse(er_maths_model("normal", fields)?)
+        let rows = Vec.new<Vec<str>>()
+        rows.push(["z-score", er_display(n, "z")].to_vec())
+        rows.push(["PDF f(x)", er_display(n, "pdf")].to_vec())
+        rows.push(["Lower tail P(X <= x)", er_display(n, "cdf")].to_vec())
+        rows.push(["Upper tail P(X > x)", er_display(n, "upperTail")].to_vec())
+        rows.push(["Two-tailed P(|X - mu| >= |x - mu|)", er_display(n, "twoTailed")].to_vec())
+        if !value_at(n, "interval").is_null() {
+            rows.push(["Interval P(x <= X <= b)", er_display(n, "interval")].to_vec())
+        }
+        page.view.push(eng_data_table("Normal distribution N(${er_display(n, "mean")}, ${er_fmt((amount_at(n, "stddev") * amount_at(n, "stddev")))})", ["Metric", "Value"].to_vec(), rows.clone()))
+        return "Normal probabilities computed."
+    }
+    if m.clone() == "binomial" {
+        let b = er_parse(er_maths_model("binomial", er_parse(er_object([attr("n", read_text(fields, "trials")), attr("p", read_text(fields, "prob")), attr("k", read_text(fields, "k"))].to_vec())))?)
+        let rows = Vec.new<Vec<str>>()
+        rows.push(["Exact P(X = k)", er_display(b, "pmf")].to_vec())
+        rows.push(["P(X <= k)", er_display(b, "cdf")].to_vec())
+        rows.push(["P(X < k)", er_display(b, "less")].to_vec())
+        rows.push(["P(X >= k)", er_display(b, "atLeast")].to_vec())
+        rows.push(["P(X > k)", er_display(b, "greater")].to_vec())
+        rows.push(["Mean (np)", er_display(b, "mean")].to_vec())
+        rows.push(["Variance (np(1 - p))", er_display(b, "variance")].to_vec())
+        rows.push(["Std dev", er_display(b, "stddev")].to_vec())
+        er_add_plot(mut page, "Binomial PMF", value_at(b, "distribution").encode(),
+            [attr("xLabel", "k"), attr("yLabel", "P(X = k)"), flag("bars", true)].to_vec())
+        page.view.push(eng_data_table("Binomial distribution B(${er_raw(b, "n")}, ${er_display(b, "p")})", ["Metric", "Value"].to_vec(), rows.clone()))
+        return "Binomial probabilities computed."
+    }
+    if m.clone() == "poisson" {
+        let p = er_parse(er_maths_model("poisson", fields)?)
+        let rows = Vec.new<Vec<str>>()
+        rows.push(["Exact P(X = k)", er_display(p, "pmf")].to_vec())
+        rows.push(["P(X <= k)", er_display(p, "cdf")].to_vec())
+        rows.push(["P(X < k)", er_display(p, "less")].to_vec())
+        rows.push(["P(X >= k)", er_display(p, "atLeast")].to_vec())
+        rows.push(["P(X > k)", er_display(p, "greater")].to_vec())
+        rows.push(["Mean (lambda)", er_display(p, "mean")].to_vec())
+        rows.push(["Variance (lambda)", er_display(p, "variance")].to_vec())
+        rows.push(["Std dev", er_display(p, "stddev")].to_vec())
+        er_add_plot(mut page, "Poisson PMF", value_at(p, "distribution").encode(),
+            [attr("xLabel", "k"), attr("yLabel", "P(X = k)"), flag("bars", true)].to_vec())
+        page.view.push(eng_data_table("Poisson distribution Pois(${er_display(p, "lambda")})", ["Metric", "Value"].to_vec(), rows.clone()))
+        return "Poisson probabilities computed."
+    }
+    fail problem("Choose a valid statistics mode.")
+}

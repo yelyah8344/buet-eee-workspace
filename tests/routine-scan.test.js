@@ -56,3 +56,93 @@ test("misread cells give the course, room, subgroup and time", () => {
     ["EEE 206", 1, "14:00", "14:50", "Consultation", false],
   ]);
 });
+
+// The frame is flush with the crop. A wide lab is divided between two groups.
+// Stripes simulate a line of dense type within the neighbouring lecture.
+function themedGrid(paper, rule) {
+  const w = 401, h = 241, px = new Uint8Array(w * h * 4);
+  for (let i = 0; i < px.length; i += 4) px.set([...paper, 255], i);
+  function line(x, y, width, height) {
+    for (let j = y; j < y + height; j++) {
+      for (let i = x; i < x + width; i++) px.set(rule, (j * w + i) * 4);
+    }
+  }
+  for (const y of [0, 40, 140, 240]) line(0, y, w, 1);
+  for (const x of [0, 100, 200, 400]) line(x, 0, 1, h);
+  line(300, 0, 1, 41);
+  line(300, 140, 1, 101);
+  line(200, 90, 201, 1);
+  for (let x = 110; x < 190; x += 8) line(x, 85, 4, 12);
+  for (const y of [60, 110, 180]) line(240, y, 44, 10);
+  return core.read(core.scan_grid, px, w, h);
+}
+
+for (const [theme, paper, rule] of [
+  ["light", [255, 255, 255], [0, 0, 0]],
+  ["dark", [23, 36, 54], [149, 175, 228]],
+  ["colour", [222, 236, 255], [147, 19, 72]],
+]) {
+  test(theme + " edge borders, dense text and split labs", () => {
+    const grid = themedGrid(paper, rule);
+    assert.deepEqual(plain(grid.cells.map(c => [c.dayRow, c.colStart, c.colEnd, c.h])),
+      [[0, 0, 0, 100], [0, 1, 2, 50], [0, 1, 2, 50], [1, 1, 1, 100]]);
+  });
+}
+
+const label = (id, text) => ({ id, words: [word(text, 15, 20)], width: 180, height: 70 });
+
+test("weekday columns and time rows can be reordered and span noon", () => {
+  const grid = themedGrid([255, 255, 255], [0, 0, 0]);
+  const result = core.records(core.read_scan, {
+    grid, courses: ["EEE 205"],
+    crops: [label("header_0", "Wed"), label("header_1", "Sat"), label("header_2", "Mon"),
+      label("day_0", "09:30-10:20"), label("day_1", "12:50-1:40"), label(grid.cells[3].id, "EEE 205")],
+  });
+  assert.equal(result.periodCount, 2);
+  assert.equal(result.dayRowCount, 3);
+  assert.deepEqual(plain(result.entries.map(e => [e.day, e.start, e.end])), [[6, "12:50", "13:40"]]);
+});
+
+test("separate header and subgroup crops recover unreadable labels in a merged lab", () => {
+  const grid = themedGrid([255, 255, 255], [0, 0, 0]);
+  const id = grid.cells[1].id;
+  const result = core.records(core.read_scan, {
+    grid, courses: ["EEE 206"],
+    crops: [label("header_1", "2:30-3:20"), label("header_2", "3:20-4:10"),
+      label("day_0", "Tue"), label(id, "EEE 206"), label("group_" + id, "Cl")],
+  });
+  assert.deepEqual(plain(result.entries.map(e => [e.day, e.start, e.end, e.subgroup])), [[2, "14:30", "16:10", "C1"]]);
+});
+
+test("room and multiple teachers remain editable per weekly slot and per date", () => {
+  const base = { id:"a", day:6, course:"MATH 357", start:"08:00", end:"08:50", place:"R235", teacher:"A / B" };
+  const other = { ...base, id:"b", start:"10:00", end:"10:50", teacher:"C" };
+  const sem = "L2T2";
+  const changes = [{sem, id:"a", originalDate:"2027-01-23", cancelled:true}];
+  const fields = core.ask("planner_form", "series", {fields:{start:"08:15",end:"09:05",place:"AML",teacher:"D / E"}});
+  const next = core.ask("planner_form", "future", {routine:[base,other], changes, base, cut:"2027-01-09", sem, id:"new", fields});
+  const on = date => plain(core.records(core.routine_occurrences, {...next, sem, date, held:true}).map(({row,change})=>{
+    const item = {...next.routine[row], ...next.changes[change]};
+    return [item.start,item.place,item.teacher];
+  }));
+  const late = ["10:00","R235","C"];
+  assert.deepEqual(on("2027-01-02"), [["08:00","R235","A / B"],late]);
+  assert.deepEqual(on("2027-01-09"), [["08:15","AML","D / E"],late]);
+  assert.deepEqual(on("2027-01-16"), [["08:15","AML","D / E"],late]);
+  assert.deepEqual(on("2027-01-23"), [late]);
+  const date = "2027-01-16";
+  next.changes.push({sem,id:"new",originalDate:date,...core.ask("planner_form","move",{fields:{date,start:"08:15",end:"09:05",teacher:"F",place:"R222"}})});
+  assert.deepEqual(on(date), [["08:15","R222","F"],late]);
+  assert.deepEqual(on("2027-01-30"), [["08:15","AML","D / E"],late]);
+});
+
+test("scanner preserves separate lab room and teacher names through import", () => {
+  const grid = themedGrid([255,255,255], [0,0,0]);
+  const id = grid.cells[1].id;
+  const {entries} = core.records(core.read_scan,{grid,courses:["EEE 206"],crops:[
+    {id, width:400, height:200, words:[word("AML",330,20),word("EEE",140,90),word("206",190,90),word("ARJ",220,160),word("/",250,160),word("MHUR",280,160)]}
+  ]});
+  const {next} = core.records(core.routine_batch, {routine:[],replace:false,ids:["one"],items:entries});
+  assert.equal(next[0].place,"AML");
+  assert.equal(next[0].teacher,"ARJ / MHUR");
+});

@@ -6,19 +6,40 @@ const html = require("node:fs").readFileSync(require("node:path").join(ROOT, "in
 
 function setup() {
   const nodes = {}, listeners = {}, document = stub();
-  function element() {
+  function element(tag = "div") {
     const node = stub();
+    node.localName = tag.toLowerCase();
+    node.namespaceURI = "http://www.w3.org/1999/xhtml";
+    node.style = {};
     node.value = "";
+    node.childNodes = [];
     node.children = [];
-    node.append = (...children) => node.children.push(...children);
-    node.replaceChildren = (...children) => { node.children = children; };
+    Object.defineProperty(node, "lastChild", { get: () => node.childNodes.at(-1) });
+    node.setAttribute = (k, v) => { node[k] = v; };
+    node.removeAttribute = k => { delete node[k]; };
+    node.append = (...children) => {
+      for (const c of children) if (c && typeof c === "object") c.parentNode = node;
+      node.childNodes.push(...children);
+      node.children = node.childNodes.filter(c => c && c.nodeType !== 3);
+    };
+    node.replaceChildren = (...children) => {
+      node.childNodes = [];
+      node.children = [];
+      node.append(...children);
+    };
+    node.replaceWith = next => {
+      const i = node.parentNode?.childNodes.indexOf(node) ?? -1;
+      if (i >= 0) { if (next && typeof next === "object") next.parentNode = node.parentNode; node.parentNode.childNodes[i] = next; node.parentNode.children = node.parentNode.childNodes.filter(c => c && c.nodeType !== 3); }
+    };
     node.on = {};
     node.addEventListener = (name, fn) => { node.on[name] = fn; };
-    node.click = () => node.on.click();
+    node.click = () => node.on.click?.();
+    node.querySelectorAll = () => [];
     return node;
   }
   const get = document.getElementById = id => nodes[id] ||= element();
   document.createElement = element;
+  document.createTextNode = data => ({ nodeType: 3, data });
   document.addEventListener = (type, fn) => (listeners[type] ||= []).push(fn);
   document.dispatchEvent = event => { for (const fn of listeners[event.type] || []) fn(event); };
   const panes = ["pages", "lessons"].map(name => {

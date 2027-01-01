@@ -1,0 +1,197 @@
+namespace planner
+
+fn ec_time(right: f64, slots: u64, t: f64) -> f64 { 86.0 + (right - 86.0) * (t / slots.to_f64()) }
+
+fn ec_timing(root: std.json.Value, data: std.json.Value) -> str {
+    let right = amount_at(root, "width") - 16.0
+    if right <= 86.0 { return "null" }
+    let p = pl_pen(root)
+    let (grid, ink, trace) = (p.grid.clone(), p.ink.clone(), p.trace.clone())
+    let signals = value_list(data, "signals")
+    let bottom = 16.0 + (signals.len() + 1).to_f64() * 36.0
+    let cycles = amount_at(data, "cycles").to_u64()
+    let slots = cycles + 1
+    pl_set(mut p, "font", "11px system-ui")
+    pl_op(mut p, "save")
+    pl_set(mut p, "strokeStyle", grid)
+    pl_dash(mut p, "[4,4]")
+    for k in 1..slots {
+        let x = ec_time(right, slots, k.to_f64())
+        pl_line(mut p, x, 16.0, x, bottom)
+    }
+    pl_op(mut p, "restore")
+    let stride = (slots + 11) / 12
+    pl_set(mut p, "fillStyle", ink)
+    pl_set(mut p, "textAlign", "center")
+    for k in 0..slots {
+        if k % stride != 0 && k != cycles { continue }
+        pl_text(mut p, if k < cycles { "t$k" } else { "Final" }, ec_time(right, slots, k.to_f64() + 0.5), bottom + 16.0)
+    }
+    for i in 0..(signals.len() + 1) {
+        let top = 16.0 + i.to_f64() * 36.0
+        let (high, low) = (top + 7.0, top + 27.0)
+        let kind = if i == 0 { "clk" } else { read_text(signals[i - 1], "kind") }
+        let label = if i == 0 { "CLK" } else { read_text(signals[i - 1], "name") }
+        pl_set(mut p, "strokeStyle", grid)
+        pl_num(mut p, "lineWidth", 1.0)
+        pl_line(mut p, 86.0, top + 36.0, right, top + 36.0)
+        pl_set(mut p, "fillStyle", if kind == "state" { trace.clone() } else { ink.clone() })
+        pl_set(mut p, "textAlign", "right")
+        pl_text(mut p, label, 78.0, (high + low) / 2.0 + 4.0)
+        pl_set(mut p, "strokeStyle", if kind == "state" || kind == "output" { trace.clone() } else { ink.clone() })
+        pl_num(mut p, "lineWidth", if kind == "state" { 2.2 } else { 1.7 })
+        pl_op(mut p, "beginPath")
+        if kind == "clk" {
+            pl_xy(mut p, "moveTo", 86.0, high)
+            for k in 0..slots {
+                let mid = ec_time(right, slots, k.to_f64() + 0.5)
+                let end = ec_time(right, slots, (k + 1).to_f64())
+                pl_xy(mut p, "lineTo", mid, high)
+                pl_xy(mut p, "lineTo", mid, low)
+                pl_xy(mut p, "lineTo", end, low)
+                if k + 1 < slots { pl_xy(mut p, "lineTo", end, high) }
+            }
+        } else {
+            let values = value_list(signals[i - 1], "values")
+            for k in 0..values.len() {
+                let y = if er_truth(values[k]) { high } else { low }
+                pl_xy(mut p, if k == 0 { "moveTo" } else { "lineTo" }, ec_time(right, slots, k.to_f64()), y)
+                pl_xy(mut p, "lineTo", ec_time(right, slots, (k + 1).to_f64()), y)
+            }
+        }
+        pl_op(mut p, "stroke")
+    }
+    pl_done(p, bottom + 26.0, true, "null")
+}
+
+fn ec_field(root: std.json.Value, data: std.json.Value) -> str {
+    let width = amount_at(root, "width")
+    let height = std.f64.min(width, 340.0)
+    let p = pl_pen(root)
+    let (ink, trace, bg) = (p.ink.clone(), p.trace.clone(), p.bg.clone())
+    let grid = if p.grid.is_empty() { "rgba(128,128,128,0.25)" } else { p.grid.clone() }
+    let side = std.f64.max(40.0, std.f64.min(width - 88.0, height - 48.0))
+    let half = side / 2.0
+    let (cx, cy) = (width / 2.0, 18.0 + half)
+    let span = amount_at(data, "span")
+    pl_set(mut p, "font", "11px system-ui")
+    pl_set(mut p, "strokeStyle", grid)
+    pl_num(mut p, "lineWidth", 1.0)
+    pl_rect(mut p, "strokeRect", cx - half, cy - half, side, side)
+    pl_op(mut p, "save")
+    pl_dash(mut p, "[4,4]")
+    pl_op(mut p, "beginPath")
+    pl_xy(mut p, "moveTo", cx, cy - half)
+    pl_xy(mut p, "lineTo", cx, cy + half)
+    pl_xy(mut p, "moveTo", cx - half, cy)
+    pl_xy(mut p, "lineTo", cx + half, cy)
+    pl_op(mut p, "stroke")
+    pl_op(mut p, "restore")
+    pl_set(mut p, "fillStyle", ink)
+    pl_set(mut p, "textAlign", "center")
+    pl_text(mut p, "-${er_fmt(span)} m", cx - half, cy + half + 16.0)
+    pl_text(mut p, "0", cx, cy + half + 16.0)
+    pl_text(mut p, "+${er_fmt(span)} m", cx + half, cy + half + 16.0)
+    pl_set(mut p, "textAlign", "right")
+    pl_text(mut p, "+${er_fmt(span)}", cx - half - 6.0, cy - half + 8.0)
+    pl_text(mut p, "0", cx - half - 6.0, cy + 4.0)
+    pl_text(mut p, "-${er_fmt(span)}", cx - half - 6.0, cy + half + 4.0)
+    let points = value_list(data, "grid")
+    let mags = Vec.new<f64>()
+    for pt in points { let mag = amount_at(pt, "mag"); if mag > 0.0 { mags.push(mag) } }
+    mags.sort()
+    let median = if mags.is_empty() { 1.0 } else { mags[mags.len() / 2] }
+    let arrow = std.f64.min(18.0, side / std.f64.max(4.0, amount_at(data, "gridN") - 1.0) * 0.72)
+    pl_set(mut p, "strokeStyle", trace)
+    pl_set(mut p, "fillStyle", trace)
+    pl_num(mut p, "lineWidth", 1.4)
+    for pt in points {
+        let mag = amount_at(pt, "mag")
+        if mag <= 0.0 { continue }
+        let (ux, uy) = (amount_at(pt, "vx") / mag, -amount_at(pt, "vy") / mag)
+        let len = arrow * (0.28 + 0.72 * std.f64.tanh(mag / (2.0 * median)))
+        let sx = cx + amount_at(pt, "x") / span * half
+        let sy = cy - amount_at(pt, "y") / span * half
+        let (x1, y1) = (sx - 0.45 * len * ux, sy - 0.45 * len * uy)
+        let (x2, y2) = (sx + 0.55 * len * ux, sy + 0.55 * len * uy)
+        let angle = std.f64.atan2(y2 - y1, x2 - x1)
+        pl_op(mut p, "beginPath")
+        pl_xy(mut p, "moveTo", x1, y1)
+        pl_xy(mut p, "lineTo", x2, y2)
+        pl_xy(mut p, "lineTo", x2 - 4.0 * std.f64.cos(angle - 0.55), y2 - 4.0 * std.f64.sin(angle - 0.55))
+        pl_xy(mut p, "moveTo", x2, y2)
+        pl_xy(mut p, "lineTo", x2 - 4.0 * std.f64.cos(angle + 0.55), y2 - 4.0 * std.f64.sin(angle + 0.55))
+        pl_op(mut p, "stroke")
+    }
+    for s in value_list(data, "sources") {
+        let (x, y) = (amount_at(s, "x"), amount_at(s, "y"))
+        if std.f64.abs(x) > span || std.f64.abs(y) > span { continue }
+        let (u, v) = (cx + x / span * half, cy - y / span * half)
+        pl_op(mut p, "beginPath")
+        pl_circle(mut p, u, v, 6.0)
+        pl_set(mut p, "fillStyle", ink)
+        pl_op(mut p, "fill")
+        pl_set(mut p, "strokeStyle", trace)
+        pl_num(mut p, "lineWidth", 1.5)
+        pl_op(mut p, "stroke")
+        pl_set(mut p, "fillStyle", bg)
+        pl_set(mut p, "textAlign", "center")
+        pl_text(mut p, if amount_at(s, "value") >= 0.0 { "+" } else { "-" }, u, v + 3.5)
+    }
+    let probe = value_at(data, "probe")
+    let (x, y) = (axis_number(probe, "x"), axis_number(probe, "y"))
+    if std.f64.abs(x) <= span && std.f64.abs(y) <= span {
+        pl_set(mut p, "strokeStyle", ink)
+        pl_num(mut p, "lineWidth", 2.0)
+        pl_op(mut p, "beginPath")
+        pl_circle(mut p, cx + x / span * half, cy - y / span * half, 5.0)
+        pl_op(mut p, "stroke")
+    }
+    pl_done(p, height, true, "null")
+}
+
+fn ec_polar(root: std.json.Value, data: std.json.Value) -> str {
+    let width = amount_at(root, "width")
+    let height = std.f64.min(width, 320.0)
+    let p = pl_pen(root)
+    let (ink, trace) = (p.ink.clone(), p.trace.clone())
+    let grid = if p.grid.is_empty() { "rgba(128,128,128,0.25)" } else { p.grid.clone() }
+    let (cx, cy) = (width / 2.0, height / 2.0)
+    let radius = std.f64.max(30.0, height / 2.0 - 28.0)
+    pl_set(mut p, "font", "11px system-ui")
+    pl_set(mut p, "strokeStyle", grid)
+    pl_set(mut p, "fillStyle", ink)
+    pl_num(mut p, "lineWidth", 1.0)
+    let labels = ["0 dB", "-10", "-20"]
+    for i in 0..3 {
+        let r = radius * ((3 - i).to_f64() / 3.0)
+        pl_op(mut p, "save")
+        if i > 0 { pl_dash(mut p, "[4,4]") }
+        pl_op(mut p, "beginPath")
+        pl_circle(mut p, cx, cy, r)
+        pl_op(mut p, "stroke")
+        pl_op(mut p, "restore")
+        pl_set(mut p, "textAlign", "left")
+        pl_text(mut p, labels[i], cx + 4.0, cy - r + 12.0)
+    }
+    for i in 0..4 {
+        let deg = i * 90
+        let rad = deg.to_f64() * std.f64.PI / 180.0
+        let (s, c) = (std.f64.sin(rad), std.f64.cos(rad))
+        pl_line(mut p, cx, cy, cx + radius * s, cy - radius * c)
+        pl_set(mut p, "textAlign", "center")
+        pl_text(mut p, "$deg deg", cx + (radius + 14.0) * s, cy - (radius + 14.0) * c + 4.0)
+    }
+    pl_set(mut p, "strokeStyle", trace)
+    pl_num(mut p, "lineWidth", 2.0)
+    pl_op(mut p, "beginPath")
+    let points = value_list(data, "polarPoints")
+    for i in 0..points.len() {
+        let rad = amount_at(points[i], "deg") * std.f64.PI / 180.0
+        let r = radius * ((std.f64.max(-30.0, amount_at(points[i], "db")) + 30.0) / 30.0)
+        pl_xy(mut p, if i == 0 { "moveTo" } else { "lineTo" }, cx + r * std.f64.sin(rad), cy - r * std.f64.cos(rad))
+    }
+    pl_op(mut p, "closePath")
+    pl_op(mut p, "stroke")
+    pl_done(p, height, true, "null")
+}

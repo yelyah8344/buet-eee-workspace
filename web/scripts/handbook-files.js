@@ -2,13 +2,14 @@
 (function () {
   "use strict";
   const MAX_HANDBOOK_BYTES = 200 * 1024 * 1024;
+  const msg = key => window.PlannerView.ask("handbook", { part: "fileMessage", key });
   let dbPromise = null;
   function db() {
     if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open("buet-planner-web", 1);
       req.onupgradeneeded = () => req.result.createObjectStore("kv");
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new Error("This browser blocked local storage for the planner."));
+      req.onerror = () => reject(new Error(msg("blocked")));
     });
     return dbPromise;
   }
@@ -18,7 +19,7 @@
       const tx = d.transaction("kv", mode);
       const req = fn(tx.objectStore("kv"));
       tx.oncomplete = () => resolve(req?.result);
-      tx.onabort = () => reject(tx.error || new Error("Local storage failed."));
+      tx.onabort = () => reject(tx.error || new Error(msg("storageFailed")));
     });
   }
   const idbGet = key => idb("readonly", s => s.get(key));
@@ -49,8 +50,8 @@
           };
         }
       };
-      tx.oncomplete = () => updated ? resolve(updated) : reject(new Error("This PDF is no longer in the library."));
-      tx.onabort = () => reject(tx.error || new Error("Could not save the reading changes."));
+      tx.oncomplete = () => updated ? resolve(updated) : reject(new Error(msg("missing")));
+      tx.onabort = () => reject(tx.error || new Error(msg("readingSaveFailed")));
     });
   }
 
@@ -59,11 +60,11 @@
     read: id => idbGet(sourceKey(id)),
     reading: async id => await idbGet(readingKey(id)) || freshReading(),
     setPage: (id, page, lastOpened) => {
-      if (!validPage(page)) return Promise.reject(new Error("Invalid page."));
+      if (!validPage(page)) return Promise.reject(new Error(msg("invalidPage")));
       return updateReading(id, state => ({ ...state, lastPage: page }), lastOpened);
     },
     setAnnotation: (id, page, change) => {
-      if (!validPage(page)) return Promise.reject(new Error("Invalid page."));
+      if (!validPage(page)) return Promise.reject(new Error(msg("invalidPage")));
       return updateReading(id, state => {
         const annotations = { ...state.annotations };
         const current = annotations[page] || {};

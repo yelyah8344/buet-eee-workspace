@@ -456,9 +456,12 @@ fn put_solutions(params: std.json.Value, mut out: std.json.ObjectBuilder) fails 
 
 fn ask_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
+    er_ask_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_ask_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     let out = std.json.object()
-    match read_text(root, "op") {
+    match op {
         "topics" => { return course_topics() }
         "course" => course_solution(params, mut out)?,
         "solutions" => put_solutions(params, mut out)?,

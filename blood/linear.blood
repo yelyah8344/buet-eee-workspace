@@ -848,8 +848,10 @@ fn do_entries(op: str, a: Vec<Vec<f64>>, typed: str, mut log: Working, mut out: 
 
 fn matrix_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    let op = read_text(root, "op")
+    er_matrix_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_matrix_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     let typed = read_text(params, "b")
     let a = read_matrix(read_text(params, "a"), "Matrix A", 12, 12)?
     let log = Working { on: true, steps: Vec.new<WorkStep>() }

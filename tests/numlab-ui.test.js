@@ -31,18 +31,20 @@ test("exported scripts get a name the Windows app saves", () => {
 
 test("Numeric Lab opens only while a BUET EEE account is signed in", () => {
   const nodes = new Map();
-  const make = () => {
+  const make = (localName = "div") => {
     const attrs = new Map(), on = new Map();
-    return { attrs, dataset: {}, hidden: false, classList: { contains: name => name === "active" }, children: [],
+    const node = { localName, attrs, dataset: {}, hidden: false, classList: { contains: name => name === "active" }, children: [],
       setAttribute: (k, v) => attrs.set(k, v), removeAttribute: k => attrs.delete(k), getAttribute: k => attrs.get(k) ?? null,
       addEventListener: (type, fn) => on.set(type, fn), append(...kids) { this.children.push(...kids); },
-      prepend(node) { node.parentNode = this; this.children.unshift(node); }, remove() { this.parentNode = null; },
+      prepend(child) { child.parentNode = this; this.children.unshift(child); }, remove() { this.parentNode = null; },
+      replaceWith(next) { const i = this.parentNode?.children.indexOf(this) ?? -1; if (i >= 0) { next.parentNode = this.parentNode; this.parentNode.children[i] = next; } },
       querySelectorAll: () => [] };
+    return node;
   };
   const get = id => { if (!nodes.has(id)) nodes.set(id, make()); return nodes.get(id); };
   const { window: w } = boot({ scripts: ["bsd-store.js", "programming-labs.js"], globals: { TextEncoder } });
   const tabs = ["numeric", "cpp"].map(kind => {
-    const tab = make();
+    const tab = make("button");
     tab.dataset.codeTab = kind;
     tab.setAttribute("aria-controls", kind === "numeric" ? "num-panel" : "cpp-panel");
     return tab;
@@ -50,6 +52,7 @@ test("Numeric Lab opens only while a BUET EEE account is signed in", () => {
   get("view-programming").querySelectorAll = () => tabs;
   w.document.getElementById = get;
   w.document.createElement = make;
+  w.document.createTextNode = data => ({ nodeType: 3, data });
   let opened = 0, cpp = 0, signedIn = false, ready = false;
   w.NumericCodeLab = { open() { opened++; } };
   w.CppCodeLab = { open() { cpp++; } };

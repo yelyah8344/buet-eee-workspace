@@ -1,0 +1,57 @@
+namespace planner
+
+// The row at the top left of every page: Back, Forward and the path to the open page.
+
+fn plc_name(view: str) -> str {
+    match view {
+        "overview" => "Dashboard",
+        "routine" => "Routine",
+        "tuitions" => "Tuitions",
+        "assessments" => "Assessments",
+        "results" => "Results",
+        "academics" => "Academics",
+        "study" => "Study",
+        "practice" => "Term Final Practice",
+        "notebooks" => "Notes",
+        "laboratory" => "Laboratory",
+        "engineering" => "Engineering Tools",
+        "programming" => "Programming",
+        "assistant" => "Assistant",
+        "settings" => "Settings",
+        _ => ""
+    }
+}
+
+fn plc_move(label: str, action: str, shape: str, on: bool) -> str {
+    let icon = tree("svg", [attr("class", "ui-icon"), attr("viewBox", "0 0 24 24"), attr("aria-hidden", "true")].to_vec(),
+        [tree("path", [attr("d", shape)].to_vec(), none_yet())].to_vec())
+    tree("button", [attr("type", "button"), attr("class", "place-move"), attr("aria-label", label), attr("title", label),
+        flag("disabled", !on), does("click", [action.clone()].to_vec())].to_vec(), [icon].to_vec())
+}
+
+fn plc_link(words: str, action: Vec<str>) -> str { tree("li", none_yet(), [press("place-link", words, action)].to_vec()) }
+
+fn plc_bar(root: std.json.Value) -> str {
+    let view = read_text(root, "view")
+    let parent = read_text(root, "parent")
+    let tabs = value_list(root, "tabs")
+    // A step is a link while something below it is open that it would close.
+    let last = 0
+    let open = 0
+    for i in 0..tabs.len() {
+        if !read_text(tabs[i], "label").is_empty() { last = i + 1 }
+        if !true_flag(tabs[i], "first") { open = i + 1 }
+    }
+    let steps = none_yet()
+    if parent != view { steps.push(plc_link(plc_name(parent), ["open", parent.clone()].to_vec())) }
+    for i in 0..last + 1 {
+        let words = if i == 0 { plc_name(view) } else { read_text(tabs[i - 1], "label") }
+        if words.is_empty() { continue }
+        if i == last { steps.push(tree("li", [attr("aria-current", "page")].to_vec(), [quoted(words)].to_vec())) }
+        else if i < open { steps.push(plc_link(words, ["up", "$i"].to_vec())) }
+        else { steps.push(tree("li", none_yet(), [quoted(words)].to_vec())) }
+    }
+    trees([plc_move("Back", "back", "M15 5l-7 7 7 7", true_flag(root, "back")),
+        plc_move("Forward", "forward", "M9 5l7 7-7 7", true_flag(root, "forward")),
+        tree("ol", [attr("aria-label", "Path")].to_vec(), steps)].to_vec())
+}

@@ -1,0 +1,189 @@
+namespace planner
+
+// Connect AI dialog: Google API key box and own-AI-app connector box.
+
+fn cai_empty_models() -> str {
+    "Google did not accept the key just now. Check your internet, or disconnect and paste the key again."
+}
+
+fn cai_privacy() -> str {
+    "While this is on, the planner's server keeps a copy of your classes, class dates, tests and deadlines that it can read, so your AI can use them. The AI's company sees them too. Marks, CGPA, tuitions, notes and books are never included. Turning this off deletes the copy and disconnects every AI."
+}
+
+fn cai_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "addressCopied" => "Address copied.",
+        "copyFallback" => "Copy this address: ${read_text(root, "addr")}",
+        "needDesktopOrWeb" => "Saving a key works in the installed Windows app or on the website.",
+        "emptyModels" => cai_empty_models(),
+        "connectingChatGPT" => "Finish signing in in your browser",
+        "connecting" => "Connecting…",
+        "notAvailable" => "Not available here.",
+        "connected" => "Connected.",
+        "helpLinkLabel" => "Open Google\u{2019}s page",
+        _ => ""
+    }
+}
+
+fn cai_status(text: str, id: str, class: str) -> str {
+    tree("p", [attr("class", class), if id.is_empty() { "" } else { attr("id", id) },
+        attr("role", "status"), flag("hidden", text.is_empty())].to_vec(), [quoted(text)].to_vec())
+}
+
+fn cai_site(root: std.json.Value) -> str {
+    let err = read_text(root, "googleError")
+    let kids = [tree("h3", none_yet(), [quoted("Get help inside this site")].to_vec()),
+        worded("p", "cgpa-hint", "Free. You do it once.")].to_vec()
+    if true_flag(root, "googleConnected") {
+        kids.push(worded("p", "connect-ai-connected", "Google is connected"))
+        if true_flag(root, "googleRejected") { kids.push(worded("p", "cgpa-hint connect-ai-error", cai_empty_models())) }
+        if !err.is_empty() { kids.push(worded("p", "cgpa-hint connect-ai-error", err)) }
+        let disconnect = tree("button", [attr("type", "button"), attr("class", "planner-button"),
+            flag("disabled", true_flag(root, "disconnecting")), does("click", ["disconnect"].to_vec())].to_vec(),
+            [quoted("Disconnect")].to_vec())
+        kids.push(boxed("div", "planner-actions", [disconnect].to_vec()))
+        return "\u{7b}\"view\":${trees(kids)},\"attachHelp\":false\u{7d}"
+    }
+
+    let step1_kids = [quoted("Open this page and sign in with Google. ")].to_vec()
+    let attach_help = true_flag(root, "hasHelpLink")
+    if !attach_help {
+        step1_kids.push(tree("a", [attr("class", "learn-help-link"), attr("href", "https://aistudio.google.com/apikey"),
+            attr("target", "_blank"), attr("rel", "noopener noreferrer")].to_vec(), [quoted("Open Google\u{2019}s page")].to_vec()))
+    }
+    let step2 = tree("li", none_yet(), [
+        quoted("Press "), tree("b", none_yet(), [quoted("Create API key")].to_vec()),
+        quoted(" there, then copy it. The key is like a password that lets this app ask Google for you.")].to_vec())
+    let input = tree("input", [attr("type", "password"), attr("id", "connect-ai-key"), attr("autocomplete", "off"),
+        attr("maxlength", "400"), flag("required", true), attr("value", read_text(root, "key"))].to_vec(), none_yet())
+    let step3 = tree("li", none_yet(), [tree("label", [attr("for", "connect-ai-key")].to_vec(), [quoted("Paste it here")].to_vec()), input].to_vec())
+    let steps = boxed("ol", "learn-google-steps", [tree("li", none_yet(), step1_kids), step2, step3].to_vec())
+
+    let finish = tree("button", [attr("type", "submit"), attr("class", "planner-button page-main"),
+        attr("id", "connect-ai-save"), flag("disabled", true_flag(root, "savingKey"))].to_vec(), [quoted("Finish")].to_vec())
+    let is_web = true_flag(root, "isWeb")
+    let privacy_kids = [quoted("After this, study questions are sent to Google, so leave out private details. The key stays ${if is_web { "in this browser, so use your own device." } else { "on this PC." }} It is never put in your backups.")].to_vec()
+    if !is_web && true_flag(root, "hasAdvanced") {
+        privacy_kids.push(quoted(" Already pay for ChatGPT or Claude? "))
+        privacy_kids.push(press("assistant-link", "Other ways in Settings", ["advanced"].to_vec()))
+    }
+    let form = tree("form", [attr("class", "connect-ai-form"), attr("id", "connect-ai-google-form")].to_vec(), [
+        steps, boxed("div", "planner-actions", [finish].to_vec()),
+        cai_status(err, "connect-ai-google-error", "cgpa-hint connect-ai-error"),
+        boxed("p", "cgpa-hint", privacy_kids)].to_vec())
+    kids.push(form)
+    "\u{7b}\"view\":${trees(kids)},\"attachHelp\":$attach_help\u{7d}"
+}
+
+fn cai_app_btn(id: str, label: str, disabled: bool, action: Vec<str>) -> str {
+    tree("button", [attr("type", "button"), attr("class", "planner-button"), attr("id", id),
+        flag("disabled", disabled), does("click", action)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn cai_app(root: std.json.Value) -> str {
+    let access = read_text(root, "access")
+    let is_web = true_flag(root, "isWeb")
+    let status = value_at(root, "appStatus")
+    let fallback = value_at(root, "appFallback")
+    let busy = value_at(root, "appBusy")
+    let kids = [tree("h3", none_yet(), [quoted("Study in my own AI app")].to_vec())].to_vec()
+
+    let radios = [tree("legend", none_yet(), [quoted("What may it use?")].to_vec())].to_vec()
+    for choice in [
+        ["study", "Study material only", "Handbooks and past questions. No sign-in needed."],
+        ["planner", "Study material and my classes", "Also reads and updates your classes, tests and deadlines."]
+    ] {
+        let val = choice[0].clone()
+        let radio = tree("input", [attr("type", "radio"), attr("name", "connect-ai-access"),
+            attr("value", val.clone()), flag("checked", access == val), does("change", ["access", val].to_vec())].to_vec(), none_yet())
+        let wrap = boxed("span", "connect-ai-radio-text", [
+            tree("strong", none_yet(), [quoted(choice[1])].to_vec()),
+            worded("span", "cgpa-hint", choice[2])].to_vec())
+        radios.push(boxed("label", "connect-ai-radio", [radio, wrap].to_vec()))
+    }
+    kids.push(boxed("fieldset", "connect-ai-access", radios))
+
+    let ready = true
+    if access == "planner" {
+        if !true_flag(root, "signedIn") {
+            ready = false
+            kids.push(boxed("div", "connect-ai-gate", [
+                tree("p", none_yet(), [quoted("Sign in with your BUET EEE email in Settings first")].to_vec()),
+                press("planner-button", "Open Settings", ["settings"].to_vec())].to_vec()))
+        } else if !true_flag(root, "on") {
+            ready = false
+            let gate = [worded("p", "cgpa-hint", cai_privacy())].to_vec()
+            if !true_flag(root, "syncing") {
+                gate.push(tree("p", none_yet(), [quoted("Turn on sync in Settings first.")].to_vec()))
+                gate.push(press("planner-button", "Open Settings", ["settings"].to_vec()))
+            } else {
+                gate.push(tree("button", [attr("type", "button"), attr("class", "planner-button page-main"),
+                    flag("disabled", true_flag(root, "enabling")), does("click", ["enablePlanner"].to_vec())].to_vec(),
+                    [quoted("Turn on planner access")].to_vec()))
+                gate.push(tree("p", [attr("class", "cgpa-hint"), attr("role", "status")].to_vec(),
+                    [quoted(read_text(root, "plannerStatus"))].to_vec()))
+            }
+            kids.push(boxed("div", "connect-ai-gate", gate))
+        }
+    }
+
+    if ready {
+        let claude_status = cai_status(read_text(status, "claude"), "", "cgpa-hint")
+        let claude_action = if is_web {
+            tree("a", [attr("class", "planner-button connect-ai-link-btn"), attr("id", "connect-ai-claude"),
+                attr("href", "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BUET%20EEE&connectorUrl=${read_text(root, "encodedAddr")}"),
+                attr("target", "_blank"), attr("rel", "noopener noreferrer")].to_vec(), [quoted("Add to Claude")].to_vec())
+        } else {
+            cai_app_btn("connect-ai-claude", "Add to Claude", false, ["claude"].to_vec())
+        }
+        let claude = boxed("div", "connect-ai-item", [
+            tree("h4", none_yet(), [quoted("Claude (phone or computer)")].to_vec()), claude_action,
+            worded("p", "cgpa-hint", "Claude opens with everything filled in. Press Add there. The free plan allows one added connector."),
+            claude_status].to_vec())
+
+        let cg_steps = "Open MCP servers, press Add server, paste the address."
+        let cg_status = cai_status(read_text(status, "chatgpt"), "", "cgpa-hint")
+        let cg_kids = [tree("h4", none_yet(), [quoted("ChatGPT or Codex on a computer")].to_vec())].to_vec()
+        if is_web {
+            cg_kids.push(cai_app_btn("connect-ai-chatgpt", "Copy address and open ChatGPT", false, ["chatgptWeb"].to_vec()))
+            cg_kids.push(worded("p", "cgpa-hint", cg_steps))
+            cg_kids.push(cg_status)
+        } else {
+            cg_kids.push(cai_app_btn("connect-ai-chatgpt", "Add to ChatGPT", true_flag(busy, "chatgpt"), ["connectApp", "chatgpt"].to_vec()))
+            cg_kids.push(cg_status)
+            if true_flag(fallback, "chatgpt") {
+                cg_kids.push(worded("p", "cgpa-hint", cg_steps))
+                cg_kids.push(press("planner-button", "Copy address", ["copy", "chatgpt"].to_vec()))
+            }
+        }
+
+        let ag_steps = "In Antigravity open Customizations, then Installed MCP Servers, press +, then Custom, and paste."
+        let ag_status = cai_status(read_text(status, "antigravity"), "", "cgpa-hint")
+        let ag_kids = [tree("h4", none_yet(), [quoted("Antigravity on a computer")].to_vec())].to_vec()
+        if is_web {
+            ag_kids.push(cai_app_btn("connect-ai-antigravity", "Copy address", false, ["copy", "antigravity"].to_vec()))
+            ag_kids.push(worded("p", "cgpa-hint", ag_steps))
+            ag_kids.push(ag_status)
+        } else {
+            ag_kids.push(cai_app_btn("connect-ai-antigravity", "Add to Antigravity", true_flag(busy, "antigravity"), ["connectApp", "antigravity"].to_vec()))
+            ag_kids.push(ag_status)
+            if true_flag(fallback, "antigravity") {
+                ag_kids.push(worded("p", "cgpa-hint", ag_steps))
+                ag_kids.push(press("planner-button", "Copy address", ["copy", "antigravity"].to_vec()))
+            }
+        }
+
+        kids.push(boxed("div", "connect-ai-apps", [claude, boxed("div", "connect-ai-item", cg_kids), boxed("div", "connect-ai-item", ag_kids)].to_vec()))
+    }
+
+    kids.push(worded("p", "cgpa-hint", "ChatGPT on the phone and the Gemini app can't use this yet."))
+    "\u{7b}\"view\":${trees(kids)}\u{7d}"
+}
+
+fn cai_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "site" => cai_site(root),
+        "app" => cai_app(root),
+        _ => quoted(cai_message(root))
+    }
+}

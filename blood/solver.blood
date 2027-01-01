@@ -324,9 +324,12 @@ fn truth_table(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { 
 
 fn solver_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
+    er_solver_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_solver_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     let out = std.json.object()
-    match read_text(root, "op") {
+    match op {
         "constant" => put(mut out, "value", constant_value(read_text(params, "text"), read_text(params, "label"))?),
         "math" => put(mut out, "value", calculate(params)?),
         "graph" => sample_curve(params, mut out)?,

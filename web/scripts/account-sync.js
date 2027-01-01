@@ -15,6 +15,7 @@
      changed since the last sync, nothing is overwritten until the student picks a copy. */
 (function () {
   "use strict";
+  const acsWord = (key, data) => window.PlannerBlood.ask("screen_tool", "words", { key, ...data });
   const desktop = !window.PLANNER_WEB && window.__TAURI__?.core?.invoke;
   if ((!window.PLANNER_WEB && !desktop) || !window.BSDStore?.snapshot) return;
 
@@ -32,7 +33,7 @@
       const req = indexedDB.open("buet-planner-sync", 1);
       req.onupgradeneeded = () => req.result.createObjectStore("kv");
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new Error("This browser blocked storage for sync."));
+      req.onerror = () => reject(new Error(acsWord("noStorage")));
     });
     return dbp.then(d => new Promise((resolve, reject) => {
       const tx = d.transaction("kv", mode);
@@ -54,7 +55,7 @@
 
   // ── crypto ──
   async function deriveKey(passphrase, saltB64, kdf) {
-    if (kdf.name !== "PBKDF2" || kdf.hash !== "SHA-256" || kdf.iterations < 300000) throw new Error("The synced data uses key settings this page doesn't trust.");
+    if (kdf.name !== "PBKDF2" || kdf.hash !== "SHA-256" || kdf.iterations < 300000) throw new Error(acsWord("badKdf"));
     const base = await crypto.subtle.importKey("raw", enc.encode(passphrase.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
     return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: unb64(saltB64), iterations: kdf.iterations },
       base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
@@ -69,9 +70,9 @@
   async function open(key, email, vault) {
     let plain;
     try { plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(vault.iv), additionalData: aad(email) }, key, unb64(vault.ct)); }
-    catch { throw Object.assign(new Error("Wrong passphrase."), { wrongKey: true }); }
+    catch { throw Object.assign(new Error(acsWord("wrongPassphrase")), { wrongKey: true }); }
     const body = JSON.parse(dec.decode(await pipe(plain, new DecompressionStream("gzip"))));
-    if (!body || body.v !== 1 || typeof body.data !== "object") throw new Error("Synced data is in a format this app can't read.");
+    if (!body || body.v !== 1 || typeof body.data !== "object") throw new Error(acsWord("badFormat"));
     return body.data;
   }
 
@@ -129,7 +130,7 @@
     for (const field of typed) {
       if (!field.isConnected || !field.value.trim() || field.value === field.defaultValue) { typed.delete(field); continue; }
       const page = document.querySelector('nav [data-view="' + field.closest(".view")?.id.slice(5) + '"]')?.textContent.trim();
-      const text = page ? "what you typed in " + page : "an open form";
+      const text = acsWord("unsavedPlace", { page: page || "" });
       if (!unsaved.includes(text)) unsaved.push(text);
     }
     return unsaved;
@@ -138,7 +139,7 @@
   async function applyAndReload(data, expected, vault) {
     const unsaved = unsavedWork();
     if (unsaved.length) { // the next sync tries again
-      setMessage("Your account has newer data from another device. It will load once you save or close " + unsaved.join(" and ") + ".");
+      setMessage(acsWord("newerData", { places: unsaved.join(" and ") }));
       return;
     }
     if (JSON.stringify(snapshot()) !== JSON.stringify(expected)) {
@@ -179,9 +180,9 @@
         status = res.status;
         data = await res.json().catch(error => { if (res.ok) throw error; return {}; }); // a reply cut off halfway is not an empty vault
       }
-    } catch { throw Object.assign(new Error("Could not reach account sync. Check your connection and try again."), { offline: true }); }
+    } catch { throw Object.assign(new Error(acsWord("unreachable")), { offline: true }); }
     if (status === 401 && token && acct?.token === token) { await forget(); render(); }
-    if (status < 200 || status >= 300) throw Object.assign(new Error(data?.error || "Server error (" + status + ")."), { status, data });
+    if (status < 200 || status >= 300) throw Object.assign(new Error(data?.error || acsWord("serverError", { status: String(status) })), { status, data });
     return data;
   }
 
@@ -217,7 +218,7 @@
       const token = acct?.token;
       if (!token || !/^(?:\/(?:copy|claim|ack|apps\/[\w-]{16}))?$/.test(path)) throw new Error("Invalid AI request.");
       const result = await api(method, "/ai" + path, input, token);
-      if (acct?.token !== token) throw new Error("The account changed.");
+      if (acct?.token !== token) throw new Error(acsWord("accountChanged"));
       return result;
     },
     async syncForAI() {
@@ -229,7 +230,7 @@
     hasData: () => hasRealData(snapshot()),
     async openCircuitLab() {
       const token = acct?.token;
-      if (!token) throw new Error("Not signed in.");
+      if (!token) throw new Error(acsWord("notSignedIn"));
       // The website answers this command in the browser.
       try { await window.__TAURI__.core.invoke("planner_circuit_lab", { token }); }
       catch (error) {
@@ -255,7 +256,7 @@
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       if (acct?.token !== token) return null;
-      if (!response.ok) throw Object.assign(new Error("Gemini is unavailable."), { status: response.status });
+      if (!response.ok) throw Object.assign(new Error(acsWord("geminiDown")), { status: response.status });
       return response.json();
     },
     async fetchBooks({ bookKey, signal } = {}) {
@@ -321,52 +322,56 @@
   // Another tab may have synced since: its synced point is the newer one.
   async function readSyncedPoint() {
     const stored = await get("account");
-    if (!acct || stored?.token !== acct.token) throw new Error("Your account changed in another tab. Reload this page.");
+    if (!acct || stored?.token !== acct.token) throw new Error(acsWord("otherTab"));
     if (stored.salt !== acct.salt) key = (await get("key")) || null;
     if (acct) Object.assign(acct, stored);
   }
   async function syncOnce() {
     if (!acct?.token || !key || busy || applying || BSDStore.status?.().importing) return;
     if (BSDStore.status?.().problem === "blocked") return;
-    busy = true; setMessage("Syncing…");
+    busy = true; setMessage(acsWord("syncing"));
     try {
       await readSyncedPoint();
-      if (!acct || !key) return setMessage(acct ? "Your sync passphrase was changed. Enter the new one." : "");
+      if (!acct || !key) return setMessage(acct ? acsWord("passphraseChanged") : "");
       const me = await api("GET", "/me", undefined, acct.token);
       const remote = me.vault;
-      if (remote && remote.salt !== acct.salt) {
+      const remoteRev = remote ? remote.rev : null, firstTime = acct.rev === undefined;
+      // Which side wins is decided in blood/words.blood; this carries it out.
+      const plan = found => window.PlannerBlood.ask("screen_tool", "syncPlan", {
+        remote: !!remote, otherSalt: remote?.salt !== acct.salt, firstTime,
+        hadCopy: acct.rev !== undefined && acct.rev !== null, otherRev: remoteRev !== acct.rev, ...found,
+      });
+      const early = plan({ edited: true });
+      if (early === "passphraseChanged") {
         key = null; await del("key"); acct.salt = remote.salt; acct.kdf = remote.kdf; await save();
-        setMessage("Your sync passphrase was changed. Enter the new one.");
+        setMessage(acsWord("passphraseChanged"));
         return;
       }
-      if (!remote && acct.rev !== undefined && acct.rev !== null) {
+      if (early === "deletedElsewhere") {
         key = null; await del("key"); acct.salt = null; acct.rev = undefined; await save();
-        setMessage("Your synced copy was deleted on another device. Make a passphrase to sync this browser again.");
+        setMessage(acsWord("deletedElsewhere"));
         return;
       }
       waiting = false; // this snapshot has every change so far; later ones set it again
       const snap = snapshot();
       const h = await hashOf(snap);
-      const remoteRev = remote ? remote.rev : null;
-      const firstTime = acct.rev === undefined;
-      const remoteChanged = firstTime ? !!remote : remoteRev !== acct.rev;
-      const localChanged = firstTime ? true : h !== acct.hash;
-      if (!remoteChanged || !localChanged) conflict = null;
-      if (!remoteChanged && !localChanged) return await done("Up to date.");
-      if (!remoteChanged) return await upload(snap, h, remoteRev);
-      if (!localChanged || (firstTime && !hasRealData(snap))) {
+      const next = plan({ edited: h !== acct.hash, realData: !firstTime || hasRealData(snap) });
+      if (next !== "conflict" && !(firstTime && next === "download")) conflict = null;
+      if (next === "upToDate") return await done(acsWord("upToDate"));
+      if (next === "upload") return await upload(snap, h, remoteRev);
+      if (next === "download") {
         const vault = await api("GET", "/vault", undefined, acct.token);
         const data = await open(key, acct.email, vault);
         if (await hashOf(filtered(data)) === h && JSON.stringify(snapshot()) === JSON.stringify(snap)) {
           acct.rev = vault.rev; acct.hash = h;
-          return await done("Up to date.");
+          return await done(acsWord("upToDate"));
         }
         return await applyAndReload(data, snap, vault);
       }
       conflict = { remoteRev, updatedAt: remote.updatedAt, firstTime };
       setMessage("");
     } catch (err) {
-      if (err.wrongKey) { key = null; await del("key"); setMessage("This browser's saved key no longer opens your synced data. Enter your passphrase again."); }
+      if (err.wrongKey) { key = null; await del("key"); setMessage(acsWord("keyNoLongerOpens")); }
       else setMessage(err.message);
     } finally { busy = false; refresh(); }
   }
@@ -383,11 +388,11 @@
   async function upload(snap, h, baseRev) {
     try {
       await push(snap, h, baseRev, acct.salt, acct.kdf, key);
-      setMessage("Synced.");
+      setMessage(acsWord("synced"));
       return true;
     } catch (err) {
       waiting = true;
-      if (err.status === 409) { setMessage("Another device synced first. Checking again…"); setTimeout(syncNow, 500); return; }
+      if (err.status === 409) { setMessage(acsWord("syncedFirst")); setTimeout(syncNow, 500); return; }
       throw err;
     }
   }
@@ -419,8 +424,8 @@
       const s = document.createElement("script");
       s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
       s.async = true;
-      s.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error("The human check didn't load."));
-      s.onerror = () => reject(new Error("The human check didn't load. Check your connection."));
+      s.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error(acsWord("humanMissing")));
+      s.onerror = () => reject(new Error(acsWord("humanOffline")));
       document.head.append(s);
     });
   }
@@ -443,19 +448,20 @@
   let lastEmail = "";
   async function sendCode(email) {
     email = email.trim().toLowerCase();
-    if (!/^[a-z0-9._%+-]+@eee\.buet\.ac\.bd$/.test(email)) throw new Error("Use your BUET EEE email, like id@eee.buet.ac.bd.");
+    if (!/^[a-z0-9._%+-]+@eee\.buet\.ac\.bd$/.test(email)) throw new Error(acsWord("useEeeEmail"));
+    pairing = null;
     lastEmail = email;
     if (desktop && (await serverConfig()).turnstileSiteKey) {
       await desktop("planner_account_challenge", { email });
       pendingEmail = email;
-      setMessage("Send the code from the verification window, then enter the emailed code here.");
+      setMessage(acsWord("codeFromWindow"));
       return;
     }
-    if (human && !human.token) throw new Error("Tick the \"I'm human\" box first.");
+    if (human && !human.token) throw new Error(acsWord("tickHuman"));
     try { await api("POST", "/auth/start", human ? { email, turnstile: human.token } : { email }); }
     finally { human?.reset(); }
     pendingEmail = email;
-    setMessage("Code sent to " + email + ". Check Inbox and Junk." + (handoff ? " Type it in the Windows app." : ""));
+    setMessage(acsWord("codeSent", { email, handoff }));
   }
   // Keep the #send-code page for older Windows builds.
   const handoff = !desktop && location.hash === "#send-code";
@@ -463,23 +469,62 @@
   async function verify(code) {
     const device = (navigator.userAgentData?.platform || navigator.platform || "browser").slice(0, 40);
     const r = await api("POST", "/auth/verify", { email: pendingEmail, code, device });
+    await acceptSignIn(r);
+  }
+
+  async function acceptSignIn(r) {
+    pairing = null;
     acct = { email: r.email, token: r.token, salt: r.vault?.salt || null, kdf: r.vault?.kdf || null };
     sessionChanged();
     pendingEmail = ""; await save();
-    setMessage(r.vault ? "Signed in. Enter your sync passphrase to open your synced planner." : "Signed in. Make a sync passphrase to turn on encrypted sync.");
+    setMessage(r.vault ? acsWord("signedInUnlock") : acsWord("signedInCreate"));
+  }
+
+  let pairing = null;
+  const canPasskey = !!desktop || !!(window.PublicKeyCredential?.parseCreationOptionsFromJSON &&
+    window.PublicKeyCredential?.parseRequestOptionsFromJSON && window.PublicKeyCredential.prototype.toJSON);
+  const passkey = (action, fields, token) => api("POST", "/auth/passkey", { action, ...fields }, token);
+  async function usePasskey(register) {
+    if (desktop) {
+      if (register) {
+        await desktop("learn_open_link", { link: "passkey-settings" });
+        setMessage(acsMsg("keySettings"));
+        return;
+      }
+      const verifier = hex(crypto.getRandomValues(new Uint8Array(32)));
+      const binding = hex(await crypto.subtle.digest("SHA-256", enc.encode(verifier)));
+      await desktop("learn_open_link", { link: "passkey:" + binding });
+      pairing = { verifier, number: binding.slice(0, 8).toUpperCase() };
+      setMessage(acsMsg("keyBrowser"));
+      return;
+    }
+    const token = register ? acct.token : undefined;
+    const options = await passkey(register ? "register" : "begin", {}, token);
+    const publicKey = register ? PublicKeyCredential.parseCreationOptionsFromJSON(options)
+      : PublicKeyCredential.parseRequestOptionsFromJSON(options);
+    let credential;
+    try {
+      credential = register ? await navigator.credentials.create({ publicKey })
+        : await navigator.credentials.get({ publicKey });
+    } catch { throw new Error(acsMsg("keyCancelled")); }
+    if (!credential) throw new Error(acsMsg("keyCancelled"));
+    const reply = await passkey(register ? "save" : "finish",
+      { challenge: options.challenge, response: credential.toJSON() }, token);
+    if (register) setMessage(acsMsg("keyAdded"));
+    else await acceptSignIn(reply);
   }
 
   async function unlock(passphrase) {
     const vault = await api("GET", "/vault", undefined, acct.token);
     const k = await deriveKey(passphrase, vault.salt, vault.kdf);
-    await open(k, acct.email, vault); // throws "Wrong passphrase."
+    await open(k, acct.email, vault); // throws acsWord("wrongPassphrase")
     key = k; acct.salt = vault.salt; acct.kdf = vault.kdf; await save(); await put("key", key);
     setMessage("");
     await syncNow();
   }
 
   async function create(passphrase, baseRev = acct.rev ?? null) {
-    if (busy || applying) throw new Error("Sync is still running. Try again in a moment.");
+    if (busy || applying) throw new Error(acsWord("stillRunning"));
     busy = true;
     try {
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
@@ -487,7 +532,7 @@
       const k = await deriveKey(passphrase, salt, kdf);
       const snap = snapshot();
       await push(snap, await hashOf(snap), baseRev, salt, kdf, k);
-      setMessage("Synced.");
+      setMessage(acsWord("synced"));
     } catch (err) {
       if (err.status !== 409) throw err;
       if (!acct.salt) {
@@ -495,26 +540,26 @@
         const { vault } = await api("GET", "/me", undefined, acct.token);
         if (vault) {
           acct.salt = vault.salt; acct.kdf = vault.kdf; await save();
-          throw new Error("Your account already has a synced copy. Enter its passphrase.");
+          throw new Error(acsWord("hasCopy"));
         }
       }
-      throw new Error("Another device synced first, so the new passphrase was not saved. Try again.");
+      throw new Error(acsWord("createLost"));
     } finally { busy = false; }
   }
 
   async function changePassphrase(passphrase) {
     await syncNow();
     if (!key) throw new Error(message);
-    if (conflict) throw new Error("Sync first, then change the passphrase.");
+    if (conflict) throw new Error(acsWord("syncThenChange"));
     await create(passphrase);
-    setMessage("Passphrase changed. Other devices will ask for the new one.");
+    setMessage(acsWord("passphraseSaved"));
   }
 
   // Replaces the server copy in one write, so a dropped connection leaves the old one there.
   async function startOver(passphrase) {
     const { vault } = await api("GET", "/me", undefined, acct.token);
     await create(passphrase, vault ? vault.rev : null);
-    setMessage("Synced data replaced with this browser's planner, under the new passphrase.");
+    setMessage(acsWord("startedOver"));
   }
 
   async function resolve(useRemote) {
@@ -527,7 +572,7 @@
         const vault = await api("GET", "/vault", undefined, acct.token);
         if (vault.rev !== c.remoteRev) {
           conflict = { ...c, remoteRev: vault.rev, updatedAt: vault.updatedAt };
-          setMessage("The synced copy changed. Review your choice again.");
+          setMessage(acsWord("reviewAgain"));
           return;
         }
         const data = await open(key, acct.email, vault);
@@ -543,21 +588,21 @@
   async function signOut(everywhere) {
     try { await api("POST", everywhere ? "/auth/logout-all" : "/auth/logout", {}, acct.token); } catch {}
     await forget();
-    setMessage(everywhere ? "Signed out on every device. This browser keeps its planner data." : "Signed out. This browser keeps its planner data.");
+    setMessage(everywhere ? acsWord("signedOutAll") : acsWord("signedOut"));
   }
 
   async function deleteAccount() {
     await api("DELETE", "/account", undefined, acct.token);
     await forget();
-    setMessage("Account and synced data deleted. This browser keeps its planner data.");
+    setMessage(acsWord("accountDeleted"));
   }
 
   // ── UI: a card at the top of Settings ──
+  const view = window.PlannerView;
+  const acsAsk = (part, data) => view.ask("accountSync", { part, ...data });
+  const acsMsg = (key, data) => acsAsk("message", { key, ...data });
   let card = null;
   function setMessage(text) { message = text; const m = card?.querySelector("#sync-status"); if (m) m.textContent = text; }
-  const h = (tag, props = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === "class") n.className = v; else if (k in n) n[k] = v; else n.setAttribute(k, v); } n.append(...kids.filter(Boolean)); return n; };
-  const btn = (text, onclick) => h("button", { type: "button", class: "planner-button", textContent: text, onclick });
-  const field = (label, input) => h("label", {}, h("span", { textContent: label }), input);
   function run(fn) {
     return async (...args) => {
       card.querySelectorAll("button,input").forEach(b => (b.disabled = true));
@@ -565,26 +610,19 @@
       finally { render(); }
     };
   }
-  function form(onsubmit, ...kids) {
-    const f = h("form", { class: "planner-actions" }, ...kids);
-    f.addEventListener("submit", e => { e.preventDefault(); onsubmit(f); });
-    return f;
-  }
   const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : new Date(ms).toLocaleDateString(); };
 
-  function passphraseForm(kind) {
-    const p1 = h("input", { type: "password", autocomplete: "new-password", minLength: MIN_PASSPHRASE, required: true });
-    const p2 = h("input", { type: "password", autocomplete: "new-password", required: true });
-    return form(run(async () => {
-      if (p1.value.length < MIN_PASSPHRASE) throw new Error("Use at least " + MIN_PASSPHRASE + " characters. A short sentence works well.");
-      if (p1.value !== p2.value) throw new Error("The two passphrases don't match.");
+  function submitPassphrase(kind, form) {
+    const [p1, p2] = form.querySelectorAll("input");
+    return run(async () => {
+      if (p1.value.length < MIN_PASSPHRASE) throw new Error(acsMsg("shortPassphrase", { min: MIN_PASSPHRASE }));
+      if (p1.value !== p2.value) throw new Error(acsMsg("passphraseMismatch"));
       if (kind === "change") await changePassphrase(p1.value);
       else if (kind === "reset") {
-        if (!confirm("This replaces your synced data with this browser's planner, under the new passphrase. Other devices keep their own copies. Continue?")) return;
+        if (!confirm(acsMsg("confirmReset"))) return;
         await startOver(p1.value);
       } else await create(p1.value);
-    }), field(kind === "create" ? "New sync passphrase" : "New passphrase", p1), field("Type it again", p2),
-      h("button", { type: "submit", class: "planner-button", textContent: kind === "create" ? "Turn on sync" : kind === "reset" ? "Start over" : "Change passphrase" }));
+    })();
   }
 
   // After background syncs, redraw the card only if its state changed, so typing isn't lost.
@@ -597,75 +635,94 @@
     card.querySelector("#sync-status").textContent = message;
     hints();
   }
-  const localCopy = desktop ? "this PC" : "this browser";
-  const readyHint = () => "Signed in as " + acct.email + ". Encrypted sync is on" + (acct.syncedAt ? "; last synced " + ago(acct.syncedAt) : "") + ".";
+  const readyHint = () => acsAsk("readyHint", { email: acct.email, ago: acct.syncedAt ? ago(acct.syncedAt) : "" });
+
+  function handleAction([action]) {
+    if (action === "useKey" || action === "addKey" || action === "manageKeys") {
+      run(() => usePasskey(action !== "useKey"))();
+    } else if (action === "cancelKey") {
+      pairing = null; setMessage(""); render();
+    } else if (action === "finishKey" && pairing) {
+      run(async () => acceptSignIn(await passkey("claim", { verifier: pairing.verifier })))();
+    } else if (action === "removeKeys") {
+      run(async () => {
+        if (!confirm(acsMsg("removeKeys"))) return;
+        await passkey("reset", {}, acct.token);
+        setMessage(acsMsg("keysRemoved"));
+      })();
+    } else if (action === "newCode") {
+      run(async () => {
+        // With the human check on (website), a new code needs a fresh tick: back to the form.
+        if (!desktop && (await serverConfig()).turnstileSiteKey) { lastEmail = pendingEmail; pendingEmail = ""; render(); return; }
+        await sendCode(pendingEmail);
+      })();
+    } else if (action === "otherEmail") {
+      lastEmail = pendingEmail = ""; setMessage(""); render();
+    } else if (action === "signOut") {
+      run(() => signOut(false))();
+    } else if (action === "useRemote") {
+      run(async () => { if (confirm(acsMsg("confirmRemote"))) await resolve(true); })();
+    } else if (action === "useLocal") {
+      run(async () => { if (confirm(acsMsg("confirmLocal"))) await resolve(false); })();
+    } else if (action === "export") {
+      document.getElementById("export-btn")?.click();
+    } else if (action === "syncNow") {
+      run(syncNow)();
+    } else if (action === "signOutAll") {
+      run(() => signOut(true))();
+    } else if (action === "deleteAccount") {
+      run(async () => { if (confirm(acsMsg("confirmDelete"))) await deleteAccount(); })();
+    }
+  }
 
   function render() {
     if (!card) return;
     if (shown !== viewOf()) document.dispatchEvent(new Event("planner:sync-state"));
     shown = viewOf();
     const body = card.querySelector("#sync-body");
-    body.replaceChildren();
-    const hint = card.querySelector("#sync-hint");
-    if (!acct || handoff) {
-      hint.textContent = handoff ? "Send a sign-in code for the Windows app with your BUET EEE email."
-        : "Sign in with your BUET EEE email to sync your planner across devices. It is encrypted with a passphrase only you know, so nobody else, not even the planner's server, can read it.";
-      if (!pendingEmail) {
-        const email = h("input", { type: "email", autocomplete: "email", placeholder: "id@eee.buet.ac.bd", required: true, spellcheck: false, value: lastEmail });
-        const check = h("div", { class: "sync-human" });
-        const send = h("button", { type: "submit", class: "planner-button", textContent: "Send code" });
-        body.append(form(run(() => sendCode(email.value)), field("BUET EEE email", email), check, send));
-        if (desktop) {
-          serverConfig().then(cfg => {
-            if (cfg.turnstileSiteKey) send.textContent = "Verify and send code";
-          }).catch(() => {});
-        } else {
-          humanCheck(check).catch(err => setMessage(err.message));
-        }
+    const drawn = acsAsk("render", {
+      signedIn: !!acct,
+      canPasskey, desktop: !!desktop, pair: pairing?.number || "",
+      handoff,
+      hasKey: !!key,
+      hasSalt: !!acct?.salt,
+      pending: !!pendingEmail,
+      conflict: !!conflict,
+      firstTime: !!conflict?.firstTime,
+      email: acct?.email || "",
+      ago: acct?.syncedAt ? ago(acct.syncedAt) : "",
+      lastEmail,
+      digits: DIGITS,
+      min: MIN_PASSPHRASE,
+    });
+    card.querySelector("#sync-hint").textContent = drawn.hint;
+    view.replace(body, drawn.body, handleAction);
+    const controls = canPasskey && body.querySelector("[data-passkeys]");
+    if (controls) serverConfig().then(cfg => { controls.hidden = !cfg.passkeys; }).catch(() => {});
+    body.querySelectorAll("form").forEach(f => {
+      const kind = f.dataset.syncForm;
+      f.addEventListener("submit", e => {
+        e.preventDefault();
+        if (kind === "email") run(() => sendCode(f.querySelector("input").value))();
+        else if (kind === "verify") run(() => verify(f.querySelector("input").value))();
+        else if (kind === "unlock") run(() => unlock(f.querySelector("input").value))();
+        else submitPassphrase(kind, f);
+      });
+    });
+    if (drawn.checkHuman) {
+      const check = body.querySelector(".sync-human");
+      const send = body.querySelector('button[type="submit"]');
+      if (desktop) {
+        serverConfig().then(cfg => {
+          if (cfg.turnstileSiteKey && send) send.textContent = acsMsg("sendVerify");
+        }).catch(() => {});
       } else {
-        const code = h("input", { inputMode: "numeric", autocomplete: "one-time-code", pattern: "\\d{" + DIGITS + "}", maxLength: DIGITS, required: true, placeholder: "e.g. 12345678" });
-        if (!acct) {
-          body.append(form(run(() => verify(code.value)), field(DIGITS + "-digit code", code), h("button", { type: "submit", class: "planner-button", textContent: "Sign in" })));
-          setTimeout(() => code.focus(), 0);
-        }
-        body.append(h("div", { class: "planner-actions" }, btn("Send a new code", run(async () => {
-          // With the human check on (website), a new code needs a fresh tick: back to the form.
-          if (!desktop && (await serverConfig()).turnstileSiteKey) { lastEmail = pendingEmail; pendingEmail = ""; render(); return; }
-          await sendCode(pendingEmail);
-        })), btn("Use another email", () => { lastEmail = pendingEmail = ""; setMessage(""); render(); })));
+        humanCheck(check).catch(err => setMessage(err.message));
       }
-    } else if (!key) {
-      hint.textContent = "Signed in as " + acct.email + ".";
-      if (acct.salt) {
-        const pass = h("input", { type: "password", autocomplete: "current-password", required: true });
-        body.append(form(run(() => unlock(pass.value)), field("Sync passphrase", pass), h("button", { type: "submit", class: "planner-button", textContent: "Open synced planner" })));
-        const forgot = h("details", {}, h("summary", { textContent: "Forgot the passphrase?" }),
-          h("p", { class: "cgpa-hint", textContent: "Nobody can recover it, because only you ever had it. You can start over: your synced copy is replaced with this browser's planner under a new passphrase." }),
-          passphraseForm("reset"));
-        body.append(forgot);
-      } else {
-        body.append(h("p", { class: "cgpa-hint", textContent: "Make a passphrase you will remember. Your planner is encrypted with it before it leaves this browser. If you forget it, the synced copy can't be opened by anyone, including you; your data on each device stays." }),
-          passphraseForm("create"));
-      }
-      body.append(h("div", { class: "planner-actions" }, btn("Sign out", run(() => signOut(false)))));
-    } else {
-      hint.textContent = readyHint();
-      if (conflict) {
-        body.append(h("p", { textContent: conflict.firstTime
-          ? "This browser already has planner data, and so does your account. Which copy should both keep?"
-          : "This browser and another device both changed the planner since the last sync. Which copy should both keep?" }),
-          h("div", { class: "planner-actions" },
-            btn("Use the synced copy", run(async () => { if (confirm("Replace this browser's planner with the synced copy?")) await resolve(true); })),
-            btn("Keep this browser's copy", run(async () => { if (confirm("Replace the synced copy with this browser's planner?")) await resolve(false); })),
-            btn("Export JSON first", () => document.getElementById("export-btn")?.click())));
-      } else {
-        body.append(h("div", { class: "planner-actions" }, btn("Sync now", run(syncNow)), btn("Sign out", run(() => signOut(false)))));
-      }
-      body.append(h("details", {}, h("summary", { textContent: "More" }),
-        h("p", { class: "cgpa-hint", textContent: "Change the passphrase:" }), passphraseForm("change"),
-        h("div", { class: "planner-actions" },
-          btn("Sign out on every device", run(() => signOut(true))),
-          btn("Delete my account", run(async () => { if (confirm("Delete your account and the synced copy? Planner data on each device stays.")) await deleteAccount(); })))));
+    }
+    if (drawn.focusCode) {
+      const code = body.querySelector("input");
+      setTimeout(() => code?.focus(), 0);
     }
     card.querySelector("#sync-status").textContent = message;
     hints();
@@ -673,28 +730,27 @@
 
   // platform.js says data stays in this browser; with sync on that's no longer the whole story.
   function hints() {
-    const on = !!(acct && key);
+    const drawn = acsAsk("hints", { on: !!(acct && key), desktop: !!desktop });
     const backup = document.getElementById("backup-hint");
     const fact = document.getElementById("settings-fact");
-    if (fact) fact.textContent = on ? "Sync is on." : "Saved " + (desktop ? "on this PC." : "in this browser.");
-    if (backup) backup.textContent = on
-      ? "Encrypted sync keeps your planner, Study data and saved PSpice 9.2, Numeric Lab and C/C++ files in your account too. A JSON backup is still a good extra copy (tutor API keys are never in it); Import restores it here or in the Windows app."
-      : "Your planner is saved on " + localCopy + ". Sign in above to sync it, or export a JSON backup.";
+    if (fact) fact.textContent = drawn.fact;
+    if (backup) backup.textContent = drawn.backup;
   }
 
   function mount() {
     const grid = document.querySelector("#settings .settings-grid") || document.querySelector(".settings-grid");
     if (!grid) return;
-    card = h("section", { class: "card", id: "sync-card", "aria-labelledby": "sync-heading" },
-      h("h3", { id: "sync-heading", textContent: "Account and sync" }),
-      h("p", { class: "cgpa-hint", id: "sync-hint" }),
-      h("div", { id: "sync-body" }),
-      h("p", { class: "cgpa-hint", id: "sync-status", role: "status" }));
+    card = view.create(acsAsk("card", {}));
     grid.prepend(card);
     render();
+    if (!desktop && location.hash === "#passkeys") {
+      document.querySelector('[data-view="settings"]')?.click();
+      card.scrollIntoView({ block: "start" });
+      setMessage(acsMsg("keySettings"));
+    }
     if (handoff) {
       document.querySelector('[data-view="settings"]')?.click();
-      setMessage("Send your sign-in code from here, then type it in the Windows app.");
+      setMessage(acsMsg("handoffStatus"));
       card.scrollIntoView({ block: "start" });
     }
   }

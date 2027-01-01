@@ -1,0 +1,656 @@
+namespace planner
+
+// Screen drawing for web/scripts/engineering-ui.js.
+
+fn eng_answer(text: str) -> str { worded("p", "engineering-answer", text) }
+fn eng_p(text: str) -> str { tree("p", none_yet(), [quoted(text)].to_vec()) }
+fn eng_hint(text: str) -> str { worded("p", "cgpa-hint", text) }
+
+fn eng_figure(root: std.json.Value) -> str {
+    let title = read_text(root, "title")
+    let canvas_class = match read_text(root, "kind") {
+        "timing" => "digital-timing-canvas",
+        "fieldmap" => "field-map-canvas",
+        "polar" => "antenna-polar-canvas",
+        _ => ""
+    }
+    let canvas = tree("canvas", [attr("class", canvas_class), attr("role", "img"), attr("aria-label", title.clone())].to_vec(), none_yet())
+    boxed("figure", "planner-plot", [tree("figcaption", none_yet(), [quoted(title)].to_vec()), canvas].to_vec())
+}
+
+fn eng_kmap(root: std.json.Value) -> str {
+    let row_label = read_text(root, "rowLabel")
+    let col_label = read_text(root, "colLabel")
+    let corner_text = "$row_label \\ $col_label"
+    let head_cells = [tree("th", [attr("scope", "col")].to_vec(), [quoted(corner_text.clone())].to_vec())].to_vec()
+    for ch in value_list(root, "colHeaders") {
+        head_cells.push(tree("th", [attr("scope", "col")].to_vec(), [quoted(ch.as_str() ?? "")].to_vec()))
+    }
+    let thead = tree("thead", none_yet(), [tree("tr", none_yet(), head_cells)].to_vec())
+    let row_headers = value_list(root, "rowHeaders")
+    let all_cells = value_list(root, "cells")
+    let body_rows = none_yet()
+    for r in 0..row_headers.len() {
+        let tr_kids = [tree("th", [attr("scope", "row")].to_vec(), [quoted(row_headers[r].as_str() ?? "")].to_vec())].to_vec()
+        let row_cells = if r < all_cells.len() { list_items(all_cells[r].clone()) } else { Vec.new<std.json.Value>() }
+        for cell in row_cells {
+            let val = read_text(cell, "value")
+            let idx = amount_at(cell, "index").to_i64()
+            let cls = if val == "1" { "is-one" } else if val == "X" { "is-dontcare" } else { "" }
+            let attrs = if cls.is_empty() { none_yet() } else { [attr("class", cls)].to_vec() }
+            tr_kids.push(tree("td", attrs, [quoted(val), tree("small", none_yet(), [quoted("m$idx")].to_vec())].to_vec()))
+        }
+        body_rows.push(tree("tr", none_yet(), tr_kids))
+    }
+    let caption = tree("caption", none_yet(), [quoted("Karnaugh map ($corner_text)")].to_vec())
+    let tbl = tree("table", none_yet(), [caption, thead, tree("tbody", none_yet(), body_rows)].to_vec())
+    boxed("div", "engineering-table digital-kmap", [tbl].to_vec())
+}
+
+fn eng_matrix_table(caption: str, rows: Vec<std.json.Value>, width: i64, changed: Vec<std.json.Value>) -> str {
+    let body_rows = none_yet()
+    for r in 0..rows.len() {
+        let row_vals = list_items(rows[r].clone())
+        let tds = none_yet()
+        for c in 0..row_vals.len() {
+            let txt = row_vals[c].as_str() ?? ""
+            let attrs = if width >= 0 && c.to_i64() == width { [attr("class", "matrix-divider")].to_vec() } else { none_yet() }
+            tds.push(tree("td", attrs, [quoted(txt)].to_vec()))
+        }
+        let is_changed = false
+        for idx in changed {
+            if (idx.as_f64() ?? -1.0).to_i64() == r.to_i64() { is_changed = true; break }
+        }
+        let tr_attrs = if is_changed { [attr("class", "matrix-changed")].to_vec() } else { none_yet() }
+        body_rows.push(tree("tr", tr_attrs, tds))
+    }
+    let cap = tree("caption", none_yet(), [quoted(caption)].to_vec())
+    let tbl = tree("table", none_yet(), [cap, tree("tbody", none_yet(), body_rows)].to_vec())
+    boxed("div", "engineering-table matrix-view", [tbl].to_vec())
+}
+
+fn eng_data_table(caption: str, headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let ths = none_yet()
+    for h in headers { ths.push(tree("th", [attr("scope", "col")].to_vec(), [quoted(h.clone())].to_vec())) }
+    let trs = none_yet()
+    for row in rows {
+        let tds = none_yet()
+        for cell in row { tds.push(tree("td", none_yet(), [quoted(cell.clone())].to_vec())) }
+        trs.push(tree("tr", none_yet(), tds))
+    }
+    let tbl = tree("table", none_yet(), [
+        tree("caption", none_yet(), [quoted(caption)].to_vec()),
+        tree("thead", none_yet(), [tree("tr", none_yet(), ths)].to_vec()),
+        tree("tbody", none_yet(), trs)
+    ].to_vec())
+    boxed("div", "engineering-table", [tbl].to_vec())
+}
+
+fn eng_matrix_grid(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    let rows = amount_at(root, "rows").to_i64()
+    let cols = amount_at(root, "cols").to_i64()
+    let max_rows = amount_at(root, "maxRows").to_i64()
+    let max_cols = amount_at(root, "maxCols").to_i64()
+    let lock_rows = true_flag(root, "lockRows")
+    let lock_cols = true_flag(root, "lockCols")
+    let lock_square = true_flag(root, "lockSquare")
+
+    let head_kids = [tree("strong", none_yet(), [quoted(name.clone())].to_vec())].to_vec()
+    let sides = ["rows", "cols"]
+    for side in sides {
+        let is_rows = side == "rows"
+        let sq = lock_square && is_rows
+        let val = if is_rows { rows } else { cols }
+        let max_v = if sq { if max_rows < max_cols { max_rows } else { max_cols } } else if is_rows { max_rows } else { max_cols }
+        let hidden = (if is_rows { lock_rows } else { lock_cols }) || (lock_square && !is_rows)
+        let word = if sq { "Size" } else if is_rows { "Rows" } else { "Columns" }
+        let noun = if sq { "rows and columns" } else if is_rows { "rows" } else { "columns" }
+        let less = tree("button", [
+            attr("type", "button"),
+            flag("disabled", val <= 1),
+            attr("aria-label", "$name: fewer $noun"),
+            does("click", ["resize", side.clone(), "-1"].to_vec())
+        ].to_vec(), [quoted("−")].to_vec())
+        let more = tree("button", [
+            attr("type", "button"),
+            flag("disabled", val >= max_v),
+            attr("aria-label", "$name: more $noun"),
+            does("click", ["resize", side.clone(), "1"].to_vec())
+        ].to_vec(), [quoted("+")].to_vec())
+        head_kids.push(tree("span", [attr("class", "matrix-size"), flag("hidden", hidden)].to_vec(), [
+            tree("span", none_yet(), [quoted(word)].to_vec()),
+            less,
+            tree("span", none_yet(), [quoted("$val")].to_vec()),
+            more
+        ].to_vec()))
+    }
+
+    let cell_rows = value_list(root, "cells")
+    let inputs = none_yet()
+    for i in 0i64..rows {
+        let row_arr = if i.to_u64() < cell_rows.len() { list_items(cell_rows[i.to_u64()].clone()) } else { Vec.new<std.json.Value>() }
+        for j in 0i64..cols {
+            let val = if j.to_u64() < row_arr.len() { row_arr[j.to_u64()].as_str() ?? "" } else { "" }
+            let aria = "$name row ${i + 1}${if max_cols > 1 { ", column ${j + 1}" } else { "" }}"
+            inputs.push(tree("input", [
+                attr("data-at", "$i $j"),
+                attr("value", val),
+                attr("placeholder", "0"),
+                attr("maxlength", "30"),
+                attr("autocomplete", "off"),
+                attr("spellcheck", "false"),
+                attr("aria-label", aria)
+            ].to_vec(), none_yet()))
+        }
+    }
+
+    let note = if true_flag(root, "overflow") { "Some pasted values did not fit in $name and were left out." } else { "" }
+    "\u{7b}\"head\":${trees(head_kids)},\"cells\":${trees(inputs)},${attr("note", note)}\u{7d}"
+}
+
+fn eng_steps(root: std.json.Value) -> str {
+    let steps = value_list(root, "steps")
+    let total = if has(root, "step") { amount_at(root, "total").to_i64() } else { steps.len().to_i64() }
+    if total <= 0 { return "\u{7b}\"view\":[]\u{7d}" }
+    let at = amount_at(root, "index").to_i64()
+    if at < 0 { at = 0 }
+    if at >= total { at = total - 1 }
+    let step = if has(root, "step") { value_at(root, "step") } else { steps[at.to_u64()].clone() }
+    let counter_text = "${at + 1} / $total"
+    let controls = [
+        tree("button", [attr("type", "button"), flag("disabled", at == 0), does("click", ["step", "${at - 1}"].to_vec())].to_vec(), [quoted("Previous")].to_vec()),
+        tree("strong", none_yet(), [quoted(counter_text.clone())].to_vec()),
+        tree("button", [attr("type", "button"), flag("disabled", at == total - 1), does("click", ["step", "${at + 1}"].to_vec())].to_vec(), [quoted("Next")].to_vec())
+    ].to_vec()
+    if total > 5 {
+        controls.push(tree("input", [
+            attr("type", "range"),
+            attr("min", "0"),
+            attr("max", "${total - 1}"),
+            attr("value", "$at"),
+            attr("aria-label", "Solution step"),
+            attr("aria-valuetext", counter_text),
+            does("input", ["seek"].to_vec())
+        ].to_vec(), none_yet()))
+    }
+    let rows = value_list(step, "rows")
+    let host_kids = none_yet()
+    if !rows.is_empty() {
+        let width = value_at(step, "width").as_f64() ?? -1.0
+        let changed = value_list(step, "changed")
+        host_kids.push(eng_matrix_table("Step ${at + 1}", rows, width.to_i64(), changed))
+    }
+    let view = [
+        tree("summary", none_yet(), [quoted("Step-by-step solution ($total)")].to_vec()),
+        tree("div", none_yet(), controls),
+        tree("p", [attr("aria-live", "polite")].to_vec(), [quoted(read_text(step, "text"))].to_vec()),
+        tree("div", none_yet(), host_kids)
+    ].to_vec()
+    "\u{7b}\"view\":${trees(view)}\u{7d}"
+}
+
+fn eng_vec_text(vals: Vec<std.json.Value>) -> str {
+    let parts = none_yet()
+    for v in vals { parts.push(v.as_str() ?? "") }
+    "(${std.text.join(parts, ", ")})ᵀ"
+}
+
+fn eng_indices_text(vals: Vec<std.json.Value>) -> str {
+    let parts = none_yet()
+    for v in vals { parts.push("${(v.as_f64() ?? 0.0).to_i64() + 1}") }
+    if parts.is_empty() { "none" } else { std.text.join(parts, ", ") }
+}
+
+fn eng_matrix_result(root: std.json.Value) -> str {
+    let op = read_text(root, "operation")
+    let out = value_at(root, "out")
+    let kind = read_text(out, "kind")
+    let empty_changed = Vec.new<std.json.Value>()
+    let kids = none_yet()
+
+    if kind == "system" {
+        let sol = read_text(out, "solution")
+        if sol == "none" {
+            kids.push(eng_answer("No solution"))
+        } else {
+            kids.push(eng_answer("x = ${eng_vec_text(value_list(out, "value"))}"))
+            let basis = value_list(out, "basisCols")
+            if !basis.is_empty() {
+                kids.push(eng_p("Add any linear combination of these directions to x."))
+                kids.push(eng_matrix_table("Free directions · columns", basis, -1, empty_changed))
+            }
+        }
+        let line = if sol == "none" { "A row has zero coefficients and a nonzero right-hand side." }
+            else if sol == "unique" { "Unique solution" }
+            else { "Infinitely many solutions · free columns ${eng_indices_text(value_list(out, "free"))}" }
+        kids.push(eng_p(line))
+        let w = (value_at(out, "width").as_f64() ?? -1.0).to_i64()
+        kids.push(eng_matrix_table("Reduced [A | b]", value_list(out, "rows"), w, empty_changed))
+    } else if kind == "reduction" {
+        let pivots = value_list(out, "pivots")
+        let free = value_list(out, "free")
+        kids.push(eng_answer("Rank ${pivots.len()} · Nullity ${free.len()}"))
+        kids.push(eng_p("Pivot columns ${eng_indices_text(pivots.clone())} · Free columns ${eng_indices_text(free)}"))
+        if op == "bases" {
+            if !pivots.is_empty() {
+                kids.push(eng_matrix_table("Row space · basis rows", value_list(out, "basisRows"), -1, empty_changed))
+                kids.push(eng_matrix_table("Range · original pivot columns", value_list(out, "columns"), -1, empty_changed))
+            } else {
+                kids.push(eng_p("The row and column spaces contain only zero."))
+            }
+            let ker = value_list(out, "basisCols")
+            if !ker.is_empty() { kids.push(eng_matrix_table("Kernel · basis columns", ker, -1, empty_changed)) }
+            else { kids.push(eng_p("The null space contains only zero.")) }
+        } else {
+            let cap = if op == "ref" { "Row echelon form" } else { "Reduced row echelon form" }
+            kids.push(eng_matrix_table(cap, value_list(out, "rows"), -1, empty_changed))
+        }
+    } else if kind == "characteristic" {
+        kids.push(eng_answer("p(λ) = ${read_text(out, "polynomial")}"))
+        kids.push(eng_p("Cayley–Hamilton gives ${read_text(out, "matrixPolynomial")} = 0."))
+        kids.push(eng_matrix_table("Computed p(A)", value_list(out, "residual"), -1, empty_changed))
+        kids.push(eng_p("Largest absolute residual ≈ ${read_text(out, "residualSize")}"))
+        let inv = value_list(out, "inverse")
+        if !inv.is_empty() {
+            kids.push(eng_p("A⁻¹ = ${read_text(out, "inverseFormula")}"))
+            kids.push(eng_matrix_table("Inverse from p(A)", inv, -1, empty_changed))
+        } else {
+            kids.push(eng_p("No reliable inverse from this polynomial. Check the rank of A."))
+        }
+    } else if kind == "polynomial" {
+        kids.push(eng_answer("p(A) = ${read_text(out, "matrixPolynomial")}"))
+        kids.push(eng_matrix_table("Evaluated matrix", value_list(out, "value"), -1, empty_changed))
+    } else if kind == "lu" {
+        kids.push(eng_answer("PA = LU"))
+        kids.push(eng_matrix_table("Permutation P", value_list(out, "p"), -1, empty_changed))
+        kids.push(eng_matrix_table("Lower L", value_list(out, "l"), -1, empty_changed))
+        kids.push(eng_matrix_table("Upper U", value_list(out, "u"), -1, empty_changed))
+    } else if kind == "qr" {
+        kids.push(eng_answer("A = QR"))
+        kids.push(eng_matrix_table("Gram–Schmidt · orthogonal columns", value_list(out, "orthogonal"), -1, empty_changed))
+        kids.push(eng_matrix_table("Orthonormal Q", value_list(out, "q"), -1, empty_changed))
+        kids.push(eng_matrix_table("Upper triangular R", value_list(out, "r"), -1, empty_changed))
+    } else if kind == "adjugate" {
+        kids.push(eng_answer("det A = ${read_text(out, "det")}"))
+        kids.push(eng_matrix_table("Minors", value_list(out, "minors"), -1, empty_changed))
+        kids.push(eng_matrix_table("Cofactors", value_list(out, "signed"), -1, empty_changed))
+        kids.push(eng_matrix_table("Adjugate", value_list(out, "value"), -1, empty_changed))
+    } else if kind == "cramer" {
+        kids.push(eng_answer("det A = ${read_text(out, "det")}"))
+        let vals = value_list(out, "value")
+        let dets = value_list(out, "determinants")
+        let rows = Vec.new<Vec<str>>()
+        for i in 0..vals.len() {
+            let d = if i < dets.len() { dets[i].as_str() ?? "" } else { "" }
+            rows.push(["x${i + 1}", d, vals[i].as_str() ?? ""].to_vec())
+        }
+        kids.push(eng_data_table("Cramer’s rule", ["Variable", "det Aᵢ", "det Aᵢ / det A"].to_vec(), rows))
+    } else if kind == "diagonal" {
+        let p_mat = value_list(out, "p")
+        kids.push(eng_answer(if !p_mat.is_empty() { "A = PDP⁻¹" } else { "Not diagonalizable over ℝ" }))
+        for g in value_list(out, "groups") {
+            let cap = "λ = ${read_text(g, "lambda")} · multiplicity ${amount_at(g, "count").to_i64()} · eigenvectors"
+            kids.push(eng_matrix_table(cap, value_list(g, "basisCols"), -1, empty_changed))
+        }
+        if !p_mat.is_empty() {
+            kids.push(eng_matrix_table("P", p_mat, -1, empty_changed))
+            kids.push(eng_matrix_table("D", value_list(out, "d"), -1, empty_changed))
+            kids.push(eng_matrix_table("P⁻¹", value_list(out, "inverse"), -1, empty_changed))
+        }
+    } else if kind == "quadratic" {
+        kids.push(eng_answer("${read_text(out, "classification")} · bᵀAb = ${read_text(out, "value")}"))
+        let pos = amount_at(out, "pos").to_i64()
+        let neg = amount_at(out, "neg").to_i64()
+        let zero = amount_at(out, "zero").to_i64()
+        kids.push(eng_p("Positive $pos · Negative $neg · Zero $zero"))
+        kids.push(eng_p("On the unit sphere, minimum ≈ ${read_text(out, "min")} and maximum ≈ ${read_text(out, "max")}."))
+        kids.push(eng_matrix_table("Symmetric part S", value_list(out, "symmetric"), -1, empty_changed))
+        kids.push(eng_matrix_table("Orthogonal axes Q", value_list(out, "q"), -1, empty_changed))
+        kids.push(eng_matrix_table("D = QᵀSQ", value_list(out, "d"), -1, empty_changed))
+    } else if kind == "least" {
+        kids.push(eng_answer("x = ${eng_vec_text(value_list(out, "x"))}"))
+        let basis = value_list(out, "basisCols")
+        if !basis.is_empty() {
+            kids.push(eng_p("Add any linear combination of these directions to x."))
+            kids.push(eng_matrix_table("Free directions · columns", basis, -1, empty_changed))
+        }
+        kids.push(eng_p("Residual norm ‖b − Ax‖₂ ≈ ${read_text(out, "residualSize")}"))
+        let proj = value_list(out, "projection")
+        let res = value_list(out, "residual")
+        let rows = Vec.new<Vec<str>>()
+        for i in 0..proj.len() {
+            let rv = if i < res.len() { res[i].as_str() ?? "" } else { "" }
+            rows.push(["${i + 1}", proj[i].as_str() ?? "", rv].to_vec())
+        }
+        kids.push(eng_data_table("Projection onto Col(A)", ["Row", "Ax", "b − Ax"].to_vec(), rows))
+    } else if kind == "geometry" {
+        let orth = if true_flag(out, "orthogonal") { " · Orthogonal" } else { "" }
+        kids.push(eng_answer("Angle ≈ ${read_text(out, "angle")}°$orth"))
+        kids.push(eng_p("A · b = ${read_text(out, "dot")}   ·   ‖A‖ = ${read_text(out, "length")}   ·   ‖b‖ = ${read_text(out, "other")}"))
+        kids.push(eng_p("Distance = ${read_text(out, "distance")}"))
+        kids.push(eng_p("Projection of b onto A = ${eng_vec_text(value_list(out, "projection"))}"))
+    } else if kind == "transform" {
+        kids.push(eng_answer("T(b) = ${eng_vec_text(value_list(out, "value"))}"))
+        kids.push(eng_p("Rank ${amount_at(out, "rank").to_i64()} · Nullity ${amount_at(out, "nullity").to_i64()}"))
+        let inj = if true_flag(out, "injective") { "One-to-one" } else { "Not one-to-one" }
+        let onto = if true_flag(out, "onto") { "Onto" } else { "Not onto" }
+        kids.push(eng_p("$inj · $onto"))
+    } else if kind == "scalar" {
+        let lhs = match op { "trace" => "tr A", "rank" => "Rank of A", _ => "det A" }
+        kids.push(eng_answer("$lhs = ${read_text(out, "value")}"))
+        if op == "rank" { kids.push(eng_p("Nullity = ${amount_at(out, "nullity").to_i64()}")) }
+        if op == "determinant" && true_flag(out, "isZero") { kids.push(eng_p("A has no inverse.")) }
+    } else if kind == "eigenvalues" {
+        let rows = Vec.new<Vec<str>>()
+        let vals = value_list(out, "value")
+        for i in 0..vals.len() {
+            let e = vals[i].clone()
+            rows.push(["λ${i + 1}", read_text(e, "text"), read_text(e, "mag")].to_vec())
+        }
+        kids.push(eng_data_table("Eigenvalues of A", ["", "Value", "Magnitude"].to_vec(), rows))
+    } else {
+        let cap = match op {
+            "add" => "A + B",
+            "subtract" => "A − B",
+            "multiply" => "AB",
+            "inverse" => "A⁻¹",
+            "transpose" => "Aᵀ",
+            "similarity" => "B⁻¹AB",
+            "power" => "A^(${amount_at(out, "degree").to_i64()})",
+            _ => op
+        }
+        kids.push(eng_matrix_table(cap, value_list(out, "value"), -1, empty_changed))
+    }
+    "\u{7b}\"view\":${trees(kids)}\u{7d}"
+}
+
+fn eng_math_topics(root: std.json.Value) -> str {
+    let items = value_list(root, "topics")
+    let groups = none_yet()
+    let cur_course = ""
+    let cur_opts = none_yet()
+    for item in items {
+        let course = read_text(item, "course")
+        if !cur_course.is_empty() && course != cur_course {
+            groups.push(tree("optgroup", [attr("label", cur_course.clone())].to_vec(), cur_opts))
+            cur_opts = none_yet()
+        }
+        cur_course = course
+        cur_opts.push(tree("option", [attr("value", read_text(item, "id"))].to_vec(), [quoted(read_text(item, "title"))].to_vec()))
+    }
+    if !cur_course.is_empty() {
+        groups.push(tree("optgroup", [attr("label", cur_course)].to_vec(), cur_opts))
+    }
+    trees(groups)
+}
+
+fn eng_math_guided(root: std.json.Value) -> str {
+    let active = true_flag(root, "active")
+    let kids = none_yet()
+    if active {
+        let inputs = none_yet()
+        for f in value_list(root, "fields") {
+            let inp = tree("input", [
+                attr("name", "courseField"),
+                flag("required", true),
+                attr("maxlength", "110"),
+                attr("spellcheck", "false"),
+                attr("value", read_text(f, "value"))
+            ].to_vec(), none_yet())
+            inputs.push(tree("label", none_yet(), [tree("span", none_yet(), [quoted(read_text(f, "name"))].to_vec()), inp].to_vec()))
+        }
+        kids.push(eng_hint(read_text(root, "hint")))
+        kids.push(boxed("div", "math-inputs", inputs))
+    }
+    "\u{7b}${flag("disableAsk", active)},${flag("hideFree", active)},${flag("hideGuided", !active)},\"view\":${trees(kids)}\u{7d}"
+}
+
+fn eng_matrix_form(root: std.json.Value) -> str {
+    let op = read_text(root, "operation")
+    let a_rows = amount_at(root, "aRows").to_i64()
+    let a_cols = amount_at(root, "aCols").to_i64()
+    let b_cols = amount_at(root, "bCols").to_i64()
+    let needs_b = op == "add" || op == "subtract" || op == "multiply" || op == "similarity"
+    let needs_vec = op == "system" || op == "cramer" || op == "least" || op == "geometry" || op == "quadratic" || op == "transform"
+    let is_square = op == "cramer" || op == "inverse" || op == "determinant" || op == "eigenvalues"
+        || op == "diagonal" || op == "power" || op == "trace" || op == "polynomial" || op == "cayley"
+        || op == "lu" || op == "adjugate" || op == "quadratic" || op == "similarity"
+    let a_r = a_rows
+    let a_c = if is_square { a_rows } else if op == "geometry" { 1i64 } else { a_cols }
+    let a_lock_c = op == "geometry"
+    let vec_r = if op == "transform" { a_c } else { a_r }
+    let b_r = if op == "multiply" { a_c } else { a_r }
+    let b_c = if op == "multiply" { b_cols } else { a_c }
+    let b_lock_r = true
+    let b_lock_c = op != "multiply"
+    let fields = [
+        flag("needsB", needs_b),
+        flag("needsVec", needs_vec),
+        flag("showPower", op == "power"),
+        flag("showPoly", op == "polynomial"),
+        "\"aFit\":\u{7b}\"rows\":$a_r,\"cols\":$a_c,${flag("lockRows", false)},${flag("lockCols", a_lock_c)},${flag("lockSquare", is_square)}\u{7d}",
+        "\"vecFit\":\u{7b}\"rows\":$vec_r,\"cols\":1,${flag("lockRows", true)},${flag("lockCols", true)},${flag("lockSquare", false)}\u{7d}",
+        "\"bFit\":\u{7b}\"rows\":$b_r,\"cols\":$b_c,${flag("lockRows", b_lock_r)},${flag("lockCols", b_lock_c)},${flag("lockSquare", false)}\u{7d}"
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn eng_match_list(values: Vec<std.json.Value>, target: str) -> str {
+    let out = Vec.new<bool>()
+    for v in values { out.push(v.as_str() == .Some(target.clone())) }
+    std.json.encode(out)
+}
+
+fn eng_panel_fields(root: std.json.Value) -> str {
+    let panel = read_text(root, "panel")
+    if panel == "complex" {
+        let unit = read_text(root, "unit")
+        let alone = read_text(root, "operation") == "convert"
+        let items = none_yet()
+        for f in value_list(root, "fields") {
+            let label = read_text(f, "label")
+            let polar = read_text(f, "form") == "polar"
+            let first = "$label${if polar { ", size" } else { ", real part" }}"
+            let second = "$label${if polar { ", angle" } else { ", imaginary part" }}"
+            let join = if polar { "∠" } else { "+ j" }
+            let unit_text = if !polar { "" } else if unit == "deg" { "°" } else { "rad" }
+            let old = read_text(root, "previousUnit")
+            let convert = has(f, "previous") && (read_text(f, "previous") != read_text(f, "form") || (polar && old != unit))
+            let pair = if convert { er_reform(f, old, unit, polar) ?? "null" } else { "null" }
+            let extra = if pair == "null" { "" } else { ",\"values\":$pair" }
+            items.push("\u{7b}${attr("firstLabel", first)},${attr("secondLabel", second)},${attr("join", join)},${attr("unitText", unit_text)}$extra\u{7d}")
+        }
+        return "\u{7b}${flag("alone", alone)},\"fields\":[${std.text.join(items, ",")}]\u{7d}"
+    }
+    if panel == "rectifier" {
+        let label = if read_text(root, "circuit") == "three-phase" { "Line-to-line voltage (V RMS)" } else { "Supply voltage (V RMS)" }
+        return "\u{7b}${attr("supplyLabel", label)}\u{7d}"
+    }
+    if panel == "stats" || panel == "info" || panel == "antenna" || panel == "eseries" {
+        return "\u{7b}\"active\":${eng_match_list(value_list(root, "modes"), read_text(root, "mode"))}\u{7d}"
+    }
+    if panel == "dc" { return "\u{7b}${flag("separate", read_text(root, "mode") == "separately")}\u{7d}" }
+    if panel == "pu" { return "\u{7b}${flag("changeBase", read_text(root, "mode") == "change_base")}\u{7d}" }
+    if panel == "pfc" { return "\u{7b}${flag("threePh", read_text(root, "sys") == "three-phase")}\u{7d}" }
+    if panel == "fir" {
+        let ft = read_text(root, "firType")
+        return "\u{7b}${flag("dual", ft == "bandpass" || ft == "bandstop")}\u{7d}"
+    }
+    if panel == "mod" {
+        let mode = read_text(root, "mode")
+        let is_analog = mode == "am" || mode == "fm"
+        let group_target = if is_analog { "analog" } else { "digital" }
+        let analogs = Vec.new<bool>()
+        for a in value_list(root, "analogs") { analogs.push(is_analog && a.as_str() == .Some(mode.clone())) }
+        return "\u{7b}\"activeGroups\":${eng_match_list(value_list(root, "groups"), group_target)},\"activeAnalogs\":${std.json.encode(analogs)}\u{7d}"
+    }
+    if panel == "resistor" {
+        let dir = read_text(root, "dir")
+        let bands = amount_at(root, "bands").to_i64()
+        let is_decode = dir == "decode"
+        let fields = [
+            "\"activeDirs\":${eng_match_list(value_list(root, "dirs"), dir)}",
+            flag("needB3", is_decode && bands >= 5),
+            flag("needTcDecode", is_decode && bands == 6),
+            flag("needTcEncode", !is_decode && bands == 6)
+        ].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    "null"
+}
+
+fn eng_unit_options(root: std.json.Value) -> str {
+    let units = value_list(root, "units")
+    let selected = amount_at(root, "selected").to_i64()
+    let opts = none_yet()
+    for i in 0..units.len() {
+        let u = units[i].clone()
+        let attrs = [attr("value", read_text(u, "id"))].to_vec()
+        if i.to_i64() == selected { attrs.push(flag("selected", true)) }
+        opts.push(tree("option", attrs, [quoted(read_text(u, "name"))].to_vec()))
+    }
+    trees(opts)
+}
+
+fn eng_resistor_bands(root: std.json.Value) -> str {
+    let ths = none_yet()
+    for h in ["Band", "Colour", "Meaning"] { ths.push(tree("th", [attr("scope", "col")].to_vec(), [quoted(h)].to_vec())) }
+    let trs = none_yet()
+    for b in value_list(root, "bands") {
+        let hex = read_text(b, "hex")
+        let swatch = tree("span", [attr("style", "display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--c-line);vertical-align:middle;margin-right:6px;background-color:$hex")].to_vec(), none_yet())
+        let colour_td = tree("td", none_yet(), [swatch, quoted(read_text(b, "colour"))].to_vec())
+        trs.push(tree("tr", none_yet(), [
+            tree("td", none_yet(), [quoted(read_text(b, "role"))].to_vec()),
+            colour_td,
+            tree("td", none_yet(), [quoted(read_text(b, "meaning"))].to_vec())
+        ].to_vec()))
+    }
+    let tbl = tree("table", none_yet(), [
+        tree("caption", none_yet(), [quoted("Resistor colour bands")].to_vec()),
+        tree("thead", none_yet(), [tree("tr", none_yet(), ths)].to_vec()),
+        tree("tbody", none_yet(), trs)
+    ].to_vec())
+    boxed("div", "engineering-table", [tbl].to_vec())
+}
+
+fn eng_parts(root: std.json.Value) -> str {
+    let tool = read_text(root, "tool")
+    let raw = read_text(root, "rawParts")
+    let wanted = read_text(root, "wanted")
+    let last = read_text(root, "last")
+    let panel_ids = value_list(root, "panelIds")
+
+    let ids = none_yet()
+    let labels = none_yet()
+    if !raw.is_empty() {
+        for chunk in std.text.split(raw, ";") {
+            if chunk.is_empty() { continue }
+            let pair = std.text.split(chunk, ":")
+            if pair.len() >= 2 {
+                ids.push(pair[0].clone())
+                labels.push(pair[1].clone())
+            }
+        }
+    }
+
+    let has_tool = false
+    for p in panel_ids { if p.as_str() == .Some(tool.clone()) { has_tool = true; break } }
+    let reset_tool = ids.is_empty() && !has_tool
+    let active_tool = if reset_tool { "" } else { tool }
+    let pref = if !wanted.is_empty() { wanted } else { last }
+    let current = active_tool.clone()
+    if !ids.is_empty() {
+        let matched = false
+        for id in ids { if id == pref { matched = true; break } }
+        current = if matched { pref } else { ids[0].clone() }
+    }
+
+    let buttons = none_yet()
+    for i in 0..ids.len() {
+        let on = ids[i] == current
+        buttons.push(tree("button", [
+            attr("type", "button"),
+            attr("aria-pressed", "$on"),
+            does("click", ["part", ids[i].clone()].to_vec())
+        ].to_vec(), [quoted(labels[i].clone())].to_vec()))
+    }
+    let hidden = Vec.new<bool>()
+    for p in panel_ids { hidden.push(p.as_str() != .Some(current.clone())) }
+    let fields = [
+        flag("resetTool", reset_tool),
+        attr("current", current),
+        flag("hideRow", ids.is_empty()),
+        "\"buttons\":${trees(buttons)}",
+        "\"hidden\":${std.json.encode(hidden)}"
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn eng_copy(root: std.json.Value) -> str {
+    let caption = read_text(root, "caption")
+    let label = match read_text(root, "state") {
+        "copied" => "Copied",
+        "failed" => "Copy failed",
+        _ => "Copy"
+    }
+    tree("button", [
+        attr("type", "button"),
+        attr("class", "engineering-copy"),
+        attr("aria-label", "Copy $caption as TSV")
+    ].to_vec(), [quoted(label)].to_vec())
+}
+
+fn eng_slider(root: std.json.Value) -> str {
+    let label = read_text(root, "label")
+    tree("input", [
+        attr("type", "range"),
+        attr("class", "engineering-slider"),
+        attr("min", read_text(root, "min")),
+        attr("max", read_text(root, "max")),
+        attr("step", read_text(root, "step")),
+        attr("aria-label", "$label slider")
+    ].to_vec(), none_yet())
+}
+
+fn eng_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "recalculate" => "Recalculate",
+        "error" => "Could not calculate a result.",
+        "copied" => "Copied",
+        "copyFailed" => "Copy failed",
+        "noConstants" => "No CODATA 2022 constants matched your search.",
+        "noFormulas" => "No EEE formulas matched your search.",
+        "kmapNote" => "Karnaugh map grid is displayed for 2 to 4 variables; exact Quine-McCluskey SOP and POS are shown above.",
+        "qwNote" => "Quarter-wave matching requires a nonzero real load resistance R_L > 0.",
+        "stubNote" => "Single-stub matching is not possible when R_L = 0.",
+        "samplingNote" => "Original waveform omitted because more than 30 cycles fall in the sampled window (${read_text(root, "cycles")} cycles).",
+        _ => ""
+    }
+}
+
+fn eng_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "smithLoad" => quoted(er_smith_load(root)),
+        "matrixExample" => er_example(read_text(root, "key")),
+        "unitFields" => er_unit_fields(root),
+        "gridEdit" => er_grid(root),
+        "stateFit" => er_state_fit(root),
+        "figure" => eng_figure(root),
+        "kmap" => eng_kmap(root),
+        "matrixGrid" => eng_matrix_grid(root),
+        "steps" => eng_steps(root),
+        "matrixResult" => eng_matrix_result(root),
+        "mathTopics" => eng_math_topics(root),
+        "mathGuided" => eng_math_guided(root),
+        "matrixForm" => eng_matrix_form(root),
+        "panelFields" => eng_panel_fields(root),
+        "unitOptions" => eng_unit_options(root),
+        "resistorBands" => eng_resistor_bands(root),
+        "parts" => eng_parts(root),
+        "copy" => eng_copy(root),
+        "slider" => eng_slider(root),
+        _ => quoted(eng_message(root))
+    }
+}

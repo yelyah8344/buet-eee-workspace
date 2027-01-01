@@ -9,9 +9,12 @@
   const INK = "#1d1a1c";
   const GRID = "#e4ddd4";
 
+  const { ask, create, fill } = window.PlannerView;
+  const page = (part, data) => ask("learn", { part, ...data });
+
   function createPad({ sheet = null, maxPoints = Infinity, readOnly = false,
     label = "Drawing pad. Draw your working with a pen or mouse." } = {}) {
-    let canvas, ctx, box;
+    let canvas, ctx, box, bar;
     let strokes = [];
     let history = [];
     let drawing = null;
@@ -141,61 +144,47 @@
       drawing = null;
     }
 
-    function update() {
-      if (!box) return;
-      if (readOnly) return;
-      box.querySelector("[data-draw=undo]").disabled = !history.length;
-      box.querySelector("[data-draw=clear]").disabled = !strokes.length;
-      box.dispatchEvent(new CustomEvent("study-draw:change", { detail: { ink: strokes.length > 0, points: totalPoints() } }));
+    function syncBar() {
+      if (!box || readOnly || !bar) return;
+      fill(bar, page("drawBar", { tool, grid, canUndo: history.length > 0, canClear: strokes.length > 0 }));
     }
 
-    function control(label, name, onClick) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "planner-button";
-      b.textContent = label;
-      b.dataset.draw = name;
-      b.addEventListener("click", onClick);
-      return b;
+    function update() {
+      if (!box || readOnly) return;
+      syncBar();
+      box.dispatchEvent(new CustomEvent("study-draw:change", { detail: { ink: strokes.length > 0, points: totalPoints() } }));
     }
 
     function setTool(next) {
       tool = next;
-      for (const name of ["pen", "eraser"]) box.querySelector("[data-draw=" + name + "]").setAttribute("aria-pressed", String(tool === name));
+      syncBar();
     }
 
     function mount(container) {
       if (!container || box) return;
       box = container;
-      const bar = document.createElement("div");
-      bar.className = "planner-actions study-draw-bar";
-      const gridLabel = document.createElement("label");
-      const gridBox = document.createElement("input");
-      gridBox.type = "checkbox";
-      gridBox.checked = grid;
-      gridBox.addEventListener("change", () => { grid = gridBox.checked; size(); });
-      gridLabel.append(gridBox, " Grid");
-      bar.append(
-        control("Pen", "pen", () => setTool("pen")),
-        control("Eraser", "eraser", () => setTool("eraser")),
-        control("Undo", "undo", () => { if (history.length) { strokes = history.pop(); size(); update(); } }),
-        control("Clear", "clear", () => clear()),
-        gridLabel,
-      );
-      canvas = document.createElement("canvas");
-      canvas.className = "study-draw-canvas";
-      canvas.setAttribute("role", "img");
-      canvas.setAttribute("aria-label", label);
+      canvas = create(page("drawCanvas", { label }));
       ctx = canvas.getContext("2d");
       if (readOnly) box.replaceChildren(canvas);
       else {
+        bar = create(page("drawBar", { tool, grid, canUndo: history.length > 0, canClear: strokes.length > 0 }));
+        bar.addEventListener("click", event => {
+          const btn = event.target.closest?.("[data-draw]");
+          if (!btn) return;
+          const name = btn.dataset.draw;
+          if (name === "pen" || name === "eraser") setTool(name);
+          else if (name === "undo") { if (history.length) { strokes = history.pop(); size(); update(); } }
+          else if (name === "clear") clear();
+        });
+        bar.addEventListener("change", event => {
+          if (event.target.type === "checkbox") { grid = event.target.checked; size(); }
+        });
         canvas.addEventListener("pointerdown", down);
         canvas.addEventListener("pointermove", move);
         canvas.addEventListener("pointerup", up);
         canvas.addEventListener("pointercancel", up);
         canvas.addEventListener("lostpointercapture", up);
         box.replaceChildren(bar, canvas);
-        setTool("pen");
       }
       new ResizeObserver(() => { if (!box.hidden) size(); }).observe(canvas);
       update();
@@ -237,10 +226,7 @@
       pointer = null;
       if (canvas) size();
       if (notify) update();
-      else if (!readOnly && box) {
-        box.querySelector("[data-draw=undo]").disabled = true;
-        box.querySelector("[data-draw=clear]").disabled = !strokes.length;
-      }
+      else if (!readOnly && box) syncBar();
     }
 
     return {

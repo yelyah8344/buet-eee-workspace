@@ -35,10 +35,13 @@
       .filter(group => group.tools.length)];
   }
 
+  const { ask, draw } = window.PlannerView;
+  const page = (part, data) => ask("labTools", { part, ...data });
+
   function activeTerm() {
     const catalog = window.BUET_CATALOG;
     const term = catalog?.SEMESTERS[catalog.active()];
-    return term ? { label: "This term (" + term.label + ")", codes: term.courses.map(course => course.code) } : { label: "", codes: [] };
+    return term ? { label: page("engTermLabel", { label: term.label }), codes: term.courses.map(course => course.code) } : { label: "", codes: [] };
   }
 
   function init(select, view) {
@@ -47,63 +50,38 @@
 
     const picker = document.createElement("div");
     picker.id = "engineering-picker";
-    picker.innerHTML = `
-      <div class="engineering-picker-bar">
-        <strong class="engineering-current-tool"></strong>
-        <button type="button" aria-controls="engineering-picker-list" aria-expanded="false">Change tool</button>
-        <input type="search" aria-label="Search engineering tools" aria-controls="engineering-picker-list">
-      </div>
-      <div id="engineering-picker-list" hidden></div>`;
+    draw(picker, page("engShell", { count: tools.size, chosen: "", expanded: false }), () => {});
     const [current, change, search] = picker.firstElementChild.children;
     const list = picker.lastElementChild;
-    search.placeholder = "Search " + tools.size + " tools…";
     const selectLabel = select.closest("label");
     selectLabel.before(picker);
     selectLabel.hidden = true;
 
     const collapsed = new Set();
-    function chips(entries) {
-      const row = document.createElement("div");
-      row.className = "engineering-chips";
-      for (const tool of entries) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.dataset.tool = tool.value;
-        chip.textContent = tool.label;
-        if (tool.parts.length) {
-          const parts = document.createElement("small");
-          parts.textContent = tool.parts.map(part => part.label).join(", ");
-          chip.append(parts);
-        }
-        chip.setAttribute("aria-pressed", String(tool.value === select.value));
-        row.append(chip);
-      }
-      return row;
-    }
-
     function render() {
       const searching = Boolean(search.value.trim());
       const term = activeTerm();
       const matches = searching ? filter(toolGroups, search.value) : termFirst(toolGroups, term.label, term.codes);
-      list.replaceChildren();
-      for (const group of matches) {
-        const section = document.createElement("details");
-        const heading = document.createElement("summary");
-        heading.textContent = group.label;
-        section.open = searching || !collapsed.has(group.label);
-        section.append(heading, chips(group.tools));
-        heading.addEventListener("click", () => {
-          if (section.open) collapsed.add(group.label);
-          else collapsed.delete(group.label);
-        });
-        list.append(section);
-      }
-      if (!matches.length) {
-        const empty = document.createElement("p");
-        empty.setAttribute("role", "status");
-        empty.textContent = "No matching tools.";
-        list.append(empty);
-      }
+      const data = matches.map(group => ({
+        label: group.label,
+        open: searching || !collapsed.has(group.label),
+        tools: group.tools.map(t => ({ value: t.value, label: t.label, parts: (t.parts || []).map(p => p.label) })),
+      }));
+      draw(list, page("engList", { groups: data, selected: select.value }), ([action, value], event) => {
+        if (action === "toggle") {
+          const section = event.target.closest("details");
+          if (section?.open) collapsed.add(value);
+          else collapsed.delete(value);
+        } else if (action === "pick") {
+          // A search for one calculation inside a tool opens that calculation.
+          const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+          const part = words.length && tools.get(value).parts.find(p => words.every(word => p.label.toLowerCase().includes(word)));
+          if (part) select.dataset.part = part.id;
+          select.value = value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          change.focus();
+        }
+      });
     }
 
     function setExpanded(expanded) {
@@ -128,17 +106,6 @@
     search.addEventListener("focus", () => { if (list.hidden) setExpanded(true); });
     search.addEventListener("click", () => { if (list.hidden) setExpanded(true); });
     search.addEventListener("input", () => setExpanded(true));
-    list.addEventListener("click", event => {
-      const chip = event.target.closest("button[data-tool]");
-      if (!chip) return;
-      // A search for one calculation inside a tool opens that calculation.
-      const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const part = words.length && tools.get(chip.dataset.tool).parts.find(part => words.every(word => part.label.toLowerCase().includes(word)));
-      if (part) select.dataset.part = part.id;
-      select.value = chip.dataset.tool;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      change.focus();
-    });
     picker.addEventListener("keydown", event => {
       if (event.key === "Enter" && event.target === search && search.value.trim()) {
         event.preventDefault();

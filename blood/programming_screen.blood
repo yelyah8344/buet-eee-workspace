@@ -1,0 +1,138 @@
+namespace planner
+
+// Programming labs (programming-labs.js) and C/C++ Lab (cpp.js).
+
+fn prg_opt(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn prg_gate(root: std.json.Value) -> str {
+    let known = true_flag(root, "known")
+    let msg = if known { "Numeric Lab is for BUET EEE students. Sign in with your BUET EEE email to open it." } else { "Checking your sign-in…" }
+    trees([
+        tree("p", [attr("role", "status")].to_vec(), [quoted(msg)].to_vec()),
+        tree("button", [attr("type", "button"), attr("class", "planner-button"), flag("hidden", !known), does("click", ["signIn"].to_vec())].to_vec(), [quoted("Sign in")].to_vec())
+    ].to_vec())
+}
+
+fn prg_saved_options(root: std.json.Value) -> str {
+    let out = [prg_opt("", "Open saved file")].to_vec()
+    for name in text_items(root, "names") {
+        out.push(prg_opt(name.clone(), name))
+    }
+    trees(out)
+}
+
+fn prg_example_options(root: std.json.Value) -> str {
+    let out = none_yet()
+    let ph = read_text(root, "placeholder")
+    if !ph.is_empty() { out.push(prg_opt("", ph)) }
+    for label in text_items(root, "labels") {
+        out.push(prg_opt(label.clone(), label))
+    }
+    trees(out)
+}
+
+fn prg_msg(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    match read_text(root, "key") {
+        "discardConfirm" => "Discard edits to the current file?",
+        "quotaError" => "Browser storage is full. Export the file to keep a copy.",
+        "renameNeedsSave" => "Save the file before renaming it.",
+        "renamePrompt" => "Rename file",
+        "saveAsPrompt" => "Save file as",
+        "duplicateName" => "A saved file already uses that name.",
+        "saved" => "Saved $name",
+        "deleteConfirm" => "Delete $name?",
+        "deleted" => "Saved file deleted.",
+        "unsavedLabel" => if name.is_empty() { "your C/C++ program" } else { "your C/C++ program $name" },
+        "untitled" => {
+            let n = amount_at(root, "n").to_u64()
+            if n > 1 { "Untitled $n" } else { "Untitled" }
+        },
+        _ => ""
+    }
+}
+
+fn prg_tabs(root: std.json.Value) -> str {
+    let selected = read_text(root, "selected")
+    let out = none_yet()
+    for kind in text_items(root, "tabs") {
+        let on = kind == selected
+        out.push("\u{7b}${flag("selected", on)},${attr("ariaSelected", "$on")},\"tabIndex\":${if on { "0" } else { "-1" }},${flag("hidePanel", !on)}\u{7d}")
+    }
+    trees(out)
+}
+
+fn cpp_standards(root: std.json.Value) -> str {
+    let is_cpp = read_text(root, "lang") == "cpp"
+    let filename = if is_cpp { "main.cpp" } else { "main.c" }
+    let opts = if is_cpp { [prg_opt("c++17", "C++17"), prg_opt("c++20", "C++20")].to_vec() }
+        else { [prg_opt("c11", "C11"), prg_opt("c17", "C17")].to_vec() }
+    "\u{7b}${attr("filename", filename)},\"options\":${trees(opts)}\u{7d}"
+}
+
+fn cpp_state(root: std.json.Value) -> str {
+    let phase = read_text(root, "phase")
+    let busy = phase == "loading" || phase == "compiling" || phase == "running"
+    let stop_text = if phase == "loading" { "Cancel" } else { "Stop" }
+    let hide_progress = phase != "loading"
+    "\u{7b}${flag("busy", busy)},${attr("stopText", stop_text)},${flag("hideProgress", hide_progress)}\u{7d}"
+}
+
+fn cpp_diagnostics(root: std.json.Value) -> str {
+    let out = none_yet()
+    for row in value_list(root, "rows") {
+        let line = read_text(row, "text")
+        if line.is_empty() { continue }
+        let row_num = amount_at(row, "line").to_i64()
+        let col_num = amount_at(row, "col").to_i64()
+        if row_num > 0 {
+            out.push(tree("button", [attr("type", "button"), attr("class", "code-lab-diagnostic"),
+                does("click", ["jump", "$row_num", "$col_num"].to_vec())].to_vec(), [quoted(line)].to_vec()))
+        } else {
+            out.push(tree("div", none_yet(), [quoted(line)].to_vec()))
+        }
+    }
+    trees(out)
+}
+
+fn cpp_msg(root: std.json.Value) -> str {
+    let secs = read_text(root, "secs")
+    match read_text(root, "key") {
+        "timeLimit" => "Program stopped at the time limit.",
+        "running" => "Running · compiled in $secs",
+        "exit" => "Exit code ${read_text(root, "code")} · compiled in $secs",
+        "runError" => "Could not run the WebAssembly program.",
+        "loading" => "Loading … (104 MB, first time only)",
+        "loadTimeout" => "Clang load timed out. Try again to use any cached chunks.",
+        "loadProgress" => "Loading … (${read_text(root, "bytes")} / ${read_text(root, "total")} MB, first time only)",
+        "readyNet" => "Clang ready in $secs",
+        "readyCache" => "Clang ready from cache in $secs",
+        "compileFailed" => "Compilation failed",
+        "compiled" => "Compiled in $secs",
+        "workerError" => "Could not load the Clang worker.",
+        "compiling" => "Compiling ${read_text(root, "filename")}",
+        "compileTimeout" => "Compiler stopped at the time limit.",
+        "stopped" => "Stopped.",
+        _ => ""
+    }
+}
+
+fn prg_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "gate" => prg_gate(root),
+        "savedOptions" => prg_saved_options(root),
+        "exampleOptions" => prg_example_options(root),
+        "tabs" => prg_tabs(root),
+        "cppStandards" => cpp_standards(root),
+        "cppState" => cpp_state(root),
+        "cppDiagnostics" => cpp_diagnostics(root),
+        "cppOutput" => {
+            let text = read_text(root, "text")
+            if read_text(root, "stream") == "stderr" { worded("span", "code-lab-stderr", text) } else { quoted(text) }
+        },
+        "cppMessage" => quoted(cpp_msg(root)),
+        _ => quoted(prg_msg(root))
+    }
+}

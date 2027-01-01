@@ -2,14 +2,16 @@
 (function () {
   "use strict";
   const KEY = "bsd_laboratory_v1";
-  const MAX_FILE = 100000, START_ROWS = 6;
-  // The rules are in Blood (blood/lab_report.blood).
+  const MAX_FILE = 100000;
+  // The rules are in Blood (blood/lab_report.blood) and the screen in blood/laboratory_screen.blood.
   const tool = (op, input) => window.PlannerBlood.ask("lab_tool", op, input);
-  const { writing: WRITING, cover: COVER, rows: MAX_ROWS, cell: MAX_CELL, latex: MAX_LATEX } = tool("limits");
+  const { writing: WRITING, cover: COVER, rows: MAX_ROWS, latex: MAX_LATEX } = tool("limits");
+  const { ask, draw, create } = window.PlannerView;
+  const page = (part, data) => ask("laboratory", { part, ...data });
+  const msg = key => page("message", { key });
   const EXAMPLE = { names: ["Current (A)", "Voltage (V)"], expected: "5",
     rows: [["0.1", "0.49"], ["0.2", "1.04"], ["0.3", "1.48"], ["0.4", "2.02"], ["0.5", "2.51"]] };
   const $ = id => document.getElementById(id);
-  const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
 
   const number = (text, label) => tool("number", { text, label });
   const splitTable = text => tool("split", { text });
@@ -35,7 +37,7 @@
 
   function init() {
     if (!$("view-laboratory")) return;
-    const { chart, draw } = window.PlannerPlots;
+    const { chart, draw: drawPlot } = window.PlannerPlots;
     const form = $("lab-analysis"), body = $("lab-rows"), file = $("lab-file"), expected = $("lab-expected");
     const result = $("lab-result"), status = $("lab-status"), report = $("lab-report"), paper = $("lab-paper");
     const coverForm = $("lab-cover-form");
@@ -44,28 +46,14 @@
     let example = false, current = null, analysis = 0;
 
     const saveNow = () => {
-      try { save(); return true; } catch { status.textContent = "Could not save this. Copy it somewhere before you close the app."; return false; }
+      try { save(); return true; } catch { status.textContent = msg("saveFailed"); return false; }
     };
     const saveSoon = () => { clearTimeout(pending); pending = setTimeout(saveNow, 500); };
     const cells = () => [...body.rows].map(row => [...row.querySelectorAll("input")].map(input => input.value));
     const hasRows = () => state.rows.some(row => row.some(cell => cell.trim()));
 
-    function addRow(values = ["", ""]) {
-      const row = body.insertRow(), line = body.rows.length;
-      row.append(el("th", String(line)));
-      row.firstChild.scope = "row";
-      values.forEach((value, i) => {
-        const input = Object.assign(document.createElement("input"), { value, maxLength: MAX_CELL, inputMode: "text", autocomplete: "off" });
-        input.setAttribute("aria-label", (i ? "Measured" : "Changed") + ", row " + line);
-        row.insertCell().append(input);
-      });
-    }
-
     function renderRows(data) {
-      body.replaceChildren();
-      // Always leaves an empty row to type in.
-      const count = Math.min(MAX_ROWS, Math.max(START_ROWS, data.rows.length + 1));
-      for (let i = 0; i < count; i++) addRow(data.rows[i]);
+      draw(body, page("rows", { rows: data.rows }), () => {});
       names.forEach((input, i) => { input.value = data.names[i]; });
       expected.value = data.expected;
     }
@@ -74,31 +62,36 @@
       clearTimeout(analysis);
       const data = example ? EXAMPLE : state;
       const any = example || hasRows();
-      $("lab-example").hidden = any;
-      $("lab-clear").hidden = !any;
       current = null;
       result.replaceChildren();
       try {
         const { points, typed, repeated, skipped } = readRows(data.rows);
         if (points.length < 2) {
-          status.textContent = any ? "Fill in at least two rows to see your graph." : "Your graph and result will show here.";
+          const view = page("result", { any, example, ready: false, names: data.names, repeated });
+          $("lab-example").hidden = view.hideExample;
+          $("lab-clear").hidden = view.hideClear;
+          status.textContent = view.status;
           return;
         }
         const goal = data.expected.trim() ? number(data.expected, "Expected result") : null;
-        const labels = data.names.map((name, i) => name.trim() || (i ? "Measured" : "Changed"));
-        if (repeated) labels[0] = "Reading number";
+        const labels = page("labels", { names: data.names, repeated });
         const found = explain(points, repeated, labels, goal);
+        const view = page("result", { any, example, ready: true, names: data.names, repeated, skipped, headline: found.headline, lines: found.lines });
+        $("lab-example").hidden = view.hideExample;
+        $("lab-clear").hidden = view.hideClear;
         const sorted = [...points].sort(([a], [b]) => a - b);
-        const graph = chart(labels[1] + " against " + labels[0], sorted, {
-          xLabel: labels[0], yLabel: labels[1], scatter: true, fit: found.fit, ratio: 3 }); // sharp enough to print
-        const list = el("ul");
-        list.append(...found.lines.map(line => el("li", line)));
-        result.append(el("p", found.headline, "lab-headline"), graph, list);
-        draw(graph.querySelector("canvas"));
-        status.textContent = example ? "This is an example. Press Clear to enter your own readings."
-          : skipped.length ? "Row " + skipped.join(", ") + " is left out until both boxes are filled." : "";
-        if (!example) current = { ...found, labels, typed, canvas: graph.querySelector("canvas"), title: graph.textContent };
-      } catch (error) { status.textContent = error.message; }
+        const graph = chart(view.chartTitle, sorted, {
+          xLabel: view.labels[0], yLabel: view.labels[1], scatter: true, fit: found.fit, ratio: 3 }); // sharp enough to print
+        result.append(create(view.headline), graph, create(view.list));
+        drawPlot(graph.querySelector("canvas"));
+        status.textContent = view.status;
+        if (!example) current = { ...found, labels: view.labels, typed, canvas: graph.querySelector("canvas"), title: graph.textContent };
+      } catch (error) {
+        const view = page("result", { any, example, ready: false });
+        $("lab-example").hidden = view.hideExample;
+        $("lab-clear").hidden = view.hideClear;
+        status.textContent = error.message;
+      }
     }
 
     function changed() {
@@ -120,7 +113,7 @@
         if (twoColumns) row.forEach((cell, j) => { target[j] = cell; });
         else target[column] = row[0];
       });
-      if (rows.length > MAX_ROWS) throw new Error("Use at most " + MAX_ROWS + " rows.");
+      if (rows.length > MAX_ROWS) throw new Error(msg("tooManyRows"));
       const heads = names.map(input => input.value);
       table.names?.forEach((name, i) => { if (name) heads[twoColumns ? i : column] = name; });
       renderRows({ rows, names: heads, expected: expected.value });
@@ -131,7 +124,9 @@
     form.addEventListener("submit", event => event.preventDefault());
     form.addEventListener("input", event => {
       if (event.target === file) return;
-      if (body.contains(event.target) && event.target.closest("tr") === body.rows[body.rows.length - 1] && body.rows.length < MAX_ROWS) addRow();
+      if (body.contains(event.target) && event.target.closest("tr") === body.rows[body.rows.length - 1] && body.rows.length < MAX_ROWS) {
+        draw(body, page("rows", { rows: cells() }), () => {});
+      }
       changed();
     });
     body.addEventListener("paste", event => {
@@ -155,16 +150,16 @@
       file.value = "";
       if (!selected) return;
       try {
-        if (selected.size > MAX_FILE) throw new Error("Use a file under 100 KB.");
+        if (selected.size > MAX_FILE) throw new Error(msg("fileTooBig"));
         const table = splitTable(await selected.text());
-        if (hasRows() && !confirm("Replace the readings in the table with this file?")) return;
+        if (hasRows() && !confirm(msg("replaceConfirm"))) return;
         renderRows(blank());
         fill(table);
       } catch (error) { status.textContent = error.message; }
     });
     $("lab-example").addEventListener("click", () => { example = true; renderRows(EXAMPLE); update(); });
     $("lab-clear").addEventListener("click", () => {
-      if (!example && !confirm("Clear all readings? Your report text stays.")) return;
+      if (!example && !confirm(msg("clearConfirm"))) return;
       if (example) { example = false; renderRows(state); update(); return; }
       renderRows(blank());
       changed();
@@ -185,12 +180,7 @@
     function refreshCourseList() {
       const list = $("lab-cover-courses");
       if (!list) return;
-      list.replaceChildren(...labCourses().map(course => {
-        const opt = document.createElement("option");
-        opt.value = course.code;
-        opt.label = course.name;
-        return opt;
-      }));
+      draw(list, page("courses", { courses: labCourses().map(({ code, name }) => ({ code, name })) }), () => {});
     }
     // Fills an empty box, or one still holding what was filled in before. Typed text stays.
     function setAuto(key, value) {
@@ -230,37 +220,8 @@
     const logo = Object.assign(document.createElement("img"), {
       src: "assets/buet-eee-logo.svg", className: "lab-cover-logo", alt: "BUET Department of Electrical and Electronic Engineering" });
     function buildCover() {
-      const group = (rows, className = "") => {
-        const box = el("div", "", "lab-cover-group" + (className ? " " + className : ""));
-        for (const [label, value, extra] of rows) {
-          const cls = extra ? " " + extra : "";
-          box.append(el("span", label, "lab-cover-label" + cls), el("span", ":", "lab-cover-colon" + cls), el("span", value, "lab-cover-value" + cls));
-        }
-        return box;
-      };
-      const inline = (label, value) => {
-        const item = el("div", "", "lab-cover-inline");
-        item.append(el("span", label + ":", "lab-cover-label"), el("span", value, "lab-cover-value"));
-        return item;
-      };
-      const c = state.cover;
-      const meta = el("div", "", "lab-cover-meta");
-      meta.append(inline("Level", c.level), inline("Term", c.term), inline("Section", c.section));
-      const bottom = el("div", "", "lab-cover-bottom");
-      bottom.append(
-        group([["Date of Performance", formatCoverDate(c.performed)], ["Date of Submission", formatCoverDate(c.submitted)]], "lab-cover-dates"),
-        group([["Name", c.name], ["Student ID", c.studentId], ["Group No", c.group, "lab-cover-gap"], ["Partners\u2019 ID", c.partners, "lab-cover-gap"]], "lab-cover-student"),
-      );
-      const sheet = el("section", "", "lab-cover-page");
-      sheet.append(
-        el("div", "Bangladesh University of Engineering and Technology", "lab-cover-uni"),
-        logo,
-        el("div", "Department of Electrical & Electronic Engineering", "lab-cover-dept"),
-        group([["Course No", c.courseNo], ["Course Title", c.courseTitle]], "lab-cover-course"),
-        group([["Experiment No", c.experimentNo], ["Name of the Experiment", c.experimentName, "lab-cover-gap"]], "lab-cover-exp"),
-        meta,
-        bottom,
-      );
+      const sheet = create(page("cover", { cover: state.cover }));
+      sheet.querySelector("img")?.replaceWith(logo);
       return sheet;
     }
     async function printPaper(...nodes) {
@@ -297,28 +258,26 @@
     report.addEventListener("submit", event => {
       event.preventDefault();
       update(); // the newest readings, not those of 400 ms ago
-      const grid = (rows, head) => {
-        const table = el("table");
-        for (const [i, row] of (head ? [head, ...rows] : rows).entries()) {
-          const line = table.insertRow();
-          line.append(...row.map(value => el(head && !i ? "th" : "td", String(value))));
+      const nodes = page("paper", {
+        report: state.report,
+        cover: state.cover,
+        hasReadings: !!current,
+        typed: current?.typed || [],
+        labels: current?.labels || [],
+        results: current?.rows || [],
+        caption: current?.title || "",
+      }).map(create);
+      for (const node of nodes) {
+        const img = node.querySelector?.("img.lab-cover-logo");
+        if (img) img.replaceWith(logo);
+        const copy = node.localName === "figure" ? node.querySelector("canvas") : null;
+        if (copy && current) {
+          copy.width = current.canvas.width;
+          copy.height = current.canvas.height;
+          if (copy.width && copy.height) copy.getContext("2d").drawImage(current.canvas, 0, 0);
         }
-        return table;
-      };
-      const written = name => {
-        const text = state.report[name].trim();
-        return text ? [el("h2", name[0].toUpperCase() + name.slice(1)), el("p", text)] : [];
-      };
-      const parts = [el("h1", state.report.title.trim() || "Lab report"), ...written("aim"), ...written("method")];
-      if (current) {
-        const figure = el("figure"), copy = document.createElement("canvas");
-        copy.width = current.canvas.width;
-        copy.height = current.canvas.height;
-        if (copy.width && copy.height) copy.getContext("2d").drawImage(current.canvas, 0, 0);
-        figure.append(copy, el("figcaption", current.title));
-        parts.push(el("h2", "Readings"), grid(current.typed, current.labels), figure, el("h2", "Results"), grid(current.rows));
       }
-      printPaper(...(state.cover.first ? [buildCover()] : []), ...parts, ...written("discussion"), ...written("conclusion"));
+      printPaper(...nodes);
     });
 
     const png = async canvas => {
@@ -355,7 +314,7 @@
     const flush = () => !pending || saveNow();
     window.addEventListener("pagehide", flush);
     for (const type of ["planner:unsaved-work", "planner:save-work"]) {
-      document.addEventListener(type, event => { if (!flush()) event.detail.unsaved.push("your lab readings and report"); });
+      document.addEventListener(type, event => { if (!flush()) event.detail.unsaved.push(msg("unsavedLabel")); });
     }
     document.addEventListener("planner:view", event => {
       if (event.detail !== "laboratory") return;
@@ -373,12 +332,13 @@
     render = () => {
       example = false;
       renderRows(state);
+      const open = page("open", { report: state.report, cover: state.cover });
       for (const name of Object.keys(WRITING)) report.elements[name].value = state.report[name];
-      $("lab-write").open = Object.values(state.report).some(text => text.trim());
+      $("lab-write").open = open.openWrite;
       for (const key of Object.keys(auto)) auto[key] = null;
       for (const name of Object.keys(COVER)) coverForm.elements[name].value = state.cover[name];
       coverForm.elements.first.checked = state.cover.first;
-      $("lab-cover").open = Object.keys(COVER).some(name => state.cover[name].trim()) || state.cover.first;
+      $("lab-cover").open = open.openCover;
       update();
     };
     load();

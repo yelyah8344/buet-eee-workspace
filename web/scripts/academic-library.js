@@ -3,10 +3,11 @@
   "use strict";
 
   const files = window.PlannerLibraryFiles;
+  const alibMsg = key => window.PlannerView.ask("academicLibrary", { key });
 
   async function openDocument(item, page, record = true) {
     const [file, reading] = await Promise.all([files.read(item.id), files.reading(item.id)]);
-    if (!file) throw new Error("This PDF is no longer in the library.");
+    if (!file) throw new Error(alibMsg("missing"));
     const opened = await window.PlannerHandbookReader.open({
       title: item.title,
       fileName: item.filename,
@@ -29,7 +30,7 @@
   window.AcademicLibrary = Object.freeze({
     async openSource(id, page) {
       const item = await files.metadata(id);
-      if (!item) throw new Error("This saved PDF is unavailable on this device.");
+      if (!item) throw new Error(alibMsg("unavailable"));
       return openDocument(item, page);
     },
   });

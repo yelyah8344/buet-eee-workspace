@@ -1,0 +1,103 @@
+namespace planner
+
+// Handbook reader controls and messages (handbook-reader.js) and handbook file messages (handbook-files.js).
+
+fn hbr_btn(label: str, title: str, action: Vec<str>, pressed: str, disabled: bool) -> str {
+    let attrs = [attr("type", "button"), attr("class", "hbr-btn"), attr("title", title.clone()), attr("aria-label", title), does("click", action)].to_vec()
+    if !pressed.is_empty() { attrs.push(attr("aria-pressed", pressed)) }
+    if disabled { attrs.push(flag("disabled", true)) }
+    tree("button", attrs, [quoted(label)].to_vec())
+}
+
+fn hbr_bar(root: std.json.Value) -> str {
+    let pages = amount_at(root, "pages").to_u64()
+    let page = amount_at(root, "page").to_u64()
+    let zoom = amount_at(root, "zoom").to_i64()
+    let dl = read_text(root, "blobUrl")
+    let kids = [
+        worded("strong", "hbr-title", read_text(root, "title")),
+        boxed("span", "hbr-spacer", none_yet()),
+        hbr_btn("‹", "Previous page", ["prev"].to_vec(), "", false),
+        tree("input", [attr("type", "number"), attr("class", "hbr-page"), attr("min", "1"), attr("max", "$pages"),
+            attr("value", "$page"), attr("aria-label", "Page")].to_vec(), none_yet()),
+        worded("span", "hbr-count", "/ $pages"),
+        hbr_btn("›", "Next page", ["next"].to_vec(), "", false),
+        hbr_btn("−", "Zoom out", ["zoomOut"].to_vec(), "", false),
+        worded("span", "hbr-zoom", "$zoom%"),
+        hbr_btn("+", "Zoom in", ["zoomIn"].to_vec(), "", false),
+        hbr_btn("Fit", "Fit to width", ["fit"].to_vec(), "", false)
+    ].to_vec()
+    if !dl.is_empty() {
+        kids.push(tree("a", [attr("class", "hbr-btn"), attr("href", dl), attr("download", read_text(root, "fileName"))].to_vec(), [quoted("Download")].to_vec()))
+    }
+    kids.push(hbr_btn("✕", "Close", ["close"].to_vec(), "", false))
+    trees(kids)
+}
+
+fn hbr_notes_links(root: std.json.Value) -> str {
+    let out = none_yet()
+    for item in value_list(root, "items") {
+        let n = amount_at(item, "page").to_u64()
+        let kind = if true_flag(item, "bookmark") { "bookmark" } else { "note" }
+        out.push(hbr_btn("Page $n · $kind", "Open annotated page $n", ["goto", "$n"].to_vec(), "", false))
+    }
+    trees(out)
+}
+
+fn hbr_notes_state(root: std.json.Value) -> str {
+    let page = amount_at(root, "page").to_u64()
+    let bookmarked = true_flag(root, "bookmark")
+    let bm_label = if bookmarked { "Remove bookmark" } else { "Bookmark page" }
+    "\u{7b}${attr("heading", "Note for page $page")},${attr("bookmarkLabel", bm_label)},${attr("pressed", "$bookmarked")},\"links\":${hbr_notes_links(root)}\u{7d}"
+}
+
+fn hbr_notes_shell(root: std.json.Value) -> str {
+    let kids = [
+        worded("summary", "", "Page notes and bookmarks"),
+        boxed("label", "hbr-note-label", [
+            worded("span", "", ""),
+            tree("textarea", [attr("rows", "2"), attr("maxlength", "2000")].to_vec(), none_yet())
+        ].to_vec()),
+        hbr_btn("Bookmark page", "Bookmark page", ["bookmark"].to_vec(), "", false),
+        hbr_btn("Save note", "Save note", ["save"].to_vec(), "", false)
+    ].to_vec()
+    if true_flag(root, "hasNotebook") {
+        kids.push(hbr_btn("Create notebook page", "Create notebook page", ["notebook"].to_vec(), "", false))
+    }
+    kids.push(tree("p", [attr("class", "cgpa-hint"), attr("role", "status")].to_vec(), none_yet()))
+    kids.push(boxed("div", "planner-actions hbr-note-links", none_yet()))
+    trees(kids)
+}
+
+fn hbr_msg(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "saved" => "Saved on page ${amount_at(root, "page").to_u64()}.",
+        "saveFailed" => "Could not save this annotation.",
+        "pageLabel" => "Page ${amount_at(root, "page").to_u64()}",
+        "zoom" => "${amount_at(root, "zoom").to_i64()}%",
+        "defaultFile" => "handbook.pdf",
+        _ => ""
+    }
+}
+
+fn hbf_msg(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "blocked" => "This browser blocked local storage for the planner.",
+        "storageFailed" => "Local storage failed.",
+        "missing" => "This PDF is no longer in the library.",
+        "readingSaveFailed" => "Could not save the reading changes.",
+        "invalidPage" => "Invalid page.",
+        _ => ""
+    }
+}
+
+fn hbr_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "bar" => hbr_bar(root),
+        "notesShell" => hbr_notes_shell(root),
+        "notesState" => hbr_notes_state(root),
+        "message" => quoted(hbr_msg(root)),
+        "fileMessage" => quoted(hbf_msg(root)),
+        _ => "null"
+    }
+}

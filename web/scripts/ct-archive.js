@@ -5,10 +5,11 @@
   const KEY = "bsd_ct_archive_v1";
   const MAX_IMAGE_CHARS = 350000;
   const MAX_BULK_BLOCKS = 100;
-  const PRIORITY_FORMULA =
-    "Priority Score = Frequency x Total Marks x Recency Weight, " +
-    "where Recency Weight = 1 / (1 + 0.25 * (Reference Year - Last Asked Year)) " +
-    "(0.25 if undated).";
+
+  const { ask, draw, create } = window.PlannerView;
+  const page = (part, data) => ask("ctArchive", { part, ...data });
+  const msg = (key, data) => page("message", { key, ...data });
+  const PRIORITY_FORMULA = msg("formula");
 
   const DEFAULT_SEMS = ["L1T1", "L1T2", "L2T1", "L2T2", "L3T1", "L3T2", "L4T1", "L4T2"];
   const MATH_DELIMITERS = [
@@ -23,8 +24,6 @@
     const value = $(id)?.value;
     return typeof value === "string" ? value : "";
   };
-  const el = (tag, content = "", className = "") =>
-    Object.assign(document.createElement(tag), { textContent: content, className });
   const isRecord = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const normKey = value => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
   const nowIso = () => new Date().toISOString();
@@ -55,7 +54,7 @@
       BSDStore.setItem(KEY, JSON.stringify(next));
       state = next;
     } catch {
-      throw new Error("Could not save CT archive data to storage.");
+      throw new Error(msg("saveError"));
     }
   }
 
@@ -104,11 +103,9 @@
     return { source: "ct", sem: item.sem, course: item.course, id: item.id };
   }
 
-  function formatCtExamLabel(item) {
-    const parts = [item.year, "CT " + item.ctNumber, "Q" + item.questionNumber, item.marks + (item.marks === 1 ? " mark" : " marks")];
-    if (item.teacher) parts.push(item.teacher);
-    return parts.join(" · ");
-  }
+  const formatCtExamLabel = item => page("examLabel", {
+    item: { year: item.year, ctNumber: item.ctNumber, questionNumber: item.questionNumber, marks: item.marks, teacher: item.teacher || "" },
+  });
 
   function lookupRef(ref) {
     if (!ref || ref.source !== "ct") return null;
@@ -155,7 +152,7 @@
   }
 
   function computeAnalytics(options = {}) {
-    if (!isRecord(options)) throw new Error("Analytics options must be an object.");
+    if (!isRecord(options)) throw new Error(msg("badOptions"));
     const sem = typeof options.sem === "string" ? options.sem.trim().toUpperCase() : "";
     const result = archiveTool("topics", {
       options, thisYear: new Date().getFullYear(), finals: finalLessons(sem),
@@ -228,14 +225,14 @@
 
   function fillSelect(select, entries, blankLabel) {
     if (!select || typeof select.replaceChildren !== "function") return;
-    const previous = select.value;
-    const nodes = [];
-    if (blankLabel !== null) nodes.push(new Option(blankLabel, ""));
-    for (const [value, label] of entries) nodes.push(new Option(label, value));
-    select.replaceChildren(...nodes);
-    if (entries.some(([v]) => v === previous)) select.value = previous;
-    else if (blankLabel !== null) select.value = "";
-    else if (entries.length) select.value = entries[0][0];
+    const view = page("select", {
+      previous: select.value,
+      hasBlank: blankLabel !== null,
+      blankLabel: blankLabel ?? "",
+      entries: entries.map(([value, label]) => ({ value, label })),
+    });
+    draw(select, view.options, () => {});
+    select.value = view.value;
   }
 
   function syncFormCourseSelect() {
@@ -257,18 +254,18 @@
 
   function syncCtFilters() {
     const courseEntries = allKnownCourses("");
-    fillSelect($("ct-filter-course"), courseEntries, "All courses");
+    fillSelect($("ct-filter-course"), courseEntries, msg("allCourses"));
     const years = [...new Set(state.questions.map(q => q.year))].sort().reverse();
-    fillSelect($("ct-filter-year"), years.map(y => [y, y]), "All years");
+    fillSelect($("ct-filter-year"), years.map(y => [y, y]), msg("allYears"));
     const cts = [...new Set(state.questions.map(q => q.ctNumber))].sort((a, b) => a - b);
-    fillSelect($("ct-filter-ct"), cts.map(n => [String(n), "CT " + n]), "All CTs");
+    fillSelect($("ct-filter-ct"), cts.map(n => [String(n), "CT " + n]), msg("allCts"));
     const topicMap = new Map();
     for (const q of state.questions) {
       const k = normKey(q.topic);
       if (k && !topicMap.has(k)) topicMap.set(k, q.topic);
     }
     const topics = [...topicMap.values()].sort((a, b) => a.localeCompare(b));
-    fillSelect($("ct-filter-topic"), topics.map(t => [t, t]), "All topics");
+    fillSelect($("ct-filter-topic"), topics.map(t => [t, t]), msg("allTopics"));
   }
 
   function updateImagePreview() {
@@ -282,19 +279,19 @@
   async function compressImageFile(file) {
     if (!file) return "";
     if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
-      throw new Error("Choose a PNG, JPEG, or WebP image file.");
+      throw new Error(msg("badImageType"));
     }
     if (file.size > 15 * 1024 * 1024) {
-      throw new Error("Choose an image under 15 MB.");
+      throw new Error(msg("badImageSize"));
     }
     if (typeof createImageBitmap !== "function") {
-      throw new Error("Image processing is unavailable in this environment.");
+      throw new Error(msg("noImageApi"));
     }
     let bitmap;
     try {
       bitmap = await createImageBitmap(file);
     } catch {
-      throw new Error(file.name + " could not be read as an image.");
+      throw new Error(msg("badImageRead", { name: file.name }));
     }
     try {
       for (const [maxSide, quality] of [[1200, 0.85], [900, 0.78], [640, 0.72]]) {
@@ -309,7 +306,7 @@
         const url = canvas.toDataURL("image/jpeg", quality);
         if (url.length <= MAX_IMAGE_CHARS) return url;
       }
-      throw new Error("Image is too large after compression. Choose a smaller screenshot.");
+      throw new Error(msg("imageTooBig"));
     } finally {
       bitmap.close?.();
     }
@@ -332,7 +329,7 @@
     if ($("ct-solution")) $("ct-solution").value = "";
     if ($("ct-image-file")) $("ct-image-file").value = "";
     updateImagePreview();
-    if ($("ct-submit")) $("ct-submit").textContent = "Add CT question";
+    if ($("ct-submit")) $("ct-submit").textContent = msg("submitAdd");
     if ($("ct-form-cancel")) $("ct-form-cancel").hidden = true;
   }
 
@@ -359,17 +356,10 @@
     if ($("ct-solution")) $("ct-solution").value = item.solution || "";
     if ($("ct-image-file")) $("ct-image-file").value = "";
     updateImagePreview();
-    if ($("ct-submit")) $("ct-submit").textContent = "Save changes";
+    if ($("ct-submit")) $("ct-submit").textContent = msg("submitSave");
     if ($("ct-form-cancel")) $("ct-form-cancel").hidden = false;
     if ($("ct-add")) $("ct-add").open = true;
     $("ct-question")?.focus();
-  }
-
-  function button(label, action) {
-    const node = el("button", label, "planner-button");
-    node.type = "button";
-    node.addEventListener("click", action);
-    return node;
   }
 
   function renderList() {
@@ -389,76 +379,76 @@
       rows = listQuestions(filter);
     } catch (error) {
       status.textContent = error.message;
-      list.replaceChildren();
+      draw(list, [], () => {});
       return;
     }
-    const saved = state.questions.length;
-    if ($("ct-fact")) $("ct-fact").textContent = saved ? saved + (saved === 1 ? " CT question" : " CT questions") : "No CT questions yet";
-    if ($("ct-filters")) $("ct-filters").hidden = !saved;
-    status.textContent = saved
-      ? rows.length + " of " + saved + " shown"
-      : "Add the questions from your own class tests. They stay on this computer and count in the analytics.";
-    list.replaceChildren(...rows.map((item, idx) => {
-      const li = el("li", "", "tf-item");
-      const head = el("p", semLabel(item.sem) + " · " + item.course + " · " + formatCtExamLabel(item), "tf-exam");
-      const tagsText = "Topic: " + item.topic + (item.chapter ? " · Chapter: " + item.chapter : "");
-      const tags = el("p", tagsText, "cgpa-hint");
-      const qNode = el("div", item.question, "tf-q");
-      renderMath(qNode);
-      li.append(head, tags, qNode);
-
+    const view = page("list", {
+      savedCount: state.questions.length,
+      rows: rows.map(item => ({
+        id: item.id,
+        semLabel: semLabel(item.sem),
+        course: item.course,
+        year: item.year,
+        ctNumber: item.ctNumber,
+        questionNumber: item.questionNumber,
+        marks: item.marks,
+        teacher: item.teacher || "",
+        topic: item.topic,
+        chapter: item.chapter || "",
+        question: item.question,
+        solution: item.solution || "",
+        hasImage: Boolean(item.image),
+      })),
+    });
+    if ($("ct-fact")) $("ct-fact").textContent = view.fact;
+    if ($("ct-filters")) $("ct-filters").hidden = view.hideFilters;
+    status.textContent = view.status;
+    list.replaceChildren();
+    draw(list, view.items, ([action, arg], event) => {
+      if (action === "toggle") {
+        const ans = $("ct-ans-" + arg);
+        if (!ans) return;
+        ans.hidden = !ans.hidden;
+        if (!ans.hidden) renderMath(ans);
+        event.target.textContent = ans.hidden ? view.showLabel : view.hideLabel;
+        event.target.setAttribute("aria-expanded", String(!ans.hidden));
+        return;
+      }
+      const item = findById(arg);
+      if (!item) return;
+      if (action === "edit") {
+        startEdit(item);
+      } else if (action === "delete") {
+        if (!confirm(msg("deleteConfirm", { course: item.course, ctNumber: item.ctNumber, questionNumber: item.questionNumber }))) return;
+        try {
+          deleteQuestion(item.id);
+          if (editingId === item.id) resetForm();
+          renderList();
+          renderAnalytics();
+          feedback(msg("deleted"));
+        } catch (error) {
+          feedback(error.message);
+        }
+      }
+    });
+    rows.forEach((item, idx) => {
+      const li = list.children[idx];
+      if (!li) return;
+      const qNode = li.querySelector(".tf-q");
+      if (qNode) renderMath(qNode);
       if (item.image) {
-        const fig = el("figure", "", "tf-fig");
-        const img = document.createElement("img");
-        img.src = item.image;
-        img.alt = item.course + " CT " + item.ctNumber + " Q" + item.questionNumber;
-        img.loading = "lazy";
-        fig.append(img);
-        li.append(fig);
+        const img = li.querySelector("img");
+        if (img) img.src = item.image;
       }
-
-      if (item.solution) {
-        const ans = el("div", item.solution, "tf-a");
-        ans.hidden = true;
-        ans.id = "ct-ans-" + idx;
-        const reveal = button("Show answer", () => {
-          ans.hidden = !ans.hidden;
-          if (!ans.hidden) renderMath(ans);
-          reveal.textContent = ans.hidden ? "Show answer" : "Hide answer";
-          reveal.setAttribute("aria-expanded", String(!ans.hidden));
-        });
-        reveal.classList.add("tf-reveal");
-        reveal.setAttribute("aria-expanded", "false");
-        reveal.setAttribute("aria-controls", ans.id);
-        li.append(reveal, ans);
-      }
-
-      const actions = el("div", "", "planner-actions tf-question-actions");
+      const actions = li.querySelector(".tf-question-actions");
       const prepControls = window.ExamPrep?.bankControls ? window.ExamPrep.bankControls(ctRef(item)) : [];
-      actions.append(
-        ...prepControls,
-        button("Edit", () => startEdit(item)),
-        button("Delete", () => {
-          if (!confirm("Delete " + item.course + " CT " + item.ctNumber + " Q" + item.questionNumber + "?")) return;
-          try {
-            deleteQuestion(item.id);
-            if (editingId === item.id) resetForm();
-            renderList();
-            renderAnalytics();
-            feedback("CT question deleted.");
-          } catch (error) {
-            feedback(error.message);
-          }
-        })
-      );
-      li.append(actions);
-      return li;
-    }));
+      if (actions && prepControls.length) actions.prepend(...prepControls);
+    });
   }
 
   function syncAnalyticsCourseSelect() {
     const sem = val("ct-an-sem");
-    fillSelect($("ct-an-course"), allKnownCourses(sem), "All courses");
+    fillSelect($("ct-an-course"), allKnownCourses(sem), msg("allCourses"));
   }
 
   function renderAnalytics() {
@@ -472,7 +462,7 @@
     const finals = window.TermFinals;
     const sems = !finals || val("ct-an-source") === "ct" ? [] : val("ct-an-sem") ? [val("ct-an-sem")] : finals.terms();
     if (finals?.missing(sems).length) {
-      if ($("ct-an-fact")) $("ct-an-fact").textContent = "Past question analytics";
+      if ($("ct-an-fact")) $("ct-an-fact").textContent = msg("analyticsHeading");
       if ($("ct-an-lead")) $("ct-an-lead").textContent = "";
       finals.waiting($("ct-an-status"), sems);
       return;
@@ -492,54 +482,58 @@
       return;
     }
 
-    const kpis = [
-      [String(report.totalQuestions), "Total questions"],
-      [String(report.ctQuestions) + " / " + String(report.finalQuestions), "CT / Term Final"],
-      [String(window.PlannerPlots ? window.PlannerPlots.format(report.totalMarks) : report.totalMarks), "Recorded marks"],
-      [String(report.topics.length), "Topics"],
-      [String(report.notAskedTopics.length), "Not in last " + report.nYears + " yr"],
-    ];
-    for (const [num, lbl] of kpis) {
-      const box = el("div", "", "count-box");
-      box.append(el("span", num, "num"), el("span", lbl, "lbl"));
-      summaryBox.append(box);
-    }
-
+    const sem = val("ct-an-sem");
+    const course = val("ct-an-course");
     const top = report.topics[0];
-    if ($("ct-an-fact")) $("ct-an-fact").textContent = top ? top.topic : "No questions in this scope";
-    if ($("ct-an-lead")) $("ct-an-lead").textContent = top
-      ? "Highest priority topic, asked " + top.frequency + (top.frequency === 1 ? " time" : " times") + (top.lastYear !== null ? ", last in " + top.lastYear : "") + "."
-      : "";
+    const topPriority = report.topics.slice(0, 15);
+    const topMarks = [...report.topics]
+      .sort((a, b) => b.totalMarks - a.totalMarks || b.frequency - a.frequency || a.topic.localeCompare(b.topic))
+      .slice(0, 15);
+    const view = page("analytics", {
+      totalQuestions: report.totalQuestions,
+      ctQuestions: report.ctQuestions,
+      finalQuestions: report.finalQuestions,
+      marksText: String(window.PlannerPlots ? window.PlannerPlots.format(report.totalMarks) : report.totalMarks),
+      topicCount: report.topics.length,
+      gapCount: report.notAskedTopics.length,
+      nYears: report.nYears,
+      referenceYear: report.referenceYear,
+      cutoffYear: report.cutoffYear,
+      unmarkedQuestions: report.unmarkedQuestions,
+      hasTop: Boolean(top),
+      topTopic: top ? top.topic : "",
+      topFrequency: top ? top.frequency : 0,
+      hasTopYear: Boolean(top && top.lastYear !== null),
+      topLastYear: top && top.lastYear !== null ? top.lastYear : 0,
+      sem,
+      semLabel: sem ? semLabel(sem) : "",
+      hasFinals: Boolean(finals),
+      semHasFinals: Boolean(finals && sem && finals.terms().includes(sem)),
+      hasCourse: Boolean(course),
+      topPriorityCount: topPriority.length,
+      topMarksCount: topMarks.length,
+    });
 
-    if (!report.totalQuestions) {
-      const sem = val("ct-an-sem");
-      analyticsStatus(sem && finals && !finals.terms().includes(sem)
-        ? "There are no past term-final questions for " + semLabel(sem) + " yet. CT questions you add for it count here, or pick another term."
-        : "No questions match this scope yet. Add CT questions or widen the course/term filter.");
-      return;
-    }
-
-    analyticsStatus(
-      "Reference year: " + report.referenceYear +
-      ". Lookback window: " + report.cutoffYear + " to " + report.referenceYear +
-      (report.unmarkedQuestions ? ". " + report.unmarkedQuestions + " archive entries have no printed marks (counted as 0 marks)." : ".")
-    );
+    draw(summaryBox, view.kpis, () => {});
+    if ($("ct-an-fact")) $("ct-an-fact").textContent = view.fact;
+    if ($("ct-an-lead")) $("ct-an-lead").textContent = view.lead;
+    analyticsStatus(view.status);
+    if (view.empty) return;
 
     const plots = window.PlannerPlots;
-    const course = val("ct-an-course");
-    const counts = plots && val("ct-an-source") !== "ct" ? window.TermFinals?.counts(val("ct-an-sem"), course) || [] : [];
+    const counts = plots && val("ct-an-source") !== "ct" ? window.TermFinals?.counts(sem, course) || [] : [];
     if (counts.length) {
-      resultsBox.append(plots.table("Term-final questions in each " + (course ? "chapter" : "course"), [course ? "Chapter" : "Course", "Questions"], counts));
+      resultsBox.append(plots.table(view.countsCaption, view.countsHeaders, counts));
     }
-    resultsBox.append(el("p", report.formula, "cgpa-hint"));
+    resultsBox.append(create(view.formula));
     if (!plots) return;
 
     const drawnCanvases = [];
     if (report.years.length) {
       const yearPts = report.years.map(y => [y.year, y.totalCount]);
-      const figYear = plots.chart("Questions per exam year", yearPts, {
-        xLabel: "Exam start year",
-        yLabel: "Questions",
+      const figYear = plots.chart(view.yearChartTitle, yearPts, {
+        xLabel: view.yearXLabel,
+        yLabel: view.yearYLabel,
         bars: true,
         xTick: v => String(Math.round(v)),
       });
@@ -547,12 +541,11 @@
       drawnCanvases.push(figYear.querySelector("canvas"));
     }
 
-    const topPriority = report.topics.slice(0, 15);
     if (topPriority.length) {
       const prioPts = topPriority.map((t, i) => [i + 1, t.priorityScore]);
-      const figPrio = plots.chart("Top topics by priority score (rank 1-" + topPriority.length + ")", prioPts, {
-        xLabel: "Topic rank (see priority table)",
-        yLabel: "Priority score",
+      const figPrio = plots.chart(view.prioChartTitle, prioPts, {
+        xLabel: view.prioXLabel,
+        yLabel: view.prioYLabel,
         bars: true,
         xTick: v => "#" + Math.round(v),
       });
@@ -560,14 +553,11 @@
       drawnCanvases.push(figPrio.querySelector("canvas"));
     }
 
-    const topMarks = [...report.topics]
-      .sort((a, b) => b.totalMarks - a.totalMarks || b.frequency - a.frequency || a.topic.localeCompare(b.topic))
-      .slice(0, 15);
     if (topMarks.length) {
       const marksPts = topMarks.map((t, i) => [i + 1, t.totalMarks]);
-      const figMarks = plots.chart("Marks per topic (top " + topMarks.length + ")", marksPts, {
-        xLabel: "Topic rank (highest marks first)",
-        yLabel: "Total marks",
+      const figMarks = plots.chart(view.marksChartTitle, marksPts, {
+        xLabel: view.marksXLabel,
+        yLabel: view.marksYLabel,
         bars: true,
         xTick: v => "#" + Math.round(v),
       });
@@ -576,8 +566,8 @@
     }
 
     resultsBox.append(plots.table(
-      "Topic frequency, marks, and priority score",
-      ["Rank", "Topic", "Total Qs", "CT Qs", "Final Qs", "Total Marks", "Last Year", "Recency Wt", "Priority Score"],
+      view.topicCaption,
+      view.topicHeaders,
       report.topics.map((t, i) => [
         i + 1,
         t.topic,
@@ -585,7 +575,7 @@
         t.ctCount,
         t.finalCount,
         t.totalMarks,
-        t.lastYear !== null ? t.lastYear : "Undated",
+        t.lastYear !== null ? t.lastYear : view.undated,
         t.recencyWeight,
         t.priorityScore,
       ])
@@ -593,25 +583,24 @@
 
     if (report.notAskedTopics.length) {
       resultsBox.append(plots.table(
-        "Topics not asked in the last " + report.nYears + (report.nYears === 1 ? " year" : " years") +
-          " (" + report.cutoffYear + " to " + report.referenceYear + ")",
-        ["Topic", "Last Asked Year", "Years Since", "Historical Qs", "Recorded Marks"],
+        view.gapsCaption,
+        view.gapsHeaders,
         report.notAskedTopics.map(t => [
           t.topic,
-          t.lastYear !== null ? t.lastYear : "Undated",
-          t.yearsSince !== null ? t.yearsSince : "N/A",
+          t.lastYear !== null ? t.lastYear : view.undated,
+          t.yearsSince !== null ? t.yearsSince : view.na,
           t.frequency,
           t.totalMarks,
         ])
       ));
     } else {
-      resultsBox.append(el("p", "Every topic in this scope appeared within the last " + report.nYears + (report.nYears === 1 ? " year." : " years."), "cgpa-hint"));
+      resultsBox.append(create(view.noGaps));
     }
 
     if (report.years.length) {
       resultsBox.append(plots.table(
-        "Questions and marks per year",
-        ["Year", "CT Qs", "Final Qs", "Total Qs", "Recorded Marks"],
+        view.yearsCaption,
+        view.yearsHeaders,
         report.years.map(y => [y.yearLabel, y.ctCount, y.finalCount, y.totalCount, y.totalMarks])
       ));
     }
@@ -627,7 +616,7 @@
     const terms = semList().map(s => [s, semLabel(s)]);
     const active = window.BUET_CATALOG?.active?.() || "L1T1";
     fillSelect($("ct-sem"), terms, null);
-    fillSelect($("ct-an-sem"), terms, "All terms");
+    fillSelect($("ct-an-sem"), terms, msg("allTerms"));
     if ($("ct-sem")) $("ct-sem").value = active;
     if ($("ct-an-sem")) $("ct-an-sem").value = active;
 
@@ -657,7 +646,7 @@
       try {
         pendingImage = await compressImageFile(file);
         updateImagePreview();
-        feedback("Image attached.");
+        feedback(msg("imageAttached"));
       } catch (error) {
         if ($("ct-image-file")) $("ct-image-file").value = "";
         feedback(error.message);
@@ -690,11 +679,11 @@
         if (editingId) {
           updateQuestion(editingId, payload);
           resetForm();
-          feedback("CT question updated.");
+          feedback(msg("updated"));
         } else {
           addQuestion(payload);
           resetForm();
-          feedback("CT question added.");
+          feedback(msg("added"));
         }
         renderList();
         renderAnalytics();
@@ -725,10 +714,7 @@
         if ($("ct-bulk-text")) $("ct-bulk-text").value = "";
         renderList();
         renderAnalytics();
-        feedback(
-          "Imported " + result.added + (result.added === 1 ? " CT question" : " CT questions") +
-          (result.skipped ? " (" + result.skipped + " duplicate skipped)." : ".")
-        );
+        feedback(msg("imported", { added: result.added, skipped: result.skipped }));
       } catch (error) {
         feedback(error.message);
       }

@@ -1,0 +1,207 @@
+namespace planner
+
+// Laboratory screen: readings table rows, result view, cover sheet, printable report, and messages.
+
+const LABSCR_START_ROWS: u64 = 6
+
+fn labscr_rows(root: std.json.Value) -> str {
+    let rows = value_list(root, "rows")
+    let want = rows.len() + 1
+    let count = if want < LABSCR_START_ROWS { LABSCR_START_ROWS } else if want > LAB_ROWS { LAB_ROWS } else { want }
+    let out = none_yet()
+    for i in 0..count {
+        let line = i + 1
+        let vals = if i < rows.len() { cell_list(rows[i]) } else { Vec.new<str>() }
+        let x_in = tree("input", [attr("value", cell_of(vals, 0)), attr("maxlength", "$LAB_CELL"), attr("inputmode", "text"),
+            attr("autocomplete", "off"), attr("aria-label", "Changed, row $line")].to_vec(), none_yet())
+        let y_in = tree("input", [attr("value", cell_of(vals, 1)), attr("maxlength", "$LAB_CELL"), attr("inputmode", "text"),
+            attr("autocomplete", "off"), attr("aria-label", "Measured, row $line")].to_vec(), none_yet())
+        out.push(tree("tr", none_yet(), [
+            tree("th", [attr("scope", "row")].to_vec(), [quoted("$line")].to_vec()),
+            tree("td", none_yet(), [x_in].to_vec()),
+            tree("td", none_yet(), [y_in].to_vec()),
+        ].to_vec()))
+    }
+    trees(out)
+}
+
+fn labscr_labels(root: std.json.Value) -> (str, str) {
+    let names = cell_list(value_at(root, "names"))
+    let lx = trim_wide(cell_of(names, 0))
+    let ly = trim_wide(cell_of(names, 1))
+    let x = if true_flag(root, "repeated") { "Reading number" } else if !lx.is_empty() { lx } else { "Changed" }
+    let y = if !ly.is_empty() { ly } else { "Measured" }
+    (x, y)
+}
+
+fn labscr_result(root: std.json.Value) -> str {
+    let any = true_flag(root, "any")
+    let example = true_flag(root, "example")
+    let ready = true_flag(root, "ready")
+    let (lx, ly) = labscr_labels(root)
+    if !ready {
+        let status = if any { "Fill in at least two rows to see your graph." } else { "Your graph and result will show here." }
+        let fields = [flag("hideExample", any), flag("hideClear", !any), attr("status", status),
+            "\"labels\":[${quoted(lx)},${quoted(ly)}]", "\"headline\":null", "\"list\":null"].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    let skipped = cell_list(value_at(root, "skipped"))
+    let status = if example { "This is an example. Press Clear to enter your own readings." }
+        else if !skipped.is_empty() { "Row ${std.text.join(skipped, ", ")} is left out until both boxes are filled." }
+        else { "" }
+    let items = none_yet()
+    for line in cell_list(value_at(root, "lines")) { items.push(tree("li", none_yet(), [quoted(line)].to_vec())) }
+    let headline = worded("p", "lab-headline", read_text(root, "headline"))
+    let list = tree("ul", none_yet(), items)
+    let fields = [flag("hideExample", any), flag("hideClear", !any), attr("status", status),
+        attr("chartTitle", "$ly against $lx"), "\"labels\":[${quoted(lx)},${quoted(ly)}]",
+        "\"headline\":$headline", "\"list\":$list"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn labscr_courses(root: std.json.Value) -> str {
+    let out = none_yet()
+    for c in value_list(root, "courses") {
+        out.push(tree("option", [attr("value", read_text(c, "code")), attr("label", read_text(c, "name"))].to_vec(), none_yet()))
+    }
+    trees(out)
+}
+
+fn labscr_cover_group(rows: Vec<(str, str, str)>, extra_class: str) -> str {
+    let kids = none_yet()
+    for (label, value, gap) in rows {
+        let suffix = if gap.is_empty() { "" } else { " $gap" }
+        kids.push(worded("span", "lab-cover-label$suffix", label))
+        kids.push(worded("span", "lab-cover-colon$suffix", ":"))
+        kids.push(worded("span", "lab-cover-value$suffix", value))
+    }
+    boxed("div", if extra_class.is_empty() { "lab-cover-group" } else { "lab-cover-group $extra_class" }, kids)
+}
+
+fn labscr_cover_inline(label: str, value: str) -> str {
+    boxed("div", "lab-cover-inline", [worded("span", "lab-cover-label", "$label:"), worded("span", "lab-cover-value", value)].to_vec())
+}
+
+fn labscr_cover_node(c: std.json.Value) -> str {
+    let course = labscr_cover_group([
+        ("Course No", read_text(c, "courseNo"), ""),
+        ("Course Title", read_text(c, "courseTitle"), ""),
+    ].to_vec(), "lab-cover-course")
+    let exp = labscr_cover_group([
+        ("Experiment No", read_text(c, "experimentNo"), ""),
+        ("Name of the Experiment", read_text(c, "experimentName"), "lab-cover-gap"),
+    ].to_vec(), "lab-cover-exp")
+    let meta = boxed("div", "lab-cover-meta", [
+        labscr_cover_inline("Level", read_text(c, "level")),
+        labscr_cover_inline("Term", read_text(c, "term")),
+        labscr_cover_inline("Section", read_text(c, "section")),
+    ].to_vec())
+    let dates = labscr_cover_group([
+        ("Date of Performance", cover_date(read_text(c, "performed")), ""),
+        ("Date of Submission", cover_date(read_text(c, "submitted")), ""),
+    ].to_vec(), "lab-cover-dates")
+    let student = labscr_cover_group([
+        ("Name", read_text(c, "name"), ""),
+        ("Student ID", read_text(c, "studentId"), ""),
+        ("Group No", read_text(c, "group"), "lab-cover-gap"),
+        ("Partners\u{2019} ID", read_text(c, "partners"), "lab-cover-gap"),
+    ].to_vec(), "lab-cover-student")
+    let bottom = boxed("div", "lab-cover-bottom", [dates, student].to_vec())
+    let logo = tree("img", [attr("src", "assets/buet-eee-logo.svg"), attr("class", "lab-cover-logo"),
+        attr("alt", "BUET Department of Electrical and Electronic Engineering")].to_vec(), none_yet())
+    boxed("section", "lab-cover-page", [
+        worded("div", "lab-cover-uni", "Bangladesh University of Engineering and Technology"),
+        logo,
+        worded("div", "lab-cover-dept", "Department of Electrical & Electronic Engineering"),
+        course, exp, meta, bottom,
+    ].to_vec())
+}
+
+fn labscr_table(rows: Vec<std.json.Value>, head: Vec<str>) -> str {
+    let trs = none_yet()
+    if !head.is_empty() {
+        let cells = none_yet()
+        for h in head { cells.push(tree("th", none_yet(), [quoted(h)].to_vec())) }
+        trs.push(tree("tr", none_yet(), cells))
+    }
+    for row in rows {
+        let cells = none_yet()
+        for v in cell_list(row) { cells.push(tree("td", none_yet(), [quoted(v)].to_vec())) }
+        trs.push(tree("tr", none_yet(), cells))
+    }
+    tree("table", none_yet(), trs)
+}
+
+fn labscr_written(report: std.json.Value, name: str, mut out: Vec<str>) {
+    let body = trim_wide(read_text(report, name))
+    if body.is_empty() { return }
+    out.push(tree("h2", none_yet(), [quoted(capital(name))].to_vec()))
+    out.push(tree("p", none_yet(), [quoted(body)].to_vec()))
+}
+
+fn labscr_paper(root: std.json.Value) -> str {
+    let report = value_at(root, "report")
+    let cover = value_at(root, "cover")
+    let out = none_yet()
+    if true_flag(cover, "first") { out.push(labscr_cover_node(cover)) }
+    let title = trim_wide(read_text(report, "title"))
+    out.push(tree("h1", none_yet(), [quoted(if title.is_empty() { "Lab report" } else { title })].to_vec()))
+    labscr_written(report, "aim", mut out)
+    labscr_written(report, "method", mut out)
+    if true_flag(root, "hasReadings") {
+        let figure = tree("figure", none_yet(), [
+            tree("canvas", none_yet(), none_yet()),
+            tree("figcaption", none_yet(), [quoted(read_text(root, "caption"))].to_vec()),
+        ].to_vec())
+        out.push(tree("h2", none_yet(), [quoted("Readings")].to_vec()))
+        out.push(labscr_table(value_list(root, "typed"), cell_list(value_at(root, "labels"))))
+        out.push(figure)
+        out.push(tree("h2", none_yet(), [quoted("Results")].to_vec()))
+        out.push(labscr_table(value_list(root, "results"), Vec.new<str>()))
+    }
+    labscr_written(report, "discussion", mut out)
+    labscr_written(report, "conclusion", mut out)
+    trees(out)
+}
+
+fn labscr_open(root: std.json.Value) -> str {
+    let report = value_at(root, "report")
+    let cover = value_at(root, "cover")
+    let open_write = false
+    for (name, _) in sized_names(WRITING_SIZES) {
+        if !trim_wide(read_text(report, name)).is_empty() { open_write = true }
+    }
+    let open_cover = true_flag(cover, "first")
+    for (name, _) in sized_names(COVER_SIZES) {
+        if !trim_wide(read_text(cover, name)).is_empty() { open_cover = true }
+    }
+    "\u{7b}${flag("openWrite", open_write)},${flag("openCover", open_cover)}\u{7d}"
+}
+
+fn labscr_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "saveFailed" => "Could not save this. Copy it somewhere before you close the app.",
+        "tooManyRows" => "Use at most $LAB_ROWS rows.",
+        "fileTooBig" => "Use a file under 100 KB.",
+        "replaceConfirm" => "Replace the readings in the table with this file?",
+        "clearConfirm" => "Clear all readings? Your report text stays.",
+        "unsavedLabel" => "your lab readings and report",
+        _ => ""
+    }
+}
+
+fn labscr_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "rows" => labscr_rows(root),
+        "labels" => {
+            let (lx, ly) = labscr_labels(root)
+            "[${quoted(lx)},${quoted(ly)}]"
+        },
+        "result" => labscr_result(root),
+        "courses" => labscr_courses(root),
+        "cover" => labscr_cover_node(value_at(root, "cover")),
+        "paper" => labscr_paper(root),
+        "open" => labscr_open(root),
+        _ => quoted(labscr_message(root))
+    }
+}

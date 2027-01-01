@@ -1,0 +1,165 @@
+namespace planner
+
+fn cg_fixed(x: f64) -> str {
+    let n = rounded(std.f64.abs(x) * 100.0)
+    "${if x < 0.0 { "-" } else { "" }}${n / 100}.${two_digits((n % 100).to_i32())}"
+}
+
+fn cg_fmt(row: std.json.Value, key: str) -> str {
+    let .Some(x) = value_at(row, key).as_f64() else { return "–" }
+    cg_fixed(x)
+}
+
+fn cg_plan(p: std.json.Value) -> str {
+    if !is_record(p) { return "Set a target CGPA to see the GPA you need next term." }
+    let gpa = cg_fmt(p, "cgpa")
+    if read_text(p, "nextSem").is_empty() { return "All eight terms have grades. Final CGPA $gpa." }
+    let prefix = if gpa == "–" { "With no grades yet, " } else { "From CGPA $gpa, " }
+    let needed = cg_fixed(std.f64.max(0.0, amount_at(p, "needed")))
+    let base = "${prefix}reaching ${cg_fmt(p, "target")} needs GPA $needed in ${read_text(p, "label")} (${number_words(amount_at(p, "nextCredits"))} credits)."
+    match read_text(p, "status") {
+        "out-of-reach" => "$base That is above 4.00, so not possible in one term. A perfect 4.00 would give CGPA ${cg_fmt(p, "best")}.",
+        "any-pass" => "$base Passing every course (D or better) is enough.",
+        _ => base
+    }
+}
+
+fn cg_order(sem: str, courses: Vec<std.json.Value>) -> Vec<u64> {
+    let order = Vec.new<u64>()
+    for i in 0..courses.len() {
+        order.push(i)
+        if sem != "L1T1" && sem != "L1T2" && sem != "L2T1" { continue }
+        let j = i
+        while j > 0 && read_text(courses[order[j - 1]], "code") > read_text(courses[i], "code") {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = i
+    }
+    order
+}
+
+fn cg_bare(tag: str, text: str) -> str { tree(tag, none_yet(), [quoted(text)].to_vec()) }
+
+fn cg_term(root: std.json.Value, term: std.json.Value) -> str {
+    let sem = read_text(term, "sem")
+    let gpa = cg_fmt(term, "gpa")
+    let meta = "${number_words(amount_at(term, "graded"))}/${number_words(amount_at(term, "courses"))} graded · ${number_words(amount_at(term, "earned"))} cr earned"
+    let head = boxed("div", "cgpa-term-head", [worded("h3", "cgpa-term-name", read_text(term, "label")),
+        worded("span", "cgpa-term-gpa", if gpa == "–" { "No grades" } else { "GPA $gpa" }), worded("span", "cgpa-term-meta", meta)].to_vec())
+    let headers = none_yet()
+    for title in ["Course","Title","Credits","Grade","Point"] { headers.push(cg_bare("th", title)) }
+    let thead = tree("thead", none_yet(), [tree("tr", none_yet(), headers)].to_vec())
+    let opts = [tree("option", [attr("value", "")].to_vec(), [quoted("–")].to_vec())].to_vec()
+    let points = value_at(root, "points")
+    for item in value_list(root, "grades") {
+        let g = item.as_str() ?? ""
+        let label = match g {
+            "I" => "I · Incomplete", "X" => "X · Continuation", "S" => "S · Satisfactory",
+            "U" => "U · Unsatisfactory", "W" => "W · Withdrawal", _ => "$g (${cg_fmt(points, g)})"
+        }
+        opts.push(tree("option", [attr("value", g)].to_vec(), [quoted(label)].to_vec()))
+    }
+    let rows = none_yet()
+    let courses = value_list(term, "rows")
+    for i in cg_order(sem, courses) {
+        let c = courses[i].clone()
+        let (code, grade) = (read_text(c, "code"), read_text(c, "grade"))
+        let select = tree("select", [attr("class", "cgpa-grade"), attr("aria-label", "Grade for $code"), attr("data-course", code),
+            attr("value", grade), does("change", ["grade", sem.clone(), code.clone()].to_vec())].to_vec(), opts)
+        rows.push(tree("tr", [if grade == "F" { attr("class", "is-fail") } else { "" }].to_vec(), [
+            cg_bare("td", code), cg_bare("td", read_text(c, "name")), worded("td", "num", cg_fmt(c, "credits")),
+            tree("td", none_yet(), [select].to_vec()), worded("td", "num", cg_fmt(points, grade))].to_vec()))
+    }
+    let table = boxed("table", "cgpa-table", [thead, tree("tbody", none_yet(), rows)].to_vec())
+    let kids = [head, boxed("div", "cgpa-scroll", [table].to_vec())].to_vec()
+    if amount_at(term, "failed") > 0.0 { kids.push(worded("p", "cgpa-note", "F is not counted in GPA or earned credits. A core course must be repeated (best grade B).")) }
+    boxed("div", "cgpa-term", kids)
+}
+
+fn cg_count(num: str, label: str) -> str {
+    boxed("div", "count-box", [worded("div", "num", num), worded("div", "lbl", label)].to_vec())
+}
+
+fn cg_page(root: std.json.Value) -> str {
+    let (all, p) = (value_at(root, "all"), value_at(root, "plan"))
+    let terms = value_list(root, "terms")
+    let selected = read_text(root, "shown")
+    let index = std.f64.max(0.0, amount_at(all, "lastIndex")).to_u64()
+    if selected.is_empty() && index < terms.len() { selected = read_text(terms[index], "sem") }
+    let bars = none_yet()
+    let panel = none_yet()
+    for i in 0..terms.len() {
+        let t = terms[i].clone()
+        let (sem, label, gpa) = (read_text(t, "sem"), read_text(t, "label"), cg_fmt(t, "gpa"))
+        let on = sem == selected
+        if on && !true_flag(root, "preview") { panel.push(cg_term(root, t)) }
+        let parts = none_yet()
+        for part in label.split(" ") { parts.push(cg_bare("b", part)); parts.push(quoted(" ")) }
+        let n = terms.len()
+        let keys = [attr("ArrowRight", read_text(terms[(i + 1) % n], "sem")), attr("ArrowLeft", read_text(terms[(i + n - 1) % n], "sem")),
+            attr("Home", read_text(terms[0], "sem")), attr("End", read_text(terms[n - 1], "sem"))].to_vec()
+        let events = "\"do\":\u{7b}\"click\":[\"term\",${quoted(sem)}],\"keydown\":[\"key\",\u{7b}${std.text.join(keys, ",")}\u{7d}]\u{7d}"
+        bars.push(tree("button", [attr("type", "button"), attr("id", "cgpa-tab-$sem"), attr("class", "cgpa-bar"), attr("role", "tab"),
+            attr("aria-controls", "cgpa-terms"), attr("style", "--v:${number_words(amount_at(t, "raw") / 4.0)}"),
+            attr("aria-label", "$label, ${if gpa == "–" { "no grades" } else { "GPA $gpa" }}"), attr("aria-selected", "$on"),
+            attr("tabindex", if on { "0" } else { "-1" }), events].to_vec(), [
+            worded("span", "cgpa-bar-gpa", if gpa == "–" { "" } else { gpa }), tree("i", none_yet(), none_yet()), tree("span", none_yet(), parts)].to_vec()))
+    }
+    let target = amount_at(root, "target")
+    bars.push(tree("div", [attr("class", "cgpa-target-line"), attr("aria-hidden", "true"), flag("hidden", target == 0.0),
+        attr("style", "--v:${number_words(target / 4.0)}")].to_vec(), [cg_bare("span", "Target ${cg_fixed(target)}")].to_vec()))
+    let counts = [cg_count(number_words(amount_at(all, "earned")), "Credits earned"), cg_count(number_words(amount_at(all, "terms")), "Terms graded"),
+        cg_count(cg_fmt(p, "needed"), "GPA needed next")].to_vec()
+    let gpa = cg_fmt(all, "cgpa")
+    let fields = [attr("headline", if gpa == "–" { "No grades yet." } else { "Your CGPA is $gpa." }),
+        flag("start", amount_at(all, "terms") > 0.0), flag("hideCounts", amount_at(all, "terms") == 0.0),
+        flag("hideMinimum", gpa == "–" || amount_at(all, "raw") >= amount_at(root, "minimum")),
+        attr("plan", cg_plan(p)), attr("status", read_text(p, "status")), attr("label", "cgpa-tab-$selected"),
+        "\"counts\":${trees(counts)}", "\"chart\":${trees(bars)}", "\"panel\":${trees(panel)}"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cg_import(root: std.json.Value) -> str {
+    let result = value_at(root, "result")
+    let applied = amount_at(result, "applied") > 0.0
+    let msg = match read_text(root, "state") {
+        "reading" => "Reading the screenshot…",
+        "undo" => "Import undone.",
+        "error" => if read_text(root, "error").is_empty() { "Grade sheet import failed." } else { read_text(root, "error") },
+        _ => if !applied {
+            let hint = if true_flag(root, "image") { " Try a sharper screenshot, or copy the table text and paste that." } else { "" }
+            "No grades found. The sheet needs course numbers with letter grades, like \"EEE 101 ... 3.00 A+ 4.00\".$hint"
+        } else {
+            let messages = none_yet()
+            for t in value_list(result, "terms") {
+                let label = read_text(t, "label")
+                let count = amount_at(t, "applied").to_i64()
+                let line = "Saved $count grade${if count == 1 { "" } else { "s" }} to $label."
+                let left = none_yet()
+                for c in value_list(t, "rows") { if read_text(c, "grade").is_empty() { left.push(read_text(c, "code")) } }
+                if !left.is_empty() { line.push(" Still without a grade: ${std.text.join(left, ", ")}.") }
+                let other = none_yet()
+                for v in value_list(t, "unmatched") { let code = v.as_str() ?? ""; if !other.contains(code) { other.push(code) } }
+                if !other.is_empty() { line.push(" Not in $label: ${std.text.join(other, ", ")}. Enter those by hand.") }
+                messages.push(line)
+            }
+            std.text.join(messages, " ")
+        }
+    }
+    let kids = [quoted(msg)].to_vec()
+    if applied { kids.push(quoted(" ")); kids.push(press("cgpa-undo", "Undo", ["undo"].to_vec())) }
+    trees(kids)
+}
+
+
+fn cg_words(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "busy" => "is-busy",
+        "drag" => "drag-over",
+        "save" => "Could not save results.",
+        "ocr" => "Reading screenshots isn't available here. Copy the table text and paste that instead.",
+        "target" => cg_fmt(root, "target"),
+        _ => ""
+    }
+}

@@ -4,8 +4,9 @@
   // Sessional (lab) work and class attendance, kept for every semester in one key.
   // Shapes: context/data-model.md. Rules and their sources: context/sessional.md.
   const storageKey = "bsd_sessional_v1";
-  const KINDS = { report: "Report", quiz: "Lab quiz", viva: "Viva", project: "Project" };
-  const STATUSES = { present: "Present", late: "Late", absent: "Absent", excused: "Excused" };
+  const { ask, draw, mount } = window.PlannerView;
+  const { kinds: KINDS, statuses: STATUSES } = ask("sessLabels", {});
+  const reply = (action, data) => ask("sessReply", { action, ...data });
 
   // Confirmed by the BUET EEE UG OBE curriculum (2023): theory courses give 10% to class
   // participation, and attendance is recorded every class. Some courses let up to 3 classes
@@ -24,22 +25,7 @@
   };
 
   // Distribution of marks per sessional course, from the 2023 curriculum.
-  const WEIGHTS = {
-    "CSE 110": "Hands-on participation 10% · Lab and home assignments 60% · Quiz 30%",
-    "CE 106": "Attendance 10% · Assignment 30% · Class assessment 20% · Quiz 40%",
-    "PHY 102": "Class participation 10% · Continuous assessment 70% · Quiz 20%",
-    "CHEM 114": "Attendance and class performance 20 · Report 30 · Quiz 40 · Viva 20 · Final 40 (of 150)",
-    "EEE 202": "Hardware 50% and simulation 50%; each covers attendance, reports, performance (weights set by instructor)",
-    "HUM 272": "Class participation 10% · Continuous assessment 20% · Final 70%",
-    "ME 268": "Class participation 10% · Continuous assessment 50% · Final 40%",
-    "EEE 304": "Class participation 10% · Reports and performance 10% · Lab test/viva/quiz 30% · Final project 50%",
-    "EEE 306": "Class performance 10% · Lab reports 10% · Lab test/viva/quiz 30% · Final project 50%",
-    "EEE 310": "Class participation 10% · Lab reports 10% · Lab test/viva/quiz 30% · Final project 50%",
-    "EEE 312": "Class participation 10% · Reports and performance 10% · Lab test/viva/quiz 40% · Final project 40%",
-    "EEE 316": "Class participation 5% · Lab reports 10% · Sessional performance 15% · Final quiz 25% · Final project 45%",
-    "EEE 414": "Class participation 10% · Assignment 20% · Design project 50% · Quiz 20%",
-    "EEE 416": "Class participation 10% · Lab reports 10% · Lab test/viva/quiz 30% · Final project 50%"
-  };
+  const WEIGHTS = window.PlannerBlood.ask("screen_tool", "fixed", { name: "sessionalWeights" });
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const normalize = raw => math.records(math.normalize_labs, raw);
@@ -57,7 +43,7 @@
       return true;
     } catch {
       const status = document.getElementById("status");
-      if (status) status.textContent = "Could not save sessional changes.";
+      if (status) status.textContent = reply("save");
       return false;
     }
   }
@@ -122,138 +108,104 @@
 
   /* ── Rendering (inside a course card on the Assessments tab) ── */
 
-  function node(tag, props, children) {
-    const element = document.createElement(tag);
-    Object.assign(element, props || {});
-    for (const child of children || []) if (child) element.appendChild(child);
-    return element;
-  }
+  // The parent rebuilds all course cards after an attendance or work edit.
+  const drafts = new Map();
 
-  function input(type, value, props) {
-    return node("input", { type, value: value ?? "", ...props });
-  }
-
-  function attendanceText(sum) {
-    if (sum.pct === null) return sum.recorded ? "Only excused classes so far" : "No classes marked yet";
-    const pct = Math.round(sum.pct * 10) / 10;
-    return sum.attended + "/" + sum.held + " attended (" + pct + "%) · est. " + sum.marks + "/10 participation" +
-      (sum.level === "risk" ? " · below " + RULES.minPct + "%" : " · can miss " + sum.canMiss + " more") +
-      (sum.excused ? " · " + sum.excused + " excused" : "");
-  }
-
-  // hooks: {sem, course:{code}, sessional:bool, today, syncEvent, syncMark, refresh, setStatus}
   function renderCourse(card, hooks) {
-    const { sem, course } = hooks;
-    const wrap = node("div", { className: "assess-asgn-wrap sess-wrap" });
-
-    // Attendance (every course)
-    wrap.appendChild(node("div", { className: "assess-asgn-heading", textContent: "Attendance" }));
-    const sum = attendanceSummary(sem, course.code);
-    const line = node("div", { className: "sess-att-summary sess-" + sum.level, textContent: attendanceText(sum) });
-    line.title = "Estimate only. 60% minimum and the 10-mark bands are guesses; check your course outline.";
-    wrap.appendChild(line);
-    const day = input("date", hooks.today, { title: "Class date" });
-    const buttons = Object.keys(STATUSES).map(status => {
-      const button = node("button", { type: "button", className: "sess-att-btn", textContent: STATUSES[status] });
-      button.addEventListener("click", () => {
-        if (setAttendance(sem, course.code, day.value, status)) {
-          hooks.setStatus(course.code + " " + day.value + ": " + STATUSES[status].toLowerCase() + ".");
-          hooks.refresh();
-        } else hooks.setStatus("Pick a valid class date first.");
+    const { sem, course: { code }, sessional, syncEvent, syncMark, refresh, setStatus } = hooks;
+    const key = JSON.stringify([sem, code]);
+    const draft = drafts.get(key) || { edits: new Map() };
+    const work = workFor(sem, code);
+    function page() {
+      return ask("sessional", {
+        sessional, day: draft.day ?? hooks.today, draft: draft.add, statuses: STATUSES,
+        sum: attendanceSummary(sem, code), minimum: RULES.minPct, history: attendanceFor(sem, code),
+        work: work.map(item => ({ ...item, key: workKey(item), ...draft.edits.get(item.id) })),
       });
-      return button;
-    });
-    const history = attendanceFor(sem, course.code);
-    const showDay = () => {
-      const marked = history.find(entry => entry.date === day.value)?.status;
-      Object.keys(STATUSES).forEach((status, i) => {
-        buttons[i].classList.toggle("is-on", status === marked);
-        buttons[i].setAttribute("aria-pressed", String(status === marked));
-      });
-    };
-    day.addEventListener("change", showDay);
-    showDay();
-    wrap.appendChild(node("div", { className: "sess-att-row" }, [day, ...buttons]));
+    }
+    const wrap = mount(card, page(), run);
+    const redraw = () => draw(wrap, page()[2], run);
 
-    if (history.length) {
-      const details = node("details", { className: "sess-history" });
-      details.appendChild(node("summary", { textContent: "Marked classes (" + history.length + ")" }));
-      for (const entry of history.slice().reverse()) {
-        const remove = node("button", { type: "button", className: "assess-asgn-del", textContent: "×", title: "Remove" });
-        remove.addEventListener("click", () => {
-          if (setAttendance(sem, course.code, entry.date, null)) hooks.refresh();
-        });
-        details.appendChild(node("div", { className: "sess-history-row" }, [
-          node("span", { textContent: entry.date + " · " + STATUSES[entry.status] }), remove]));
+    function addFields(row) {
+      const [kind, title, date] = row.children;
+      return { kind: kind.value, title: title.value, date: date.value };
+    }
+
+    function fields(row) {
+      const [done, title, date, earned, total] = row.querySelectorAll("input");
+      return { done: done.checked, title: title.value, date: date.value, earned: earned.value, total: total.value };
+    }
+
+    wrap.addEventListener("input", ({ target }) => {
+      const add = target.closest(".sess-add"), row = target.closest(".sess-work-row");
+      if (add) draft.add = addFields(add);
+      if (row) {
+        const item = work.find(w => workKey(w) === row.dataset.slot);
+        if (item) {
+          const { title, date, done, earned, total } = fields(row);
+          const changes = target.type === "number" ? { earned, total } : { title, date, done };
+          draft.edits.set(item.id, { ...draft.edits.get(item.id), ...changes });
+        }
       }
-      wrap.appendChild(details);
-    }
+      drafts.set(key, draft);
+    });
 
-    // Lab work (sessional courses only)
-    if (hooks.sessional) {
-      const heading = node("div", { className: "assess-asgn-heading", textContent: "Lab work" });
-      wrap.appendChild(heading);
-      for (const item of workFor(sem, course.code)) wrap.appendChild(workRow(item, hooks));
-      const kind = node("select", { title: "Kind" }, Object.keys(KINDS).map(k => new Option(KINDS[k], k)));
-      const title = input("text", "", { placeholder: "Title (optional)" });
-      const due = input("date", "", { title: "Due or held on" });
-      const add = node("button", { type: "button", textContent: "+ Lab work" });
-      add.addEventListener("click", () => {
-        const item = addWork({ sem, course: course.code, kind: kind.value, title: title.value, date: due.value });
-        if (!item) { hooks.setStatus("Could not add lab work; check the date."); return; }
-        if (item.date) hooks.syncEvent(workKey(item), course.code, eventType(item.kind), item.title, item.date, "", "");
-        hooks.setStatus("Added " + item.title + " for " + course.code + ".");
-        hooks.refresh();
-      });
-      wrap.appendChild(node("div", { className: "assess-asgn-add sess-add" }, [kind, title, due, add]));
-    }
-    card.appendChild(wrap);
-  }
-
-  function workRow(item, hooks) {
-    const key = workKey(item);
-    const row = node("div", { className: "sess-work-row" + (item.done ? " is-done" : "") });
-    row.dataset.slot = key;
-    const done = input("checkbox", "", { checked: item.done, title: "Mark done" });
-    const label = node("span", { className: "sess-kind", textContent: KINDS[item.kind] });
-    const title = input("text", item.title, { ariaLabel: "Lab work title" });
-    const date = input("date", item.date, { title: item.title + " date" });
-    const earned = input("number", item.earned ?? "", { step: "any", min: "0", placeholder: "Score", ariaLabel: item.title + " score" });
-    const total = input("number", item.total ?? "", { step: "any", min: "0.01", placeholder: "10", ariaLabel: item.title + " out of" });
-    const remove = node("button", { type: "button", className: "assess-asgn-del", textContent: "×", title: "Remove" });
-
-    function saveMeta() {
-      const next = updateWork(item.id, { title: title.value, date: date.value, done: done.checked });
-      if (!next) { hooks.setStatus("Invalid date."); return; }
-      Object.assign(item, next);
-      row.classList.toggle("is-done", next.done);
-      hooks.syncEvent(key, item.course, eventType(next.kind), next.title, next.date, "", "");
-    }
-    function saveScore() {
-      if (earned.value !== "" && total.value === "") total.value = "10";
-      const e = earned.value === "" ? null : Number(earned.value);
-      const t = earned.value === "" ? null : Number(total.value);
-      if (!updateWork(item.id, { earned: e, total: t })) {
-        hooks.setStatus("Invalid mark: score must be between 0 and total.");
+    function run([action, id], { target }) {
+      if (action === "day") {
+        draft.day = target.value;
+        redraw();
         return;
       }
-      hooks.syncMark(key, item.course, item.title, earned.value, total.value, item.date);
+      if (action === "mark") {
+        const day = wrap.querySelector(".sess-att-row input").value;
+        const ok = setAttendance(sem, code, day, id);
+        setStatus(reply("mark", { code, day, status: id, ok }));
+        if (ok) { delete draft.day; refresh(); }
+        return;
+      }
+      if (action === "unmark") {
+        if (setAttendance(sem, code, id, null)) refresh();
+        return;
+      }
+      if (action === "add") {
+        const item = addWork({ sem, course: code, ...addFields(target.parentNode) });
+        if (item?.date) syncEvent(workKey(item), code, eventType(item.kind), item.title, item.date, "", "");
+        setStatus(reply("add", { ok: !!item, title: item?.title, code }));
+        if (item) { delete draft.add; refresh(); }
+        return;
+      }
+      const item = work.find(w => w.id === id);
+      if (!item) return;
+      const slot = workKey(item);
+      const row = target.closest(".sess-work-row");
+      const { title, date, done, earned, total } = fields(row);
+      if (action === "remove") {
+        if (!removeWork(id)) return;
+        draft.edits.delete(id);
+        syncEvent(slot, code, eventType(item.kind), item.title, "", "", "");
+        syncMark(slot, code, item.title, "", "", "");
+        refresh();
+      } else if (action === "meta") {
+        const next = updateWork(id, { title, date, done });
+        if (!next) return setStatus(reply("date"));
+        Object.assign(item, next);
+        const pending = draft.edits.get(id);
+        if (pending?.earned !== undefined) draft.edits.set(id, { earned: pending.earned, total: pending.total });
+        else draft.edits.delete(id);
+        redraw();
+        syncEvent(slot, code, eventType(next.kind), next.title, next.date, "", "");
+      } else if (action === "score") {
+        const outOf = reply("total", { earned, total });
+        row.querySelectorAll('input[type="number"]')[1].value = outOf;
+        const next = updateWork(id, { earned: earned === "" ? null : Number(earned), total: earned === "" ? null : Number(outOf) });
+        if (!next) return setStatus(reply("score"));
+        Object.assign(item, next);
+        const pending = draft.edits.get(id);
+        if (pending?.title !== undefined) draft.edits.set(id, { title: pending.title, date: pending.date, done: pending.done });
+        else draft.edits.delete(id);
+        syncMark(slot, code, item.title, earned, outOf, item.date);
+      }
     }
-    done.addEventListener("change", saveMeta);
-    title.addEventListener("change", saveMeta);
-    date.addEventListener("change", saveMeta);
-    earned.addEventListener("change", saveScore);
-    total.addEventListener("change", saveScore);
-    remove.addEventListener("click", () => {
-      if (!removeWork(item.id)) return;
-      hooks.syncEvent(key, item.course, eventType(item.kind), item.title, "", "", "");
-      hooks.syncMark(key, item.course, item.title, "", "", "");
-      hooks.refresh();
-    });
-    const scores = node("div", { className: "assess-marks-pair" }, [earned, node("span", { textContent: "/" }), total]);
-    row.append(node("div", { className: "sess-work-head" }, [done, label, title, remove]),
-      node("div", { className: "sess-work-detail" }, [date, scores]));
-    return row;
   }
 
   window.Sessional = {

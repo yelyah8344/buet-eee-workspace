@@ -869,8 +869,11 @@ fn simulate(params: std.json.Value) -> Simulation fails { ExportProblem } {
 
 fn digital_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    match read_text(root, "op") {
+    er_digital_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_digital_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
+    match op {
         "minimiseBoolean" => std.json.encode(minimise(params)?),
         "simulateSequential" => std.json.encode(simulate(params)?),
         _ => {

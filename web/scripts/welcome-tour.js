@@ -12,218 +12,10 @@
   const nav = v => `nav [data-view="${v}"]`;
   const sub = t => `[data-study-tab="${t}"]`;
 
-  const ICON = {
-    today: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.3M12 19.2v2.3M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.3M19.2 12h2.3M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/>',
-    routine: '<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/>',
-    assessments: '<rect x="5" y="4.5" width="14" height="16.5" rx="2.5"/><path d="M9 4.5V3h6v1.5M8.5 11l2 2 4-4M8.5 17h7"/>',
-    results: '<path d="M4 20.5h16M7 17v-5M12 17V7M17 17v-8"/>',
-    tuitions: '<rect x="3" y="6.5" width="18" height="12" rx="3"/><circle cx="12" cy="12.5" r="2.6"/><path d="M6.5 9.5v.01M17.5 15.5v.01"/>',
-    practice: '<path d="M14.5 4.5l5 5L9 20H4v-5z"/><path d="M12.5 6.5l5 5"/>',
-    study: '<path d="M3 5.5c3-1.5 6-1.5 9 .5 3-2 6-2 9-.5V19c-3-1.5-6-1.5-9 .5-3-2-6-2-9-.5z"/><path d="M12 6v13.5"/>',
-    sessions: '<path d="M4 5.5h16v10H9l-5 4z"/><path d="M8 10h8"/>',
-    knowledge: '<circle cx="6" cy="7" r="2.3"/><circle cx="18" cy="6" r="2.3"/><circle cx="12" cy="17.5" r="2.3"/><path d="M8 8l2.8 7.4M16.5 7.8l-3.4 7.6M8.3 6.8l7.4-.6"/>',
-    settings: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M5.5 18.5l2.1-2.1M16.4 7.6l2.1-2.1"/>',
-    assistant: '<path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4z"/><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
-    backup: '<path d="M7 18.5a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.4 1.5 3.8 3.8 0 0 1-.3 7.5z"/><path d="M12 11v5.5M9.6 14l2.4 2.5 2.4-2.5"/>'
-  };
-  const svg = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[name] || ICON.today}</svg>`;
-
-  /* Each section: where it lives, its splash text and its steps.
-     Step fields: target, fallback, title, text, click, optional, open (open a <details>),
-     web (on the website: false skips the step, an object replaces fields). */
-  const SECTIONS = [
-    { id: "today", view: "overview", icon: "today", name: "Dashboard",
-      lead: "Your active semester, today's agenda, and quick access to workspace tools.",
-      steps: [
-        { target: ".today-summary", title: "Your next class",
-          text: "The first card shows the active term, the date and your next scheduled class." },
-        { target: "#week-board", title: "See your week",
-          text: "Press a class for its time and room. Moved and extra classes show here too. <b>Edit routine</b> changes the timetable." },
-        { target: "#dashboard-add", fallback: ".dashboard-grid", title: "Add tests, tuitions and notes",
-          text: "Press what you want to add. It gets its own box here, and you can drag boxes to swap them." },
-        { target: "#view-overview details.planner-panel", open: true, title: "Windows reminders", web: { title: "Browser reminders" },
-          text: "Tick what you want reminders for. Press <b>Send test notification</b> to check they reach you." },
-        { target: "#semester-select", title: "Pick your term",
-          text: "Everything (routine, tests, courses) follows the term chosen here. Switch it when a new term starts." },
-        { target: '[data-view="settings"]', fallback: "nav .nav-more", title: "Back up your data",
-          text: "Open <b>Settings</b> to save or restore a JSON backup." }
-      ] },
-
-    { id: "routine", view: "routine", icon: "routine", name: "Routine",
-      lead: "Your weekly class timetable, set up once from a screenshot and adjusted week by week.",
-      steps: [
-        { target: "#scan-dropzone", title: "Add your routine from a screenshot",
-          text: "Drop, paste (Ctrl+V) or click <b>Choose Routine Image</b> to upload a picture of your routine. It’s read offline on your PC.",
-          web: { text: "Drop, paste (Ctrl+V) or press <b>Choose Routine Image</b> to add a picture of your routine. It’s read in this browser." } },
-        { target: "#scan-dropzone", title: "Check what it found",
-          text: "A preview table appears. Untick anything wrong, fix a time if needed, then press <b>Add Selected to Routine</b>. Tick <b>Replace regular timetable</b> to start over." },
-        { target: "#routine-add-open", fallback: "#routine-grid", title: "Add an extra class",
-          text: "For a make-up or extra class, press <b>Add a class</b> or an empty slot in the week, then fill in the course and time." },
-        { target: "#routine-grid", title: "Change one week",
-          text: "Click any class in the timetable to cancel it, move it or add a note for just that week. Changes are listed under the grid." },
-        { target: "#week-next", fallback: "#routine-week", click: true, title: "Look ahead",
-          text: "Click the arrow to see next week. <b>This week</b> brings you back." }
-      ] },
-
-    { id: "assessments", view: "assessments", icon: "assessments", name: "Assessments",
-      lead: "What is due next, then tests, assignments and attendance for every course.",
-      steps: [
-        { target: ".course-assess-card", fallback: "#course-tracker-grid", open: true, title: "One row per course",
-          text: "Each course lists its CTs (or lab tests). Type the date when a test is announced; it shows up in Today and in reminders." },
-        { target: ".assess-slot-row", fallback: ".course-assess-card", title: "Log your score",
-          text: "When you get a script back, type your <b>Score</b> and the total. It saves by itself and the course pill updates." },
-        { target: ".assess-asgn-add", fallback: ".course-assess-card", title: "Assignments and attendance",
-          text: "Add an assignment with a title and due date, then press <b>+ Assignment</b>. Below it, mark each class Present, Late, Absent or Excused." },
-        { target: "#grade-panel", open: true, title: "Marks breakdown and CT target",
-          text: "Pick a course and set how many CTs count (best 3 of 4, say). The CT target tells you what you need in the tests left." },
-        { target: "#manual-assessments-wrap", title: "Anything else",
-          text: "Open this for term final dates, custom events or marks a teacher shares outside the CT slots." }
-      ] },
-
-    { id: "results", view: "results", icon: "results", name: "Results",
-      lead: "Your grades for every term, your CGPA and what you need to reach a target.",
-      steps: [
-        { target: "#cgpa-import-form", title: "Bring in your grades",
-          text: "Press <b>Ctrl+V</b> on this tab to paste your grade sheet, as copied text or a screenshot, or drop it here. Grades and the term are filled in on their own." },
-        { target: "#cgpa-terms", fallback: "#cgpa-counts", title: "Every term in one place",
-          text: "Press a term’s bar to list its courses and grades here. Change a grade any time and your GPA and CGPA update." },
-        { target: "#cgpa-target-form", title: "Plan for a target CGPA",
-          text: "Type the CGPA you want, such as 3.80, and press <b>Plan</b>. It works out the GPA you need from the terms left." },
-        { target: "#cgpa-counts", fallback: "#cgpa-headline", title: "Your totals",
-          text: "CGPA, credits done and terms recorded, always up to date." }
-      ] },
-
-    { id: "tuitions", view: "tuitions", icon: "tuitions", name: "Tuitions",
-      lead: "Keep track of the tuitions you teach and when each payment is due.",
-      steps: [
-        { target: "#tuition-add-open", title: "Add a tuition",
-          text: "Press this, then enter the student or place, the amount and how many days make one payment cycle, then press <b>Add Tuition</b>." },
-        { target: "#tuition-list", title: "Track each payment",
-          text: "Press <b>Log today</b> after each day you teach. One block fills per day until the payment is due. Mark it paid when you get the money, and Today and reminders tell you when one is due." }
-      ] },
-
-    { id: "academics", view: "academics", icon: "study", name: "Academics",
-      lead: "Find course materials, textbooks and past exams.",
-      steps: [
-        { target: "#academics-courses", title: "Open a course",
-          text: "Press a course for its topics or lab sheets. Its handbook, past questions and notes are beside it." }
-      ] },
-
-    { id: "engineering", view: "engineering", icon: "results", name: "Engineering Tools",
-      lead: "Solve DC and AC circuits, sweep frequencies, and explore signals, control systems and digital logic offline.",
-      steps: [
-        { target: "#engineering-picker", title: "Choose a tool",
-          text: "Select a tool from the list. PSpice 9.2, which draws and simulates schematics, needs a BUET EEE sign-in." },
-        { target: "[data-engineering-panel]:not([hidden])", title: "Enter your inputs",
-          text: "Edit the example and the results change as you type. In PSpice 9.2, use the Examples menu to load a circuit." }
-      ] },
-
-    { id: "laboratory", view: "laboratory", icon: "assessments", name: "Laboratory",
-      lead: "Take one experiment from lab sheet to finished report.",
-      steps: [
-        { target: ".lab-steps", title: "Two steps",
-          text: "Open the lab sheet, then enter your readings. Press a step to turn to it." },
-        { target: "#lab-analysis", lab: "readings", title: "Enter your readings",
-          text: "Type or paste two columns. The graph and what it means appear beside them." },
-        { target: "#lab-write", lab: "readings", title: "Write the report",
-          text: "Open this to add your text, then print it or save it as a PDF." }
-      ] },
-
-    { id: "programming", view: "programming", icon: "study", name: "Programming",
-      lead: "Run numerical scripts, plot results, or compile C and C++ on the website.",
-      steps: [
-        { target: ".code-lab-tablist", title: "Choose a lab",
-          text: "Use Numeric Lab for calculations and plots after you sign in. On the website, choose C/C++ Lab to compile and run a program." },
-        { target: ".code-lab-panel:not([hidden]) [data-code-examples]", fallback: "#num-panel .cl-gate", title: "Start with an example",
-          text: "Pick an example (in Numeric Lab, sign in first, then look on the Home tab) and run it. Use Save to keep a copy." }
-      ] },
-
-    { id: "notebooks", view: "notebooks", icon: "study", name: "Notes · My pages",
-      lead: "Write course notes, link related pages, and keep references to PDFs and Study lessons.",
-      steps: [
-        { target: "#notebooks-new", title: "Start a page",
-          text: "Create a page in a term and optionally assign it to a course." },
-        { target: "#notebooks-editor", fallback: "#notebooks-new", title: "Write and link notes",
-          text: "Use Markdown and LaTeX, run graphs and calculations in the preview, or open Handwritten sketch to draw with a pen or mouse." },
-        { target: "#notebooks-history", fallback: "#notebooks-new", title: "Recover a previous save",
-          text: "Version history keeps earlier saved revisions so you can preview or restore them." }
-      ] },
-
-    { id: "practice", view: "practice", icon: "practice", name: "Term Final Practice",
-      lead: "Real term-final questions from past years, sorted by course, chapter and lesson.",
-      steps: [
-        { target: '[data-exam-tab="bank"]', click: true, title: "Open the question bank",
-          text: "Choose <b>Question bank</b> to browse past exams. Open <b>Question analytics</b> below the filters to see how often each topic came up." },
-        { target: "#tf-term", title: "Pick a term",
-          text: "Start with your current term or choose another one." },
-        { target: ".tf-controls", title: "Narrow it down",
-          text: "Choose a course, then filter by chapter, lesson, or exam year. Select questions to build a practice set." },
-        { target: ".tf-reveal", click: true, optional: true, title: "Check your answer",
-          text: "Solve it on paper first, then click <b>Show answer</b> to check against the handbook answer." },
-        { target: "#exam-tabs", title: "Practice and review",
-          text: "Add questions in <b>Class tests</b>. In <b>My revision</b>, open a practice set for a timed mock, revisit mistakes or review cards." }
-      ] },
-
-    { id: "study", view: "study", studyTab: "sections", icon: "study", name: "Study · Topics",
-      lead: "Every topic of every course, and a tutor that teaches it to you.",
-      steps: [
-        { target: ".learn-tabs", title: "Find your study materials",
-          text: "Use <b>Topics</b> to choose what to learn, <b>Lessons</b> for past lessons, and <b>Notes → From lessons</b> for saved ideas. Connect a tutor in <b>Settings</b>." },
-        { target: "#study-term", fallback: ".study-setup", title: "Choose your course",
-          text: "Pick the term and the course you want to study." },
-        { target: ".study-root", fallback: "#study-root", title: "Your files (optional)",
-          web: false,
-          text: "If you keep slides or books for this term in a folder on your PC, paste its location here and press <b>Save folder</b>. The tutor will use them. No folder? Skip this, the tutor still works." },
-        { target: "#study-map-toggle", title: "See the map",
-          text: "<b>Show map</b> shows which topics come first and how they connect." },
-        { target: ".study-topic", fallback: "#study-topics", title: "Learn a topic",
-          text: "Press <b>Teach me</b> for a lesson or <b>Practice</b> for problems. When you’re done, mark it <b>Done</b> or <b>Revise again</b>." }
-      ] },
-
-    { id: "settings", view: "settings", icon: "settings", name: "Settings",
-      lead: "Manage backups and connect AI for the tutor or Assistant.",
-      steps: [
-        { target: "#backup-heading", title: "Back up or restore",
-          text: "Use <b>Export JSON</b> to save a copy and <b>Import JSON</b> to restore it." },
-        { target: "#ai-connect-open", fallback: "#ai-connector", title: "Connect AI",
-          text: "Press <b>Connect AI</b> to get free help inside this site, or to use your own Claude, ChatGPT or Antigravity app." },
-        { target: "#learn-set-advanced", open: true, web: false, title: "Have ChatGPT or Claude?",
-          text: "Open <b>Other ways</b>, press <b>Install</b>, then <b>Sign in</b>, and log in with your usual account." }
-      ] },
-
-    { id: "study-sessions", view: "study", studyTab: "sessions", icon: "sessions", name: "Study · Lessons",
-      lead: "Every lesson with the tutor is saved, so you can carry on later.",
-      steps: [
-        { target: "#learn-new", title: "Start a lesson",
-          text: "Press <b>New lesson</b> and say what you want to learn, or press <b>Teach me</b> on a topic." },
-        { target: "#learn-main", title: "Learning with the tutor",
-          text: "The tutor asks a few questions to see what you know, then explains step by step. Type your answers, tap a choice, or draw your working. Stuck on something small? Press <b>Ask</b> beside a message." },
-        { target: "#learn-session-list", title: "Your past lessons",
-          text: "Open any lesson to carry on. Press <b>Save to my notes</b> in a lesson to keep its main points." }
-      ] },
-
-    { id: "study-knowledge", view: "notebooks", icon: "knowledge", name: "Notes · From lessons",
-      lead: "The main points you saved from lessons, all in one place.",
-      steps: [
-        { target: "#knowledge-import", title: "Add notes from a file",
-          text: "Have notes in a PDF or text file? Press <b>Add notes from a file</b> and the main points are pulled out for you." },
-        { target: "#knowledge-search", title: "Search",
-          text: "Find any note by a word in it. Tick a few notes to start a new lesson from them." },
-        { target: '[data-kview="graph"]', click: true, title: "See how ideas link",
-          text: "Click <b>Graph</b> to see your notes as dots joined by arrows. <b>List</b> goes back." }
-      ] },
-
-    { id: "assistant", view: "assistant", icon: "assistant", name: "Assistant",
-      lead: "Type what you need in plain words and the planner does it.",
-      steps: [
-        { target: "#assistant-examples", fallback: "#assistant-prompt", title: "Try an example",
-          text: "Click one to see how it works." },
-        { target: "#assistant-prompt", title: "Type it in plain words",
-          text: "Try “CT on EEE 205 next Sunday” or “what’s due this week?”. It copes with typos. If it changes something you didn’t want, press <b>Undo</b> under the answer." },
-        { target: "#assistant-add", title: "Get study help",
-          text: "Add a photo to read an equation or check your working. For a PDF, choose up to four pages and type a question. You can also ask for practice questions without a file." }
-      ] }
-  ];
+  // All section copy, card trees, icons, and coach steps live in Blood (blood/welcome_tour_screen.blood).
+  const { ask, draw } = window.PlannerView;
+  const page = (part, data) => ask("welcomeTour", { part, ...data });
+  const SECTIONS = page("sections", {});
 
   let root = null, hole = null, tip = null, card = null, shades = [];
   let plan = [];      // the running tutorial: a list of items
@@ -236,7 +28,6 @@
   const hasPlanner = () => !window.BSDStore || BSDStore.status?.().problem || Boolean(BSDStore.notice()) ||
     Object.keys(BSDStore.snapshot()).some(key => key !== KEY && !key.endsWith("_migrated_v1"));
   const visible = el => el && el.getClientRects().length > 0 && !el.closest("[hidden]");
-  const shortName = sec => sec.name.replace("Study · ", "");
 
   function activeView() {
     const view = document.querySelector(".view.active");
@@ -286,53 +77,25 @@
     })();
   }
 
+  function runAction([action]) {
+    if (action === "next") go(idx + 1);
+    else if (action === "back") go(idx - 1);
+    else close();
+  }
+
   /* ── cards: welcome, section intro, done ─────────────── */
   function showCard(item) {
     cancelAnimationFrame(raf);
     root.classList.add("wt-carded");
     root.classList.remove("wt-busy", "wt-wait-click");
     target = null;
-    let html;
-    if (item.kind === "splash") {
-      html = `
-        <div class="wt-glow" aria-hidden="true"></div>
-        <svg class="wt-logo" viewBox="0 0 748.7 196" aria-hidden="true"><use href="assets/buet-eee-logo.svg#logo"/></svg>
-        <p class="wt-kicker">BUET EEE</p>
-        <h2 id="wt-title">Welcome to<br>BUET EEE Workspace</h2>
-        <p class="wt-note">A student-made project. Not an official site of BUET or the EEE department.</p>
-        <form>
-          <fieldset class="wt-terms">
-            <legend>Which term are you in?</legend>
-            ${window.BUET_CATALOG.SEM_ORDER.map(id => `<label><input type="radio" name="term" value="${id}" required> ${window.BUET_CATALOG.SEMESTERS[id].label}</label>`).join("")}
-          </fieldset>
-          <p class="wt-note">You can change it later at the top of the page. <b>Help</b> explains the page you are on.</p>
-          <div class="wt-actions">
-            <button type="submit" class="wt-primary">Start</button>
-            <button type="button" class="wt-ghost" data-wt="close">Skip</button>
-          </div>
-        </form>`;
-    } else if (item.kind === "section") {
-      const sec = item.sec;
-      html = `
-        <div class="wt-glow" aria-hidden="true"></div>
-        <div class="wt-icon" aria-hidden="true">${svg(sec.icon)}</div>
-        <p class="wt-kicker">Help</p>
-        <h2 id="wt-title">${sec.name}</h2>
-        <p class="wt-lead">${sec.lead}</p>
-        <ol class="wt-learn">${stepsOf(sec).map((s, i) => `<li style="--i:${i}">${s.title}</li>`).join("")}</ol>
-        <div class="wt-actions">
-          <button type="button" class="wt-primary" data-wt="next">Show me how</button>
-          <button type="button" class="wt-ghost" data-wt="close">Not now</button>
-        </div>`;
-    } else {
-      html = `
-        <div class="wt-glow" aria-hidden="true"></div>
-        <div class="wt-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="wt-tick" d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
-        <h2 id="wt-title">That’s ${shortName(item.sec)}</h2>
-        <p class="wt-lead">Press <b>Help</b> on this page any time to see it again.</p>
-        <div class="wt-actions"><button type="button" class="wt-primary" data-wt="close">Done</button></div>`;
-    }
-    card.innerHTML = html;
+    const data = item.kind === "splash"
+      ? { kind: "splash", terms: window.BUET_CATALOG.SEM_ORDER.map(id => ({ id, label: window.BUET_CATALOG.SEMESTERS[id].label })) }
+      : item.kind === "section"
+        ? { kind: "section", icon: item.sec.icon, name: item.sec.name, lead: item.sec.lead, titles: stepsOf(item.sec).map(s => s.title) }
+        : { kind: "done", name: item.sec.name };
+    card.replaceChildren();
+    draw(card, page("card", data), runAction);
     card.classList.remove("wt-card-in");
     void card.offsetWidth;
     card.classList.add("wt-card-in");
@@ -345,6 +108,7 @@
     root.classList.remove("wt-carded");
     root.classList.add("wt-busy");
     goTo(sec);
+    if (sec.view === "routine") document.getElementById(s.target === "#routine-dates-tab" ? "routine-dates-tab" : "routine-week-tab").click();
     if (s.lab) window.LabDeck?.show(s.lab);
     waitFor(s, el => {
       if (!el) { // nothing to point at (e.g. no questions loaded): pass over it
@@ -358,21 +122,11 @@
       el.scrollIntoView({ block: tall ? "start" : "center", inline: "nearest", behavior: "auto" });
       const secSteps = plan.filter(p => p.kind === "step" && p.sec === sec);
       const pos = secSteps.indexOf(item) + 1;
-      const isTab = s.target.startsWith("nav") || s.target.includes("study-tab");
-      tip.innerHTML = `
-        <div class="wt-tip-bar"><span style="width:${(pos / secSteps.length) * 100}%"></span></div>
-        <p class="wt-kicker"><span class="wt-mini">${svg(sec.icon)}</span>${sec.name} · ${pos} of ${secSteps.length}</p>
-        <h3 id="wt-title">${s.title}</h3>
-        <p>${s.text}</p>
-        ${s.click ? `<p class="wt-hint"><span class="wt-hint-dot"></span>Click the highlighted ${isTab ? "tab" : "button"} to continue</p>` : ""}
-        <div class="wt-tip-actions">
-          ${idx > 1 ? `<button type="button" class="wt-ghost wt-sm" data-wt="back">Back</button>` : ""}
-          <span class="wt-spacer"></span>
-          <button type="button" class="wt-link" data-wt="close">Close</button>
-          ${s.click
-            ? `<button type="button" class="wt-ghost wt-sm" data-wt="next">Skip</button>`
-            : `<button type="button" class="wt-primary wt-sm" data-wt="next">Next</button>`}
-        </div>`;
+      tip.replaceChildren();
+      draw(tip, page("tip", {
+        icon: sec.icon, name: sec.name, pos, total: secSteps.length,
+        title: s.title, text: s.text, click: Boolean(s.click), target: s.target, idx,
+      }), runAction);
       root.classList.toggle("wt-wait-click", Boolean(s.click));
       tip.classList.remove("wt-in");
       void tip.offsetWidth;
@@ -462,23 +216,11 @@
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-modal", "false");
     root.setAttribute("aria-labelledby", "wt-title");
-    root.innerHTML = `
-      <div class="wt-shade"></div><div class="wt-shade"></div><div class="wt-shade"></div><div class="wt-shade"></div>
-      <div class="wt-hole" aria-hidden="true"></div>
-      <div class="wt-tip" aria-live="polite"></div>
-      <div class="wt-backdrop"><div class="wt-card"></div></div>`;
+    draw(root, page("shell", {}), () => {});
     shades = [...root.querySelectorAll(".wt-shade")];
     hole = root.querySelector(".wt-hole");
     tip = root.querySelector(".wt-tip");
     card = root.querySelector(".wt-card");
-    root.addEventListener("click", e => {
-      const b = e.target.closest("[data-wt]");
-      if (!b) return;
-      const a = b.dataset.wt;
-      if (a === "next") go(idx + 1);
-      else if (a === "back") go(idx - 1);
-      else close();
-    });
     root.addEventListener("submit", e => {
       e.preventDefault();
       chooseTerm(e.target.elements.term.value);
@@ -533,8 +275,12 @@
       g.type = "button";
       g.id = "wt-guide";
       g.className = "wt-guide";
-      g.innerHTML = `<span class="wt-guide-q" aria-hidden="true">?</span><span class="wt-guide-label">Help</span>`;
-      const label = () => { const s = currentSection(); g.title = "Help with " + s.name; g.setAttribute("aria-label", g.title); };
+      draw(g, page("guide", {}), () => {});
+      const label = () => {
+        const title = page("guideLabel", { name: currentSection().name });
+        g.title = title;
+        g.setAttribute("aria-label", title);
+      };
       label();
       document.addEventListener("planner:view", label);
       document.addEventListener("click", e => { if (e.target.closest?.("[data-study-tab], [data-notes-pane]")) setTimeout(label, 0); });

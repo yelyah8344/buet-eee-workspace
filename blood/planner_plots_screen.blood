@@ -1,0 +1,70 @@
+namespace planner
+
+// Shared plots and numeric tables: labels, captions, table DOM tree and figure shell.
+
+fn plt_tick(value: f64, step: f64) -> str {
+    if std.f64.abs(value) < std.f64.abs(step) * 1e-6 { "0" }
+    else { number_words(significant(value, 12)) }
+}
+
+fn plt_labels(root: std.json.Value) -> str {
+    let x_step = amount_at(root, "xStep")
+    let y_step = amount_at(root, "yStep")
+    let x_ticks = Vec.new<str>()
+    for v in value_list(root, "xTicks") { x_ticks.push(plt_tick(v.as_f64() ?? 0.0, x_step)) }
+    let y_ticks = Vec.new<str>()
+    for v in value_list(root, "yTicks") { y_ticks.push(plt_tick(v.as_f64() ?? 0.0, y_step)) }
+    let fields = [
+        attr("xLabel", read_text(root, "xLabel")),
+        attr("yLabel", read_text(root, "yLabel")),
+        "\"xTicks\":${std.json.encode(x_ticks)}",
+        "\"yTicks\":${std.json.encode(y_ticks)}"
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn plt_table(root: std.json.Value) -> str {
+    let head_cells = none_yet()
+    for label in value_list(root, "headers") {
+        head_cells.push(tree("th", [attr("scope", "col")].to_vec(), [quoted(er_words(label))].to_vec()))
+    }
+    let body_rows = none_yet()
+    for row in value_list(root, "rows") {
+        let cells = none_yet()
+        for cell in list_items(row) {
+            cells.push(tree("td", none_yet(), [quoted(er_cell(cell))].to_vec()))
+        }
+        body_rows.push(tree("tr", none_yet(), cells))
+    }
+    let tbl = tree("table", none_yet(), [
+        tree("caption", none_yet(), [quoted(er_words(value_at(root, "caption")))].to_vec()),
+        tree("thead", none_yet(), [tree("tr", none_yet(), head_cells)].to_vec()),
+        tree("tbody", none_yet(), body_rows)
+    ].to_vec())
+    boxed("div", "engineering-table", [tbl].to_vec())
+}
+
+fn plt_chart(root: std.json.Value) -> str {
+    let title = read_text(root, "title")
+    boxed("figure", "planner-plot", [
+        tree("figcaption", none_yet(), [quoted(title)].to_vec()),
+        tree("canvas", [attr("role", "img"), attr("aria-label", title)].to_vec(), none_yet())
+    ].to_vec())
+}
+
+fn plt_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "format" => quoted(er_cell(value_at(root, "value"))),
+        "xAt" => {
+            let domain = value_at(root, "domain")
+            let a = er_at(domain, 0).as_f64() ?? 0.0
+            let b = er_at(domain, 1).as_f64() ?? 1.0
+            let part = (amount_at(root, "offset") - 60.0) / std.f64.max(1.0, amount_at(root, "width") - 74.0)
+            number_words(a + (b - a) * std.f64.max(0.0, std.f64.min(1.0, part)))
+        },
+        "labels" => plt_labels(root),
+        "table" => plt_table(root),
+        "chart" => plt_chart(root),
+        _ => "null"
+    }
+}

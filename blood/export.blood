@@ -367,6 +367,7 @@ struct ClassChange {
     start: str
     end: str
     place: Option<str>
+    teacher: Option<str>
 }
 
 fn class_changes(root: std.json.Cursor, sem: str) -> Vec<ClassChange> fails { std.json.Bad } {
@@ -379,10 +380,15 @@ fn class_changes(root: std.json.Cursor, sem: str) -> Vec<ClassChange> fails { st
         found.push(ClassChange {
             id: id_text(row, ""), original, cancelled: row.bool_or("cancelled", false) ?? false,
             date: field_text(row, "date").trim(), start: field_text(row, "start").trim(),
-            end: field_text(row, "end").trim(), place: row.opt_str("place") ?? .None
+            end: field_text(row, "end").trim(), place: row.opt_str("place") ?? .None, teacher: row.opt_str("teacher") ?? .None
         })
     }
     found
+}
+
+fn teacher_note(name: str) -> str {
+    let staff = short_text(name, 160)
+    if staff.is_empty() { "" } else { "\nTeachers: $staff" }
 }
 
 fn moved_place(change: ClassChange, usual: str) -> str {
@@ -427,6 +433,7 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
         let end = need_clock(field_text(row, "end"), "Routine end time")?
         if start >= end { fail problem("Routine end time must be after start time for $course.") }
         let place = short_text(field_text(row, "place"), 120)
+        let teachers = teacher_note(field_text(row, "teacher"))
         let name = names.lookup(course) ?? ""
         let summary = if name.is_empty() { course.clone() } else { "$course - $name" }
         let id = id_text(row, "")
@@ -441,6 +448,7 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
             let use_start = start.clone()
             let use_end = end.clone()
             let use_place = place.clone()
+            let staff = teachers.clone()
             let cancelled = false
             for change in changes {
                 if id.is_empty() || change.id != id || change.original != date { continue }
@@ -449,19 +457,24 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
                 if valid_clock(change.start) { use_start = change.start.clone() }
                 if valid_clock(change.end) { use_end = change.end.clone() }
                 use_place = moved_place(change, place)
+                if change.teacher is .Some(t) { staff = teacher_note(t) }
                 break
             }
             if cancelled || use_date < first_day || use_date > last_day { continue }
             add_entry(mut file, CalendarEntry {
                 key: "extra-$token", date: use_date.clone(), start: use_start, end_date: use_date, end: use_end,
                 recurrence: [], summary: "$summary (Extra class)", place: use_place,
-                note: "Semester: $label\nCategory: Extra class", categories: "CLASS,ROUTINE", course, kind: "routine"
+                note: "Semester: $label\nCategory: Extra class$staff", categories: "CLASS,ROUTINE", course, kind: "routine"
             })?
             continue
         }
         if day < 0 || day > 6 { fail problem("Routine weekday must be an integer 0..6 for $course.") }
         let weekday = day.to_i32()
-        let first = shift_local(held_start, (weekday - day_of_week(held_start) + 7) % 7)
+        let from = field_text(row, "validFrom")
+        let to = field_text(row, "validUntil")
+        let lower = if valid_day(from) && from > held_start { from.clone() } else { held_start.clone() }
+        let upper = if valid_day(to) && to <= held_end { shift_local(to, -1) } else { held_end.clone() }
+        let first = shift_local(lower, (weekday - day_of_week(lower) + 7) % 7)
         let own = Vec.new<ClassChange>()
         let skipped = Vec.new<str>()
         for change in changes {
@@ -472,7 +485,7 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
         }
         let runs = false
         let date = first.clone()
-        while date <= held_end {
+        while date <= upper {
             if !break_start.is_empty() && date >= break_start && date <= break_end {
                 if !skipped.contains(date) { skipped.push(date.clone()) }
             } else { runs = true }
@@ -481,23 +494,24 @@ fn add_routine(mut file: CalendarFile, root: std.json.Cursor, first_day: str, la
         if runs {
             let code = match weekday { 0 => "SU", 1 => "MO", 2 => "TU", 3 => "WE", 4 => "TH", 5 => "FR", _ => "SA" }
             // UNTIL is UTC: the last second of the day in Dhaka (UTC+6).
-            let recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=$code;UNTIL=${compact(held_end, "")}T175959Z"].to_vec()
+            let recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=$code;UNTIL=${compact(upper, "")}T175959Z"].to_vec()
             for gone in skipped {
-                if gone >= first && gone <= held_end { recurrence.push(time_line("EXDATE", gone, start)) }
+                if gone >= first && gone <= upper { recurrence.push(time_line("EXDATE", gone, start)) }
             }
             add_entry(mut file, CalendarEntry {
                 key: "routine-$token", date: first.clone(), start: start.clone(), end_date: first, end,
                 recurrence, summary: summary.clone(), place: place.clone(),
-                note: "Semester: $label\nCategory: Weekly class routine", categories: "CLASS,ROUTINE", course: course.clone(), kind: "routine"
+                note: "Semester: $label\nCategory: Weekly class routine$teachers", categories: "CLASS,ROUTINE", course: course.clone(), kind: "routine"
             })?
         }
         for change in own {
+            let staff = if change.teacher is .Some(t) { teacher_note(t) } else { teachers.clone() }
             if change.cancelled || !valid_day(change.date) || !valid_clock(change.start) || !valid_clock(change.end) ||
                 change.start >= change.end || change.date < since || change.date > until { continue }
             add_entry(mut file, CalendarEntry {
                 key: "moved-$token-${change.original}", date: change.date.clone(), start: change.start.clone(),
                 end_date: change.date.clone(), end: change.end.clone(), recurrence: [], summary: "$summary (Moved)",
-                place: moved_place(change, place), note: "Moved from ${change.original} $start\nSemester: $label",
+                place: moved_place(change, place), note: "Moved from ${change.original} $start\nSemester: $label$staff",
                 categories: "CLASS,ROUTINE", course: course.clone(), kind: "routine"
             })?
         }

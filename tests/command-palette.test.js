@@ -57,6 +57,7 @@ test("searches views, every Engineering Tools panel, courses, notebooks, and dec
   assert.ok(cp.search("pspice", { category: "engineering" }).some(item => item.id === "circuitlab"));
   assert.ok(cp.search("schematic simulator", { category: "engineering" }).some(item => item.id === "circuitlab"));
 
+  assert.ok(cp.search("Google Calendar", { category: "view" }).some(item => item.id === "term-dates"));
   assert.ok(cp.search("dashboard", { category: "view" }).some(item => item.id === "overview"));
   assert.ok(cp.search("smith", { category: "engineering" }).some(item => item.id === "smith"));
   assert.ok(cp.search("power factor", { category: "engineering" }).some(item => item.id === "acpower"));

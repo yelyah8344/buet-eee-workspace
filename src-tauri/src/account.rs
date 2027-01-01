@@ -30,7 +30,7 @@ pub async fn planner_account_request(
     token: Option<String>,
 ) -> Result<Value, String> {
     let verb = match (method.as_str(), path.as_str()) {
-        ("POST", "/auth/start" | "/auth/verify" | "/auth/logout" | "/auth/logout-all") => Method::POST,
+        ("POST", "/auth/start" | "/auth/passkey" | "/auth/verify" | "/auth/logout" | "/auth/logout-all") => Method::POST,
         ("GET", "/me" | "/vault" | "/config" | "/drive-folders" | "/lab-sheets" | "/books") => Method::GET,
         ("GET", "/ai") => Method::GET,
         ("POST", "/ai" | "/ai/claim" | "/ai/ack") => Method::POST,

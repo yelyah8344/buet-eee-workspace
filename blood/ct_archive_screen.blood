@@ -1,0 +1,226 @@
+namespace planner
+
+// CT question archive and combined CT + Term Final analytics screen.
+
+const CTA_FORMULA: str = "Priority Score = Frequency x Total Marks x Recency Weight, where Recency Weight = 1 / (1 + 0.25 * (Reference Year - Last Asked Year)) (0.25 if undated)."
+
+fn cta_plural(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+fn cta_ct_num(item: std.json.Value) -> str {
+    let v = value_at(item, "ctNumber")
+    if v.is_number() { number_words(v.as_f64() ?? 0.0) } else { read_text(item, "ctNumber") }
+}
+
+fn cta_exam_label(item: std.json.Value) -> str {
+    let marks = amount_at(item, "marks")
+    let marks_word = if marks == 1.0 { "mark" } else { "marks" }
+    let parts = [
+        read_text(item, "year"),
+        "CT ${cta_ct_num(item)}",
+        "Q${read_text(item, "questionNumber")}",
+        "${number_words(marks)} $marks_word",
+    ].to_vec()
+    let teacher = read_text(item, "teacher")
+    if !teacher.is_empty() { parts.push(teacher) }
+    std.text.join(parts, " \u{00b7} ")
+}
+
+fn cta_select(root: std.json.Value) -> str {
+    let entries = value_list(root, "entries")
+    let previous = read_text(root, "previous")
+    let has_blank = true_flag(root, "hasBlank")
+    let blank_label = read_text(root, "blankLabel")
+    let opts = none_yet()
+    if has_blank {
+        opts.push(tree("option", [attr("value", "")].to_vec(), [quoted(blank_label)].to_vec()))
+    }
+    let kept = false
+    let first_val = ""
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        let val = read_text(e, "value")
+        let label = read_text(e, "label")
+        if i == 0 { first_val = val.clone() }
+        if val == previous { kept = true }
+        opts.push(tree("option", [attr("value", val)].to_vec(), [quoted(label)].to_vec()))
+    }
+    let selected = if kept { previous } else if has_blank { "" } else { first_val }
+    "\u{7b}\"options\":${trees(opts)},${attr("value", selected)}\u{7d}"
+}
+
+fn cta_list(root: std.json.Value) -> str {
+    let saved = amount_at(root, "savedCount").to_u64()
+    let rows = value_list(root, "rows")
+    let fact = if saved > 0 { cta_plural(saved, "CT question", "CT questions") } else { "No CT questions yet" }
+    let status = if saved > 0 { "${rows.len()} of $saved shown" }
+        else { "Add the questions from your own class tests. They stay on this computer and count in the analytics." }
+    let items = none_yet()
+    for i in 0..rows.len() {
+        let item = rows[i].clone()
+        let id = read_text(item, "id")
+        let course = read_text(item, "course")
+        let ct_num = cta_ct_num(item)
+        let q_num = read_text(item, "questionNumber")
+        let sem_label = read_text(item, "semLabel")
+        let exam_label = cta_exam_label(item)
+        let topic = read_text(item, "topic")
+        let chapter = read_text(item, "chapter")
+        let tags = "Topic: $topic${if chapter.is_empty() { "" } else { " \u{00b7} Chapter: $chapter" }}"
+        let kids = [
+            worded("p", "tf-exam", "$sem_label \u{00b7} $course \u{00b7} $exam_label"),
+            worded("p", "cgpa-hint", tags),
+            worded("div", "tf-q", read_text(item, "question")),
+        ].to_vec()
+        if true_flag(item, "hasImage") {
+            let img = tree("img", [attr("alt", "$course CT $ct_num Q$q_num"), attr("loading", "lazy")].to_vec(), none_yet())
+            kids.push(boxed("figure", "tf-fig", [img].to_vec()))
+        }
+        let solution = read_text(item, "solution")
+        if !solution.is_empty() {
+            let ans_id = "ct-ans-$i"
+            kids.push(tree("button", [
+                attr("type", "button"),
+                attr("class", "planner-button tf-reveal"),
+                attr("aria-expanded", "false"),
+                attr("aria-controls", ans_id.clone()),
+                does("click", ["toggle", "$i"].to_vec()),
+            ].to_vec(), [quoted("Show answer")].to_vec()))
+            kids.push(tree("div", [attr("class", "tf-a"), attr("id", ans_id), flag("hidden", true)].to_vec(), [quoted(solution)].to_vec()))
+        }
+        let actions = boxed("div", "planner-actions tf-question-actions", [
+            press("planner-button", "Edit", ["edit", id.clone()].to_vec()),
+            press("planner-button", "Delete", ["delete", id].to_vec()),
+        ].to_vec())
+        kids.push(actions)
+        items.push(boxed("li", "tf-item", kids))
+    }
+    let fields = [
+        attr("fact", fact),
+        flag("hideFilters", saved == 0),
+        attr("status", status),
+        attr("showLabel", "Show answer"),
+        attr("hideLabel", "Hide answer"),
+        "\"items\":${trees(items)}",
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cta_kpi(num: str, label: str) -> str {
+    boxed("div", "count-box", [worded("span", "num", num), worded("span", "lbl", label)].to_vec())
+}
+
+fn cta_analytics(root: std.json.Value) -> str {
+    let total = amount_at(root, "totalQuestions").to_u64()
+    let ct_count = amount_at(root, "ctQuestions").to_u64()
+    let final_count = amount_at(root, "finalQuestions").to_u64()
+    let n_years = amount_at(root, "nYears").to_u64()
+    let topic_count = amount_at(root, "topicCount").to_u64()
+    let gap_count = amount_at(root, "gapCount").to_u64()
+    let ref_year = amount_at(root, "referenceYear").to_i64()
+    let cutoff = amount_at(root, "cutoffYear").to_i64()
+    let unmarked = amount_at(root, "unmarkedQuestions").to_u64()
+    let kpis = [
+        cta_kpi("$total", "Total questions"),
+        cta_kpi("$ct_count / $final_count", "CT / Term Final"),
+        cta_kpi(read_text(root, "marksText"), "Recorded marks"),
+        cta_kpi("$topic_count", "Topics"),
+        cta_kpi("$gap_count", "Not in last $n_years yr"),
+    ].to_vec()
+    let has_top = true_flag(root, "hasTop")
+    let top_topic = read_text(root, "topTopic")
+    let top_freq = amount_at(root, "topFrequency").to_u64()
+    let has_top_year = true_flag(root, "hasTopYear")
+    let top_year = amount_at(root, "topLastYear").to_i64()
+    let fact = if has_top { top_topic } else { "No questions in this scope" }
+    let lead = if has_top {
+        "Highest priority topic, asked ${cta_plural(top_freq, "time", "times")}${if has_top_year { ", last in $top_year" } else { "" }}."
+    } else { "" }
+    let sem = read_text(root, "sem")
+    let sem_label = read_text(root, "semLabel")
+    let status = if total == 0 {
+        if !sem.is_empty() && true_flag(root, "hasFinals") && !true_flag(root, "semHasFinals") {
+            "There are no past term-final questions for $sem_label yet. CT questions you add for it count here, or pick another term."
+        } else {
+            "No questions match this scope yet. Add CT questions or widen the course/term filter."
+        }
+    } else {
+        let tail = if unmarked > 0 { ". $unmarked archive entries have no printed marks (counted as 0 marks)." } else { "." }
+        "Reference year: $ref_year. Lookback window: $cutoff to $ref_year$tail"
+    }
+    let has_course = true_flag(root, "hasCourse")
+    let yr_word = if n_years == 1 { "year" } else { "years" }
+    let top_prio_n = amount_at(root, "topPriorityCount").to_u64()
+    let top_marks_n = amount_at(root, "topMarksCount").to_u64()
+    let fields = [
+        "\"kpis\":${trees(kpis)}",
+        attr("fact", fact),
+        attr("lead", lead),
+        attr("status", status),
+        flag("empty", total == 0),
+        "\"formula\":${worded("p", "cgpa-hint", CTA_FORMULA)}",
+        "\"noGaps\":${worded("p", "cgpa-hint", "Every topic in this scope appeared within the last $n_years $yr_word.")}",
+        attr("countsCaption", "Term-final questions in each ${if has_course { "chapter" } else { "course" }}"),
+        "\"countsHeaders\":[${quoted(if has_course { "Chapter" } else { "Course" })},\"Questions\"]",
+        attr("yearChartTitle", "Questions per exam year"),
+        attr("yearXLabel", "Exam start year"),
+        attr("yearYLabel", "Questions"),
+        attr("prioChartTitle", "Top topics by priority score (rank 1-$top_prio_n)"),
+        attr("prioXLabel", "Topic rank (see priority table)"),
+        attr("prioYLabel", "Priority score"),
+        attr("marksChartTitle", "Marks per topic (top $top_marks_n)"),
+        attr("marksXLabel", "Topic rank (highest marks first)"),
+        attr("marksYLabel", "Total marks"),
+        attr("topicCaption", "Topic frequency, marks, and priority score"),
+        "\"topicHeaders\":[\"Rank\",\"Topic\",\"Total Qs\",\"CT Qs\",\"Final Qs\",\"Total Marks\",\"Last Year\",\"Recency Wt\",\"Priority Score\"]",
+        attr("gapsCaption", "Topics not asked in the last $n_years $yr_word ($cutoff to $ref_year)"),
+        "\"gapsHeaders\":[\"Topic\",\"Last Asked Year\",\"Years Since\",\"Historical Qs\",\"Recorded Marks\"]",
+        attr("yearsCaption", "Questions and marks per year"),
+        "\"yearsHeaders\":[\"Year\",\"CT Qs\",\"Final Qs\",\"Total Qs\",\"Recorded Marks\"]",
+        attr("undated", "Undated"),
+        attr("na", "N/A"),
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cta_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "formula" => CTA_FORMULA,
+        "submitAdd" => "Add CT question",
+        "submitSave" => "Save changes",
+        "deleteConfirm" => "Delete ${read_text(root, "course")} CT ${cta_ct_num(root)} Q${read_text(root, "questionNumber")}?",
+        "deleted" => "CT question deleted.",
+        "added" => "CT question added.",
+        "updated" => "CT question updated.",
+        "imageAttached" => "Image attached.",
+        "imported" => {
+            let added = amount_at(root, "added").to_u64()
+            let skipped = amount_at(root, "skipped").to_u64()
+            let tail = if skipped > 0 { " ($skipped duplicate skipped)." } else { "." }
+            "Imported ${cta_plural(added, "CT question", "CT questions")}$tail"
+        },
+        "saveError" => "Could not save CT archive data to storage.",
+        "badOptions" => "Analytics options must be an object.",
+        "badImageType" => "Choose a PNG, JPEG, or WebP image file.",
+        "badImageSize" => "Choose an image under 15 MB.",
+        "noImageApi" => "Image processing is unavailable in this environment.",
+        "badImageRead" => "${read_text(root, "name")} could not be read as an image.",
+        "imageTooBig" => "Image is too large after compression. Choose a smaller screenshot.",
+        "analyticsHeading" => "Past question analytics",
+        "allCourses" => "All courses",
+        "allYears" => "All years",
+        "allCts" => "All CTs",
+        "allTopics" => "All topics",
+        "allTerms" => "All terms",
+        _ => ""
+    }
+}
+
+fn cta_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "examLabel" => quoted(cta_exam_label(value_at(root, "item"))),
+        "select" => cta_select(root),
+        "list" => cta_list(root),
+        "analytics" => cta_analytics(root),
+        _ => quoted(cta_message(root))
+    }
+}

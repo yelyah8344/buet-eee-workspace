@@ -1,27 +1,37 @@
 namespace planner
 
 @export("credits")
-pub fn credits(theory: bool, thesis: bool) -> f64 {
+pub fn credits(theory: bool, thesis: bool) -> f64 { cg_credits(theory, thesis) }
+
+fn cg_credits(theory: bool, thesis: bool) -> f64 {
     if theory || thesis { 3.0 } else { 1.5 }
 }
 
 @export("average")
-pub fn average(points: f64, graded: f64) -> f64 {
+pub fn average(points: f64, graded: f64) -> f64 { cg_average(points, graded) }
+
+fn cg_average(points: f64, graded: f64) -> f64 {
     points / graded
 }
 
 @export("needed")
-pub fn needed(target: f64, points: f64, graded: f64, upcoming: f64) -> f64 {
+pub fn needed(target: f64, points: f64, graded: f64, upcoming: f64) -> f64 { cg_needed(target, points, graded, upcoming) }
+
+fn cg_needed(target: f64, points: f64, graded: f64, upcoming: f64) -> f64 {
     (target * (graded + upcoming) - points) / upcoming
 }
 
 @export("best")
-pub fn best(points: f64, graded: f64, upcoming: f64) -> f64 {
+pub fn best(points: f64, graded: f64, upcoming: f64) -> f64 { cg_best(points, graded, upcoming) }
+
+fn cg_best(points: f64, graded: f64, upcoming: f64) -> f64 {
     (points + 4.0 * upcoming) / (graded + upcoming)
 }
 
 @export("reachability")
-pub fn reachability(required: f64) -> i32 {
+pub fn reachability(required: f64) -> i32 { cg_reachability(required) }
+
+fn cg_reachability(required: f64) -> i32 {
     if required > 4.000000001 { 2 } else if required <= 2.0 { 0 } else { 1 }
 }
 
@@ -58,11 +68,13 @@ fn points_for_grade(index: i32) -> f64 {
 
 // The caller supplies eight zeroed counters per term.
 @export("record_grade")
-pub fn record_grade(mut totals: [f64], index: i32, credit: f64) {
+pub fn record_grade(mut totals: [f64], index: i32, credit: f64) { cg_record_grade(mut totals, index, credit) }
+
+fn cg_record_grade(mut totals: [f64], index: i32, credit: f64) {
     totals[5] += 1.0
     if index < 0 { return }
     totals[4] += 1.0
-    let gp = grade_points(index)
+    let gp = points_for_grade(index)
     if gp >= 0.0 { totals[0] += credit }
     if gp > 0.0 {
         totals[1] += credit
@@ -85,13 +97,17 @@ pub fn valid_target(value: f64) -> bool { target_in_range(value) }
 fn target_in_range(value: f64) -> bool { value > 0.0 && value <= 4.0 }
 
 @export("display_gpa")
-pub fn display_gpa(value: f64) -> f64 {
+pub fn display_gpa(value: f64) -> f64 { cg_display_gpa(value) }
+
+fn cg_display_gpa(value: f64) -> f64 {
     std.f64.floor(value * 100.0 + 0.000000001 + 0.5) / 100.0
 }
 
 // Aggregate the term rows in catalog order. Skip empty terms for the last-term marker.
 @export("overall_results")
-pub fn overall_results(terms: [f64], mut totals: [f64]) {
+pub fn overall_results(terms: [f64], mut totals: [f64]) { cg_overall_results(terms, mut totals) }
+
+fn cg_overall_results(terms: [f64], mut totals: [f64]) {
     totals[4] = -1.0
     for i in 0..(terms.len() / 4) {
         let offset = i * 4

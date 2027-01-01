@@ -3,6 +3,7 @@
   "use strict";
   const scope = "https://www.googleapis.com/auth/calendar.events.owned";
   const api = "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none";
+  const msg = (key, data) => window.PlannerView.ask("connector", { part: "gcalMessage", key, ...data });
 
   async function eventId(uid) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(uid));
@@ -21,16 +22,16 @@
           credentials: "omit",
         });
       } catch {
-        result.stopped = "Connection interrupted";
+        result.stopped = msg("interrupted");
         break;
       }
       if (response.ok) result.added++;
       else if (response.status === 409) result.existing++;
       else if (response.status === 401 || response.status === 403) {
-        result.stopped = "Google Calendar access was refused or expired";
+        result.stopped = msg("refused");
         break;
       } else if (response.status === 429 || response.status >= 500) {
-        result.stopped = "Google Calendar is temporarily unavailable";
+        result.stopped = msg("unavailable");
         break;
       } else result.failed++;
       onProgress?.(result.added + result.existing + result.failed);
@@ -45,8 +46,8 @@
       script.src = "https://accounts.google.com/gsi/client";
       script.onload = () => window.google?.accounts?.oauth2
         ? resolve(window.google.accounts.oauth2)
-        : reject(new Error("Google sign-in did not load."));
-      script.onerror = () => reject(new Error("Google sign-in did not load."));
+        : reject(new Error(msg("loadFailed")));
+      script.onerror = () => reject(new Error(msg("loadFailed")));
       document.head.append(script);
     });
   }
@@ -58,7 +59,7 @@
     const status = document.getElementById("cal-google-status");
     if (!card || !button || !status) return;
     card.hidden = false;
-    status.textContent = "Checking Google Calendar setup…";
+    status.textContent = msg("checking");
 
     let clientId;
     try {
@@ -66,11 +67,11 @@
       if (!response.ok) throw new Error();
       ({ googleCalendarClientId: clientId } = await response.json());
     } catch {
-      status.textContent = "Could not check Google Calendar setup. Refresh to try again.";
+      status.textContent = msg("checkFailed");
       return;
     }
     if (!clientId) {
-      status.textContent = "Direct import is waiting for Google Calendar setup.";
+      status.textContent = msg("waiting");
       return;
     }
 
@@ -88,29 +89,26 @@
       try {
         const events = window.CalendarSync.googleEventsForActiveTerm();
         if (!events.length) {
-          finish("There are no classes or dated events to add for this semester.");
+          finish(msg("noEvents"));
           return;
         }
         button.disabled = true;
-        status.textContent = "Choose your Google account and allow Calendar access.";
+        status.textContent = msg("chooseAccount");
         oauth.initTokenClient({
           client_id: clientId,
           scope,
           include_granted_scopes: false,
-          error_callback: () => finish("Google sign-in was closed or blocked. Try again."),
+          error_callback: () => finish(msg("closed")),
           callback: async reply => {
             if (!reply?.access_token || !oauth.hasGrantedAllScopes(reply, scope)) {
-              finish("Google Calendar permission is required to add events.");
+              finish(msg("permissionRequired"));
               return;
             }
-            status.textContent = "Adding " + events.length + " calendar entries…";
+            status.textContent = msg("adding", { total: events.length });
             const result = await importEvents(events, reply.access_token, count => {
-              status.textContent = "Processed " + count + " of " + events.length + " calendar entries…";
+              status.textContent = msg("processed", { count, total: events.length });
             });
-            let message = "Added " + result.added + ". Already in Google Calendar: " + result.existing + ".";
-            if (result.failed) message += " Could not add " + result.failed + ".";
-            if (result.stopped) message += " " + result.stopped + ". Try again to finish.";
-            finish(message);
+            finish(msg("summary", result));
           },
         }).requestAccessToken({ prompt: "select_account" });
       } catch (error) { finish(error.message); }

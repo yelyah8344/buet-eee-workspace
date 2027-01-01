@@ -21,14 +21,88 @@ function assistant() {
   h.apply("L2T2", ["EEE 205", "EEE 207"].map((course, i) => ({
     type: "add_class", course, date: sunday, start: i ? "11:00" : "10:00", end: i ? "11:50" : "10:50",
   })));
-  const node = () => ({
-    children: [], classList: {toggle() {}}, value: "",
-    addEventListener(type, fn) { this[type] = fn; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
+  const node = (tag = "div") => {
+    let _text = "";
+    const el = {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      parentNode: null,
+      children: [], classList: {toggle() {}}, value: "", className: "",
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
+      get textContent() {
+        if (!this.children.length) return _text;
+        return (_text ? [_text] : []).concat(this.children.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent)).join("");
+      },
+      set textContent(val) { _text = String(val ?? ""); this.children = []; },
+      addEventListener(type, fn) { this[type] = fn; (this._listeners ||= {})[type] ||= []; this._listeners[type].push(fn); },
+      emit(type, ev = {}) {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { type, target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur._listeners?.[event.type] || []) fn(event);
+        }
+      },
+      setAttribute(k, v) {
+        const s = String(v);
+        if (k === "class") this.className = s;
+        else if (k === "disabled") this.disabled = true;
+        else if (k === "hidden") this.hidden = true;
+        else this[k] = s;
+      },
+      removeAttribute(k) {
+        if (k === "class") this.className = "";
+        else if (k === "disabled") this.disabled = false;
+        else if (k === "hidden") this.hidden = false;
+        else delete this[k];
+      },
+      append(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.push(...items);
+      },
+      prepend(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.unshift(...items);
+      },
+      replaceChildren(...items) { _text = ""; this.children = []; this.append(...items); },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      click() { this.emit("click", { preventDefault() {} }); },
+    };
+    return el;
+  };
+  const makeText = text => ({
+    nodeType: 3, data: String(text), parentNode: null,
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx < 0) return;
+      if (next && typeof next === "object") next.parentNode = this.parentNode;
+      this.parentNode.children[idx] = next;
+      this.parentNode = null;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
   });
   const elements = {};
-  const document = {...node(), createElement: node, getElementById: id => elements[id] ||= node()};
+  const document = {...node("document"), createElement: node, createTextNode: makeText, getElementById: id => elements[id] ||= node()};
   const get = id => document.getElementById("assistant-" + id);
   const calls = [], loads = [];
   const window = {PlannerTools: h.window.PlannerTools, AssistantNLU: h.window.AssistantNLU, PlannerBlood: h.window.PlannerBlood,
@@ -36,6 +110,7 @@ function assistant() {
       async chat({messages}) { calls.push(messages); return "Study answer"; }}};
   const context = {window, document, Date: Clock, ArrayBuffer, TextDecoder, TextEncoder, setTimeout, clearTimeout,
     fetch: async path => { loads.push(path); return {ok: true, arrayBuffer: () => bytes}; }};
+  vm.runInNewContext(script("planner-view"), context);
   vm.runInNewContext(source, context);
   vm.runInNewContext(script("assistant"), context);
   const refresh = (sem = "L2T2") => document["planner:assistant-data"]({detail: {
@@ -92,7 +167,7 @@ test("all Sunday classes are named before a single tap, with Undo", async () => 
   await h.open();
   h.ask("robibar shob class nai");
   assert.equal(h.last().children[0].textContent, "Did you mean this? Nothing has been changed yet.");
-  assert.equal(h.last().children.at(-1).children[0], "Nothing was sent anywhere.");
+  assert.equal(h.last().children.at(-1).children[0].data, "Nothing was sent anywhere.");
   assert.equal(h.options().length, 1);
   const [button] = h.options();
   assert.match(button.textContent, /Cancel EEE 205 Sun, 27 Dec 10:00.*Cancel EEE 207 Sun, 27 Dec 11:00/);

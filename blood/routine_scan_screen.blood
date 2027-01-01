@@ -1,0 +1,139 @@
+namespace planner
+
+fn rs_day_name(day: i64) -> str {
+    match day { 0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday", 4 => "Thursday", 5 => "Friday", 6 => "Saturday", _ => "" }
+}
+
+fn rs_message(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_u64()
+    match read_text(root, "key") {
+        "decodeError" => "Could not decode the selected image.",
+        "readError" => "Failed reading image file.",
+        "noOcr" => "Offline Windows OCR requires running inside the BUET EEE Workspace desktop app.",
+        "noText" => "Could not read the text in this image. Please try another screenshot.",
+        "noGrid" => "Could not detect a timetable grid in this image. Please upload a clear routine screenshot.",
+        "invalidFile" => "Please choose an image file (PNG, JPG, WebP).",
+        "scanning" => "Scanning timetable grid & reading classes offline...",
+        "scanComplete" => "Scan complete. Review detected entries below and click Add Selected.",
+        "noClipboard" => "Clipboard button unavailable here. Press Ctrl+V on the Class routine page to paste.",
+        "noImage" => "No image found in clipboard. Copy or snip an image first, then press Ctrl+V or click Paste Image.",
+        "pasteHint" => "Press Ctrl+V on the Class routine page to paste a copied image.",
+        "saveFailed" => "Could not save these classes. Try again.",
+        "added" => "Added $count routine entr${if count == 1 { "y" } else { "ies" }} to your timetable.",
+        _ => ""
+    }
+}
+
+fn rs_apply(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_u64()
+    "\u{7b}${attr("text", "Add Selected ($count) to Routine")},${flag("disabled", count == 0)}\u{7d}"
+}
+
+fn rs_row(idx: u64, entry: std.json.Value, courses: Vec<std.json.Value>) -> str {
+    let course = read_text(entry, "course")
+    let day = amount_at(entry, "day").to_i64()
+    let chk = tree("input", [attr("type", "checkbox"), flag("checked", true_flag(entry, "checked")),
+        does("change", ["check", "$idx"].to_vec())].to_vec(), none_yet())
+    let has_exact = false
+    let course_opts = none_yet()
+    for c in courses {
+        let code = read_text(c, "code")
+        if code == course { has_exact = true }
+        course_opts.push(tree("option", [attr("value", code.clone())].to_vec(), [quoted(code)].to_vec()))
+    }
+    if !has_exact {
+        let merged = [tree("option", [attr("value", course.clone())].to_vec(), [quoted(course.clone())].to_vec())].to_vec()
+        for o in course_opts { merged.push(o.clone()) }
+        course_opts = merged
+    }
+    let sel_course = tree("select", [attr("value", course.clone()), does("change", ["course", "$idx"].to_vec())].to_vec(), course_opts)
+    let day_opts = none_yet()
+    for d in 0i64..7 {
+        day_opts.push(tree("option", [attr("value", "$d")].to_vec(), [quoted(rs_day_name(d))].to_vec()))
+    }
+    let sel_day = tree("select", [attr("value", "$day"), does("change", ["day", "$idx"].to_vec())].to_vec(), day_opts)
+    let start = tree("input", [attr("type", "time"), attr("value", read_text(entry, "start")),
+        does("change", ["start", "$idx"].to_vec())].to_vec(), none_yet())
+    let end = tree("input", [attr("type", "time"), attr("value", read_text(entry, "end")),
+        does("change", ["end", "$idx"].to_vec())].to_vec(), none_yet())
+    let place = tree("input", [attr("type", "text"), attr("aria-label", "Room or note for $course"),
+        attr("value", read_text(entry, "place")), does("input", ["place", "$idx"].to_vec())].to_vec(), none_yet())
+    let teacher = tree("input", [attr("type", "text"), attr("aria-label", "Teachers for $course"),
+        attr("placeholder", "Name / name"), attr("value", read_text(entry, "teacher")),
+        does("input", ["teacher", "$idx"].to_vec())].to_vec(), none_yet())
+    let cells = [
+        tree("td", none_yet(), [chk].to_vec()),
+        tree("td", none_yet(), [sel_course].to_vec()),
+        tree("td", none_yet(), [sel_day].to_vec()),
+        tree("td", none_yet(), [start].to_vec()),
+        tree("td", none_yet(), [end].to_vec()),
+        tree("td", none_yet(), [place].to_vec()),
+        tree("td", none_yet(), [teacher].to_vec())].to_vec()
+    tree("tr", [if true_flag(entry, "isConsultation") { attr("class", "is-consult") } else { "" }].to_vec(), cells)
+}
+
+fn rs_review(root: std.json.Value) -> str {
+    let entries = value_list(root, "entries")
+    let courses = value_list(root, "courses")
+    let class_count = 0u64
+    let consult_count = 0u64
+    let checked_count = 0u64
+    for e in entries {
+        if true_flag(e, "isConsultation") { consult_count += 1 } else { class_count += 1 }
+        if true_flag(e, "checked") { checked_count += 1 }
+    }
+    let summary_parts = none_yet()
+    let detected_label = read_text(root, "detectedLabel")
+    if !detected_label.is_empty() { summary_parts.push(detected_label.clone()) }
+    summary_parts.push("${amount_at(root, "periodCount").to_i64()} periods · ${amount_at(root, "dayRowCount").to_i64()} days")
+    summary_parts.push("$class_count class${if class_count == 1 { "" } else { "es" }} found")
+    if consult_count > 0 {
+        summary_parts.push("$consult_count consultation${if consult_count == 1 { "" } else { "s" }} skipped by default")
+    }
+    let sem_switch = none_yet()
+    let detected = read_text(root, "detectedSemester")
+    if !detected.is_empty() && detected != read_text(root, "activeSemester") {
+        sem_switch.push(press("scan-pill", "Switch to $detected_label", ["switchSem", detected].to_vec()))
+    }
+    let toolbar = none_yet()
+    let groups = value_list(root, "groups")
+    if !groups.is_empty() {
+        let active_group = read_text(root, "activeGroup")
+        toolbar.push(tree("span", [attr("style", "font-size:.78rem;font-weight:700;color:var(--ink-gray,#475569);")].to_vec(), [quoted("Group:")].to_vec()))
+        let all_groups = ["ALL"].to_vec()
+        for g in groups { all_groups.push(g.as_str() ?? "") }
+        for g in all_groups {
+            let class = if active_group == g { "scan-pill active" } else { "scan-pill" }
+            toolbar.push(press(class, if g == "ALL" { "All Groups" } else { g.clone() }, ["group", g.clone()].to_vec()))
+        }
+    }
+    if consult_count > 0 {
+        let chk = tree("input", [attr("type", "checkbox"), flag("checked", true_flag(root, "includeConsultations")),
+            does("change", ["consultations"].to_vec())].to_vec(), none_yet())
+        toolbar.push(boxed("label", "scan-toggle", [chk, quoted("Include Consultations ($consult_count)")].to_vec()))
+    }
+    let rows = none_yet()
+    if entries.is_empty() {
+        let td = tree("td", [attr("colspan", "6"), attr("style", "color:var(--ink-gray,#64748b);padding:12px;")].to_vec(),
+            [quoted("No class entries could be read from the detected grid.")].to_vec())
+        rows.push(tree("tr", none_yet(), [td].to_vec()))
+    }
+    for i in 0..entries.len() { rows.push(rs_row(i, entries[i], courses)) }
+    let fields = [
+        attr("summary", std.text.join(summary_parts, " · ")),
+        "\"semSwitch\":${trees(sem_switch)}",
+        "\"toolbar\":${trees(toolbar)}",
+        "\"rows\":${trees(rows)}",
+        attr("applyText", "Add Selected ($checked_count) to Routine"),
+        flag("applyDisabled", checked_count == 0)].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn rs_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "message" => quoted(rs_message(root)),
+        "apply" => rs_apply(root),
+        "review" => rs_review(root),
+        _ => "null"
+    }
+}

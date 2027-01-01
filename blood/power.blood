@@ -893,9 +893,12 @@ fn converter(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { Ex
 
 fn power_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
+    er_power_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_power_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     let out = std.json.object()
-    match read_text(root, "op") {
+    match op {
         "transformer" => transformer(params, mut out)?,
         "dcMachine" => dc_machine(params, mut out)?,
         "inductionMotor" => induction_motor(params, mut out)?,

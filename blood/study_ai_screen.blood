@@ -1,0 +1,55 @@
+namespace planner
+
+// Study AI sources list (equation copy box and textbook citations) and status messages.
+
+fn sai_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "pageLimit" => "This PDF only has ${amount_at(root, "pages").to_u64()} pages.",
+        "noText" => "These pages have no searchable text. Choose text pages or use an OCR version.",
+        "copy" => "Copy LaTeX",
+        "copied" => "Copied",
+        "selected" => "Selected. Copy the text.",
+        _ => ""
+    }
+}
+
+fn sai_sources(root: std.json.Value) -> str {
+    let nodes = none_yet()
+    if true_flag(root, "equation") {
+        let latex = tree("textarea", [
+            flag("readonly", true),
+            attr("value", read_text(root, "content")),
+            attr("aria-label", "Transcribed LaTeX")
+        ].to_vec(), none_yet())
+        let label = match read_text(root, "copied") {
+            "copied" => "Copied",
+            "selected" => "Selected. Copy the text.",
+            _ => "Copy LaTeX"
+        }
+        let copy = tree("button", [
+            attr("type", "button"),
+            attr("class", "planner-button"),
+            does("click", ["copy"].to_vec())
+        ].to_vec(), [quoted(label)].to_vec())
+        nodes.push(latex)
+        nodes.push(copy)
+    }
+    if is_list(root, "citations") {
+        let items = none_yet()
+        for cite in value_list(root, "citations") {
+            let num = amount_at(cite, "page").to_i64()
+            let quote = read_text(cite, "quote")
+            items.push(tree("li", none_yet(), [quoted("PDF page $num: \"$quote\"")].to_vec()))
+        }
+        nodes.push(tree("h4", none_yet(), [quoted("Source quotes")].to_vec()))
+        nodes.push(tree("ul", none_yet(), items))
+    }
+    trees(nodes)
+}
+
+fn sai_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "sources" => sai_sources(root),
+        _ => quoted(sai_message(root))
+    }
+}

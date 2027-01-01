@@ -1,0 +1,452 @@
+namespace planner
+
+// Screen drawing and UI state for web/scripts/numlab.js.
+
+fn nl_svg_el(tag: str, attrs: Vec<str>) -> str {
+    tree(tag, attrs, none_yet())
+}
+
+fn nl_path(d: str) -> str { nl_svg_el("path", [attr("d", d)].to_vec()) }
+fn nl_path_c(cls: str, d: str) -> str { nl_svg_el("path", [attr("class", cls), attr("d", d)].to_vec()) }
+fn nl_circle(cx: str, cy: str, r: str) -> str { nl_svg_el("circle", [attr("cx", cx), attr("cy", cy), attr("r", r)].to_vec()) }
+fn nl_circle_c(cls: str, cx: str, cy: str, r: str) -> str { nl_svg_el("circle", [attr("class", cls), attr("cx", cx), attr("cy", cy), attr("r", r)].to_vec()) }
+
+fn nl_icon(name: str) -> str {
+    let kids = match name {
+        "script" => [nl_path_c("paper", "M3 1.5h7l3 3v10H3z"), nl_path("M5 7h6M5 9.5h6M5 12h4")].to_vec(),
+        "folder" => [nl_path_c("gold", "M1.5 3.5h5l1.5 2h6.500v8h-13z")].to_vec(),
+        "save" => [nl_path_c("paper", "M2 2h10l2 2v10H2z"), nl_path("M5 2v4h6V2M4.5 14V9h7v5")].to_vec(),
+        "import" => [nl_path_c("paper", "M2 8v6h12V8"), nl_path_c("green", "M8 1.500v8M5 7l3 3 3-3")].to_vec(),
+        "export" => [nl_path_c("paper", "M2 8v6h12V8"), nl_path_c("green", "M8 10V2M5 4.500l3-3 3 3")].to_vec(),
+        "search" => [nl_circle("7", "7", "4.5"), nl_path("M10.5 10.500l4 4")].to_vec(),
+        "grid" => [nl_path_c("paper", "M2 2h12v12H2z"), nl_path_c("blue", "M8 2v12M2 8h12")].to_vec(),
+        "newvar" => [nl_path_c("paper", "M2 4h10v10H2z"), nl_path_c("blue", "M7 4v10M2 9h10"), nl_path_c("gold", "M12 1v6M9 4h6")].to_vec(),
+        "clear" => [nl_path_c("gold", "M9 7l5-5M4 8l5 4-2 2.500H2.500z"), nl_path("M4 8l2-1.5 5 4-2 1.5")].to_vec(),
+        "star" => [nl_path_c("gold", "M8 1.500l2 4.300 4.5.500-3.300 3.200.900 4.700L8 11.900l-4.100 2.300.900-4.700L1.5 6.300 6 5.800z")].to_vec(),
+        "timer" => [nl_circle_c("paper", "8", "9", "5.5"), nl_path("M8 9V5.500M6.5 1.500h3M8 1.500v2")].to_vec(),
+        "layout" => [nl_path_c("paper", "M2 2h12v12H2z"), nl_path_c("blue", "M6.5 2v12M2 8h4.5")].to_vec(),
+        "gear" => [nl_circle("8", "8", "2.5"), nl_path("M8 1.500v2.500M8 12v2.500M1.5 8H4M12 8h2.500M3.400 3.400l1.800 1.800M10.800 10.800l1.800 1.800M3.400 12.600l1.800-1.800M10.800 5.200l1.800-1.800")].to_vec(),
+        "help" => [nl_circle_c("blue", "8", "8", "6.5"), nl_path("M6 6.300C6 4 10 4 10 6.300 10 8 8 7.800 8 9.500M8 11.500v.500")].to_vec(),
+        "goto" => [nl_path("M2 3h7M2 6h4M2 10h4M2 13h7"), nl_path_c("green", "M8 8h6M11.5 5.500L14 8l-2.5 2.5")].to_vec(),
+        "comment" => [nl_path_c("green", "M12.5 3l-9 10"), nl_circle_c("green", "4.5", "4.5", "2"), nl_circle_c("green", "11.5", "11.5", "2")].to_vec(),
+        "uncomment" => [nl_path_c("green", "M12.5 3l-9 10"), nl_circle_c("green", "4.5", "4.5", "2"), nl_circle_c("green", "11.5", "11.5", "2"), nl_path_c("red", "M2 2l12 12")].to_vec(),
+        "indent" => [nl_path("M2 3h12M8 6.500h6M8 9.500h6M2 13h12"), nl_path_c("blue", "M2 6l3 2-3 2")].to_vec(),
+        "outdent" => [nl_path("M2 3h12M8 6.500h6M8 9.500h6M2 13h12"), nl_path_c("blue", "M5 6L2 8l3 2")].to_vec(),
+        "section" => [nl_path_c("paper", "M2 2h12v5H2zM2 9h12v5H2z"), nl_path_c("green fill", "M6 9.700l4 1.800-4 1.800z")].to_vec(),
+        "advance" => [nl_path_c("paper", "M2 2h12v5H2z"), nl_path_c("green fill", "M5.5 2.700l4 1.800-4 1.800z"), nl_path_c("blue", "M8 9v5M5.5 11.500L8 14l2.5-2.5")].to_vec(),
+        "break" => [nl_path("M2 3h12M2 13h12"), nl_path_c("blue", "M2 8h2M6 8h4M12 8h2")].to_vec(),
+        "toend" => [nl_path_c("green fill", "M3 3l7 5-7 5z"), nl_path("M12.5 3v10")].to_vec(),
+        "run" => [nl_path_c("green fill", "M3.5 2l10 6-10 6z")].to_vec(),
+        "stop" => [nl_path_c("red fill", "M3 3h10v10H3z")].to_vec(),
+        "undo" => [nl_path("M3 6h7a3.5 3.5 0 010 7H6M6 3L3 6l3 3")].to_vec(),
+        "redo" => [nl_path("M13 6H6a3.5 3.5 0 000 7h4M10 3l3 3-3 3")].to_vec(),
+        "history" => [nl_path_c("paper", "M2 2h12v12H2z"), nl_path("M4 5h5M4 8h3"), nl_circle_c("blue", "10.5", "10.5", "3"), nl_path("M10.5 9v1.500h1.200")].to_vec(),
+        "files" => [nl_path_c("paper", "M5 1.500h6l2.5 2.500v8H5z"), nl_path("M5 4H2.500v10.500H11V12")].to_vec(),
+        "command" => [nl_path_c("paper", "M1.5 2.500h13v11h-13z"), nl_path("M4 6l2.5 2L4 10M8 10.500h4")].to_vec(),
+        "figure" => [nl_path_c("paper", "M2 2h12v12H2z"), nl_path_c("blue", "M4 11c2-9 4 3 8-6")].to_vec(),
+        "plot" => [nl_path("M2.5 2v11.500H14"), nl_path_c("blue", "M4 11c2-9 4 3 9-7")].to_vec(),
+        "stem" => [nl_path("M2 13.500h12"), nl_path_c("blue", "M4 13V8M8 13V4M12 13V6.5"), nl_circle_c("blue", "4", "7", "1.200"), nl_circle_c("blue", "8", "3", "1.200"), nl_circle_c("blue", "12", "5.5", "1.200")].to_vec(),
+        "bar" => [nl_path("M2 13.500h12"), nl_path_c("blue fill", "M3 9h2.500v4.500H3zM7 4h2.500v9.500H7zM11 6.500h2.500v7H11z")].to_vec(),
+        "log" => [nl_path("M2.5 2v11.500H14M6 2v11.500M8.5 2v11.500M10 2v11.500M11 2v11.5"), nl_path_c("blue", "M3 12L13 3")].to_vec(),
+        _ => none_yet()
+    }
+    tree("svg", [attr("viewBox", "0 0 16 16"), attr("class", "nl-icon"), attr("aria-hidden", "true")].to_vec(), kids)
+}
+
+fn nl_tab(label: str, active: bool, select_act: Vec<str>, close_act: Vec<str>) -> str {
+    let main = tree("button", [
+        attr("type", "button"),
+        attr("role", "tab"),
+        attr("aria-selected", "$active"),
+        does("click", select_act)
+    ].to_vec(), [quoted(label.clone())].to_vec())
+    let close = tree("button", [
+        attr("type", "button"),
+        attr("class", "nl-x"),
+        attr("aria-label", "Close $label"),
+        does("click", close_act)
+    ].to_vec(), [quoted("×")].to_vec())
+    boxed("span", "nl-tab", [main, close].to_vec())
+}
+
+fn nl_menu(root: std.json.Value) -> str {
+    let kids = none_yet()
+    for item in value_list(root, "items") {
+        let label = read_text(item, "label")
+        if true_flag(item, "isTitle") {
+            kids.push(worded("div", "nl-menu-title", label))
+        } else {
+            let idx = amount_at(item, "index").to_i64()
+            let has_check = true_flag(item, "hasCheck")
+            let attrs = [
+                attr("type", "button"),
+                attr("role", if has_check { "menuitemcheckbox" } else { "menuitem" }),
+                does("click", ["pick", "$idx"].to_vec())
+            ].to_vec()
+            if has_check {
+                let checked = true_flag(item, "checked")
+                attrs.push(attr("aria-checked", "$checked"))
+            }
+            kids.push(tree("button", attrs, [quoted(label)].to_vec()))
+        }
+    }
+    tree("div", [attr("class", "nl-menu"), attr("role", "menu")].to_vec(), kids)
+}
+
+fn nl_doc_tabs(root: std.json.Value) -> str {
+    let tabs = none_yet()
+    let docs = value_list(root, "docs")
+    for i in 0..docs.len() {
+        let d = docs[i].clone()
+        let label = read_text(d, "label")
+        let dirty = true_flag(d, "dirty")
+        let shown = if dirty { "$label*" } else { label }
+        tabs.push(nl_tab(shown, true_flag(d, "active"), ["select", "$i"].to_vec(), ["close", "$i"].to_vec()))
+    }
+    tabs.push(tree("button", [
+        attr("type", "button"),
+        attr("class", "nl-add"),
+        attr("aria-label", "New script"),
+        does("click", ["new"].to_vec())
+    ].to_vec(), [quoted("+")].to_vec()))
+    let active_title = read_text(root, "activeTitle")
+    let editor_title = if active_title.is_empty() { "Editor" } else { "Editor - $active_title" }
+    let path_file = if active_title.is_empty() { "" } else { "› $active_title" }
+    "\u{7b}\"tabs\":${trees(tabs)},${attr("editorTitle", editor_title)},${attr("pathFile", path_file)}\u{7d}"
+}
+
+fn nl_figure_tabs(root: std.json.Value) -> str {
+    let tabs = none_yet()
+    for f in value_list(root, "figures") {
+        let id = amount_at(f, "id").to_i64()
+        tabs.push(nl_tab("Figure $id", true_flag(f, "active"), ["select", "$id"].to_vec(), ["close", "$id"].to_vec()))
+    }
+    trees(tabs)
+}
+
+fn nl_var_tabs(root: std.json.Value) -> str {
+    let tabs = none_yet()
+    for v in value_list(root, "vars") {
+        let name = read_text(v, "name")
+        tabs.push(nl_tab(name.clone(), true_flag(v, "active"), ["select", name.clone()].to_vec(), ["close", name].to_vec()))
+    }
+    trees(tabs)
+}
+
+fn nl_files(root: std.json.Value) -> str {
+    let files = value_list(root, "files")
+    let query = read_text(root, "query")
+    if files.is_empty() {
+        let msg = if query.is_empty() { "No saved scripts" } else { "No matching files" }
+        return trees([worded("p", "nl-empty", msg)].to_vec())
+    }
+    let rows = none_yet()
+    for f in files {
+        let name = read_text(f, "name")
+        let display = read_text(f, "displayName")
+        let pressed = true_flag(f, "selected")
+        rows.push(tree("button", [
+            attr("type", "button"),
+            attr("class", "nl-row"),
+            attr("aria-pressed", "$pressed"),
+            attr("data-nl-file", name)
+        ].to_vec(), [nl_icon("script"), quoted(display)].to_vec()))
+    }
+    trees(rows)
+}
+
+fn nl_workspace(root: std.json.Value) -> str {
+    let rows = none_yet()
+    for v in value_list(root, "vars") {
+        let name = read_text(v, "name")
+        let pressed = true_flag(v, "selected")
+        let btn = tree("button", [
+            attr("type", "button"),
+            attr("class", "nl-row"),
+            attr("aria-pressed", "$pressed"),
+            attr("data-nl-var", name.clone())
+        ].to_vec(), [nl_icon("grid"), quoted(name)].to_vec())
+        rows.push(tree("tr", none_yet(), [
+            tree("td", none_yet(), [btn].to_vec()),
+            tree("td", none_yet(), [quoted(read_text(v, "preview"))].to_vec()),
+            tree("td", none_yet(), [quoted(read_text(v, "size"))].to_vec()),
+            tree("td", none_yet(), [quoted(read_text(v, "className"))].to_vec())
+        ].to_vec()))
+    }
+    let sel = none_yet()
+    for s in value_list(root, "selected") { sel.push(s.as_str() ?? "") }
+    let sel_text = if sel.is_empty() { "No Variable Selected" } else { std.text.join(sel, ", ") }
+    "\u{7b}\"rows\":${trees(rows)},${attr("selectionText", sel_text)}\u{7d}"
+}
+
+fn nl_history(root: std.json.Value) -> str {
+    let rows = none_yet()
+    let items = value_list(root, "items")
+    for i in 0..items.len() {
+        let txt = items[i].as_str() ?? ""
+        rows.push(tree("button", [
+            attr("type", "button"),
+            attr("class", "nl-row"),
+            attr("data-nl-hist", "$i")
+        ].to_vec(), [quoted(txt)].to_vec()))
+    }
+    trees(rows)
+}
+
+fn nl_action_btn(name: str, label: str, image: str, opens_menu: bool, cls: str, keys: str, icon_only: bool) -> str {
+    let title = "$label${if !keys.is_empty() { " ($keys)" } else { "" }}${if name == "stop" { ". Clears the workspace." } else { "" }}"
+    let attrs = [
+        attr("type", "button"),
+        attr("data-nl", name.clone()),
+        attr("title", title),
+        does("click", ["action", name.clone()].to_vec())
+    ].to_vec()
+    if !cls.is_empty() { attrs.push(attr("class", cls)) }
+    if opens_menu { attrs.push(attr("aria-haspopup", "menu")) }
+    if name == "examples" { attrs.push(flag("data-code-examples", true)) }
+    if icon_only { attrs.push(attr("aria-label", label.clone())) }
+    let kids = if icon_only { [nl_icon(image)].to_vec() } else { [nl_icon(image), tree("span", none_yet(), [quoted(label)].to_vec())].to_vec() }
+    tree("button", attrs, kids)
+}
+
+fn nl_strips(root: std.json.Value) -> str {
+    let tabs = none_yet()
+    let pages = none_yet()
+    for strip in value_list(root, "strips") {
+        let name = read_text(strip, "name")
+        tabs.push(tree("button", [
+            attr("type", "button"),
+            attr("role", "tab"),
+            attr("aria-controls", "num-strip"),
+            attr("data-nl-strip", name.clone()),
+            does("click", ["strip", name.clone()].to_vec())
+        ].to_vec(), [quoted(name.clone())].to_vec()))
+
+        let groups = none_yet()
+        for sec in value_list(strip, "sections") {
+            let label = read_text(sec, "label")
+            let body_kids = none_yet()
+            for col in value_list(sec, "columns") {
+                let items = list_items(col)
+                if items.is_empty() { continue }
+                let cls = if items.len() == 1 { "nl-big" } else { "nl-small" }
+                let col_kids = none_yet()
+                for item in items {
+                    col_kids.push(nl_action_btn(
+                        read_text(item, "name"),
+                        read_text(item, "label"),
+                        read_text(item, "icon"),
+                        true_flag(item, "opensMenu"),
+                        cls.clone(),
+                        read_text(item, "keys"),
+                        false
+                    ))
+                }
+                body_kids.push(boxed("div", "nl-column", col_kids))
+            }
+            if label == "Selection" {
+                body_kids.push(tree("div", [attr("class", "nl-selection"), flag("data-nl-selection", true)].to_vec(), none_yet()))
+            }
+            if label == "Options" {
+                let opts = none_yet()
+                for txt in ["Reuse Figure", "New Figure"] {
+                    let is_reuse = txt == "Reuse Figure"
+                    let box_attrs = [attr("type", "radio"), attr("name", "num-figure-target"), flag("checked", is_reuse)].to_vec()
+                    if !is_reuse { box_attrs.push(flag("data-nl-new-figure", true)) }
+                    opts.push(tree("label", none_yet(), [tree("input", box_attrs, none_yet()), quoted(" $txt")].to_vec()))
+                }
+                body_kids.push(tree("div", none_yet(), opts))
+            }
+            let body_cls = if name == "Plots" && label == "Plots" { "nl-section-body nl-gallery" }
+                else if name == "Editor" && label == "Code" { "nl-section-body nl-icons-only" }
+                else { "nl-section-body" }
+            groups.push(tree("div", [
+                attr("class", "nl-section"),
+                attr("role", "group"),
+                attr("aria-label", label.clone())
+            ].to_vec(), [
+                boxed("div", body_cls, body_kids),
+                worded("div", "nl-section-name", label)
+            ].to_vec()))
+        }
+        pages.push(tree("div", [attr("class", "nl-strip-page"), attr("data-nl-strip", name)].to_vec(), groups))
+    }
+    "\u{7b}\"tabs\":${trees(tabs)},\"pages\":${trees(pages)}\u{7d}"
+}
+
+fn nl_quick(root: std.json.Value) -> str {
+    let out = none_yet()
+    for item in value_list(root, "items") {
+        out.push(nl_action_btn(
+            read_text(item, "name"),
+            read_text(item, "label"),
+            read_text(item, "icon"),
+            false,
+            "",
+            read_text(item, "keys"),
+            true
+        ))
+    }
+    trees(out)
+}
+
+fn nl_toggles(root: std.json.Value) -> str {
+    let side = none_yet()
+    let bottom = none_yet()
+    for item in value_list(root, "items") {
+        let name = read_text(item, "name")
+        let label = read_text(item, "label")
+        let img = read_text(item, "icon")
+        let btn = tree("button", [
+            attr("type", "button"),
+            attr("data-nl-toggle", name.clone()),
+            attr("title", label.clone()),
+            attr("aria-label", label),
+            does("click", ["toggle", name.clone()].to_vec())
+        ].to_vec(), [nl_icon(img)].to_vec())
+        if name == "command" { bottom.push(btn) } else { side.push(btn) }
+    }
+    "\u{7b}\"side\":${trees(side)},\"bottom\":${trees(bottom)}\u{7d}"
+}
+
+fn nl_shortcuts(root: std.json.Value) -> str {
+    let out = none_yet()
+    for item in value_list(root, "items") {
+        let desc = read_text(item, "desc")
+        if desc.is_empty() { continue }
+        out.push(tree("dt", none_yet(), [quoted(read_text(item, "keys"))].to_vec()))
+        out.push(tree("dd", none_yet(), [quoted(desc)].to_vec()))
+    }
+    trees(out)
+}
+
+fn nl_pane_controls(root: std.json.Value) -> str {
+    let title = read_text(root, "title")
+    let more = tree("button", [
+        attr("type", "button"),
+        attr("class", "nl-more"),
+        attr("aria-label", "$title actions"),
+        attr("aria-haspopup", "menu")
+    ].to_vec(), [quoted("⋮")].to_vec())
+    let fold = tree("button", [
+        attr("type", "button"),
+        attr("class", "nl-fold"),
+        attr("aria-label", "Collapse $title"),
+        attr("aria-expanded", "true")
+    ].to_vec(), [quoted("▾")].to_vec())
+    "\u{7b}\"more\":$more,\"fold\":$fold\u{7d}"
+}
+
+fn nl_layout(root: std.json.Value) -> str {
+    let docs = amount_at(root, "docs").to_i64()
+    let plots = amount_at(root, "plots").to_i64()
+    let open_vars = amount_at(root, "openVars").to_i64()
+    let panes = value_at(root, "panes")
+    let p_files = true_flag(panes, "files")
+    let p_ws = true_flag(panes, "workspace")
+    let p_hist = true_flag(panes, "history")
+    let p_cmd = true_flag(panes, "command")
+    let empty = docs == 0 && plots == 0 && open_vars == 0
+    let left = p_files || p_ws || p_hist
+    let hide_editor_tab = docs == 0
+    let fields = [
+        flag("hideEditor", docs == 0),
+        flag("hideFigures", plots == 0),
+        flag("hideVariables", open_vars == 0),
+        flag("hideDocuments", empty),
+        flag("hideEditorTab", hide_editor_tab),
+        flag("switchToHome", hide_editor_tab && true_flag(root, "editorTabSelected")),
+        flag("hideLeft", !left),
+        flag("hideLeftGrip", !left),
+        flag("hideCommandGrip", empty || !p_cmd),
+        flag("commandOnly", empty)
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn nl_refresh(root: std.json.Value) -> str {
+    let phase = read_text(root, "phase")
+    let running = phase == "running" || phase == "loading" || phase == "input"
+    let sel_count = amount_at(root, "selectedCount").to_i64()
+    let out = Vec.new<bool>()
+    for item in value_list(root, "names") {
+        let name = item.as_str() ?? ""
+        let dis = if name == "stop" { !running }
+            else if std.text.starts_with(name.clone(), "plot:") { running || sel_count == 0 }
+            else {
+                running && (name == "run" || name == "runTime" || name == "runSection" || name == "runAdvance"
+                    || name == "runToEnd" || name == "newVariable" || name == "clearWorkspace")
+            }
+        out.push(dis)
+    }
+    "\u{7b}${flag("busy", running)},\"disabled\":${std.json.encode(out)}\u{7d}"
+}
+
+fn nl_state(root: std.json.Value) -> str {
+    let phase = read_text(root, "phase")
+    let fields = [
+        attr("statusText", read_text(root, "text")),
+        flag("hideProgress", phase != "loading"),
+        flag("promptReadOnly", phase == "running"),
+        flag("busyClass", phase == "running")
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn nl_position(root: std.json.Value) -> str {
+    if !true_flag(root, "hasDoc") { return quoted("") }
+    let ln = amount_at(root, "line").to_i64()
+    let col = amount_at(root, "col").to_i64()
+    quoted("Script   Ln $ln  Col $col")
+}
+
+fn nl_message(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    let count = amount_at(root, "count").to_i64()
+    match read_text(root, "key") {
+        "quotaFull" => "Browser storage is full. Export the file to keep a copy.",
+        "nameExists" => "A saved file already uses that name.",
+        "saved" => "Saved $name",
+        "deleted" => "Deleted $name",
+        "tooLarge" => "Scripts can hold up to 200 KB.",
+        "noMatches" => "No matches found.",
+        "replaced" => "Replaced $count match${if count == 1 { "" } else { "es" }}.",
+        "badVarName" => "Start the name with a letter. Use letters, digits and underscores.",
+        "timeLimit" => "Time limit reached. The workspace was cleared.",
+        "loadTimeout" => "Numeric engine load timed out. Run again to retry.",
+        "unableStart" => "Unable to start Numeric Lab.",
+        "stopped" => "Stopped. The workspace was cleared.",
+        "saveFigFailed" => "The figure could not be saved.",
+        "loading" => "Loading …",
+        "ready" => "Ready",
+        "waitingInput" => "Waiting for input",
+        "errorStop" => "Stopped at an error",
+        "busy" => "Busy",
+        "closeUnsaved" => "Close $name without saving your changes?",
+        "deleteConfirm" => "Delete $name?",
+        _ => ""
+    }
+}
+
+fn nl_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "icon" => nl_icon(read_text(root, "name")),
+        "menu" => nl_menu(root),
+        "docTabs" => nl_doc_tabs(root),
+        "figureTabs" => nl_figure_tabs(root),
+        "varTabs" => nl_var_tabs(root),
+        "files" => nl_files(root),
+        "workspace" => nl_workspace(root),
+        "history" => nl_history(root),
+        "strips" => nl_strips(root),
+        "quick" => nl_quick(root),
+        "toggles" => nl_toggles(root),
+        "shortcuts" => nl_shortcuts(root),
+        "paneControls" => nl_pane_controls(root),
+        "layout" => nl_layout(root),
+        "refresh" => nl_refresh(root),
+        "state" => nl_state(root),
+        "position" => nl_position(root),
+        _ => quoted(nl_message(root))
+    }
+}

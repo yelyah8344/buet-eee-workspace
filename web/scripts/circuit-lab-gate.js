@@ -2,11 +2,13 @@
 (function () {
   "use strict";
   const storageKey = "bsd_circuit_lab_v1", storeLimit = 2 * 1024 * 1024;
+  const { ask, create, draw } = window.PlannerView;
+  const screen = (part, data) => ask("circuitLabGate", { part, ...data });
 
   // Backups must keep saved circuits while the lab is locked. The lab replaces this with full validation once loaded.
   function validateBackup(data) {
     if (!data || !Array.isArray(data.schematics) || data.schematics.length > 100 ||
-        JSON.stringify(data).length > storeLimit) throw new Error("Invalid Circuit Lab library or library size limit exceeded.");
+        JSON.stringify(data).length > storeLimit) throw new Error(screen("message", { key: "invalidBackup" }));
     return data;
   }
   const read = () => BSDStore.getItem(storageKey), write = text => BSDStore.setItem(storageKey, text);
@@ -21,35 +23,35 @@
   document.addEventListener("DOMContentLoaded", () => {
     const root = document.querySelector('[data-engineering-panel="circuitlab"]');
     if (!root) return;
-    const gate = document.createElement("div"), text = document.createElement("p"), action = document.createElement("button");
-    gate.className = "cl-gate";
-    text.setAttribute("role", "status");
-    action.type = "button";
-    action.className = "planner-button";
-    gate.append(text, action);
+    let gate = null;
 
-    function show(message, label = "") {
-      if (gate.parentNode !== root) root.prepend(gate);
-      root.setAttribute("data-locked", "");
-      text.textContent = message;
-      action.textContent = label;
-      action.hidden = !label;
+    function run([action]) {
+      if (action === "retry") { failed = false; void update(); return; }
+      if (action === "signin") {
+        document.querySelector('[data-view="settings"]')?.click();
+        document.getElementById("sync-card")?.scrollIntoView({ block: "start" });
+      }
     }
 
     async function update() {
-      if (known && !account?.signedIn()) {
-        failed = false;
-        return show("PSpice 9.2 is for BUET EEE students. Sign in with your BUET EEE email to open it.", "Sign in");
+      if (known && !account?.signedIn()) failed = false;
+      const view = screen("gate", { known, signedIn: Boolean(account?.signedIn()), loaded, failed });
+      if (!view.show) {
+        gate?.remove();
+        root.removeAttribute("data-locked");
+        return;
       }
-      if (loaded) { gate.remove(); root.removeAttribute("data-locked"); return; }
-      if (failed) return show("Could not open PSpice 9.2. Check your connection and try again.", "Try again");
-      show("Opening PSpice 9.2…");
+      if (!gate) gate = create(view.node);
+      if (gate.parentNode !== root) root.prepend(gate);
+      root.setAttribute("data-locked", "");
+      draw(gate, view.node[2], run);
+      if (!view.shouldLoad) return;
       if (!known || loading || root.hidden || !root.closest(".view").classList.contains("active")) return;
       loading = true;
       try {
         const ready = new Promise((resolve, reject) => {
           document.addEventListener("circuit-lab:loaded", resolve, { once: true });
-          setTimeout(reject, 45000, new Error("PSpice 9.2 did not start."));
+          setTimeout(reject, 45000, new Error(screen("message", { key: "startTimeout" })));
         });
         ready.catch(() => {});
         await account.openCircuitLab();
@@ -60,11 +62,6 @@
       update();
     }
 
-    action.addEventListener("click", () => {
-      if (failed) { failed = false; update(); return; }
-      document.querySelector('[data-view="settings"]')?.click();
-      document.getElementById("sync-card")?.scrollIntoView({ block: "start" });
-    });
     document.addEventListener("planner:account-session", () => { known = true; account ||= window.PlannerAccount; update(); });
     document.addEventListener("planner:view", update);
     document.getElementById("engineering-tool")?.addEventListener("change", update);

@@ -1,0 +1,114 @@
+namespace planner
+
+// Screen drawing and UI state for web/scripts/lab-latex-editor.js.
+
+fn ll_pane(root: std.json.Value) -> str {
+    let pane = read_text(root, "pane")
+    let is_code = pane == "code"
+    let is_pdf = pane == "pdf"
+    "\u{7b}${attr("pane", pane)},${attr("codeSelected", "$is_code")},${attr("pdfSelected", "$is_pdf")}\u{7d}"
+}
+
+fn ll_status(root: std.json.Value) -> str {
+    let message = read_text(root, "message")
+    let chars = none_yet()
+    for c in value_list(root, "unsupported") {
+        let s = c.as_str() ?? ""
+        if !s.is_empty() { chars.push(s) }
+    }
+    if chars.is_empty() { return quoted(message) }
+    let joined = std.text.join(chars, " ")
+    quoted("$message These characters cannot be printed and show as ?: $joined")
+}
+
+fn ll_logs_toggle(root: std.json.Value) -> str {
+    let open = true_flag(root, "open")
+    "\u{7b}${flag("hideLogs", !open)},${flag("hidePdf", open)},${attr("ariaPressed", "$open")}\u{7d}"
+}
+
+fn ll_compiling(root: std.json.Value) -> str {
+    let label = if true_flag(root, "active") { "Stop" } else { "Recompile" }
+    "\u{7b}${attr("label", label)}\u{7d}"
+}
+
+fn ll_logs(root: std.json.Value) -> str {
+    let errors = value_list(root, "errors")
+    let has_log = true_flag(root, "hasLog")
+    let kids = none_yet()
+    for err in errors {
+        let line = amount_at(err, "line").to_i64()
+        let msg = read_text(err, "message")
+        let label = if line > 0 { "Line $line: $msg" } else { msg }
+        let target = if line > 0 { line } else { 1i64 }
+        kids.push(tree("button", [
+            attr("type", "button"),
+            attr("class", "planner-button lab-tex-error-item"),
+            does("click", ["goto", "$target"].to_vec())
+        ].to_vec(), [quoted(label)].to_vec()))
+    }
+    if kids.is_empty() {
+        let empty_msg = if has_log { "No errors reported." } else { "No log yet." }
+        kids.push(worded("p", "lab-tex-no-errors", empty_msg))
+    }
+    let count = errors.len()
+    let btn_text = if count > 0 { "Logs ($count)" } else { "Logs" }
+    "\u{7b}\"view\":${trees(kids)},${attr("buttonText", btn_text)},${flag("isError", count > 0)}\u{7d}"
+}
+
+fn ll_stage(root: std.json.Value) -> str {
+    let stage = read_text(root, "stage")
+    if stage == "download" {
+        let mb = amount_at(root, "mb").to_i64()
+        return quoted("Getting the LaTeX files, first time only: $mb MB")
+    }
+    if stage == "open" { return quoted("Opening the LaTeX compiler...") }
+    if stage == "compile" { return quoted("Compiling...") }
+    quoted("")
+}
+
+fn ll_done(root: std.json.Value) -> str {
+    let count = amount_at(root, "errorCount").to_i64()
+    if count == 1 { return quoted("1 error. Open Logs to see it.") }
+    if count > 1 { return quoted("$count errors. Open Logs to see them.") }
+    let secs = read_text(root, "secs")
+    quoted("Done in $secs s.")
+}
+
+fn ll_empty(root: std.json.Value) -> str {
+    let kind = read_text(root, "kind")
+    if kind == "changed" {
+        return "\u{7b}${attr("emptyText", "The source changed. Recompile to preview and download the current PDF.")},${attr("statusText", "Recompile to update the PDF.")}\u{7d}"
+    }
+    let desktop = true_flag(root, "desktop")
+    let text = if desktop {
+        "Press Recompile to see your PDF."
+    } else {
+        "Press Recompile to see your PDF. The first time, this gets the LaTeX compiler (about 38 MB), and Bangla or fontspec needs 15 MB more. After that it works without a download."
+    }
+    "\u{7b}${attr("emptyText", text)}\u{7d}"
+}
+
+fn ll_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "starting" => "Starting...",
+        "failed" => "Could not compile.",
+        "confirmReplace" => "Replace this LaTeX with a fresh copy from your report? Your changes here will be lost.",
+        "pageLabel" => "Page ${amount_at(root, "page").to_i64()}",
+        "zoom" => "${amount_at(root, "percent").to_i64()}%",
+        _ => ""
+    }
+}
+
+fn ll_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "pane" => ll_pane(root),
+        "status" => ll_status(root),
+        "logsToggle" => ll_logs_toggle(root),
+        "compiling" => ll_compiling(root),
+        "logs" => ll_logs(root),
+        "stage" => ll_stage(root),
+        "done" => ll_done(root),
+        "empty" => ll_empty(root),
+        _ => quoted(ll_message(root))
+    }
+}

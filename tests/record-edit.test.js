@@ -6,14 +6,81 @@ const { boot, stub } = require("./harness");
 
 function start(storage = {}) {
   const made = [], ids = {};
-  const node = () => { const n = stub(); n.on = {}; n.addEventListener = (type, run) => { n.on[type] = run; }; made.push(n); return n; };
+  const meta = new WeakMap();
+  const infoOf = n => meta.get(n);
+  const node = localName => {
+    const n = stub();
+    const info = { localName: localName || "", childNodes: [], attrs: {}, on: {}, parentNode: null, text: "" };
+    meta.set(n, info);
+    n.on = info.on;
+    n.localName = info.localName;
+    n.namespaceURI = "";
+    n.childNodes = info.childNodes;
+    n.attrs = info.attrs;
+    n.style = { cssText: "", setProperty() {} };
+    n.addEventListener = (type, run) => { info.on[type] = run; };
+    n.setAttribute = (name, value) => { info.attrs[name] = value; };
+    n.removeAttribute = name => { delete info.attrs[name]; };
+    n.append = (...kids) => {
+      for (const kid of kids) {
+        if (kid && meta.has(kid)) meta.get(kid).parentNode = n;
+        info.childNodes.push(kid);
+      }
+      n.lastChild = info.childNodes[info.childNodes.length - 1];
+    };
+    n.remove = () => {
+      const p = info.parentNode && meta.get(info.parentNode);
+      if (!p) return;
+      const i = p.childNodes.indexOf(n);
+      if (i >= 0) p.childNodes.splice(i, 1);
+      info.parentNode.lastChild = p.childNodes[p.childNodes.length - 1];
+    };
+    n.replaceWith = next => {
+      const p = info.parentNode && meta.get(info.parentNode);
+      if (!p) return;
+      const i = p.childNodes.indexOf(n);
+      if (i >= 0) p.childNodes[i] = next;
+      if (next && meta.has(next)) meta.get(next).parentNode = info.parentNode;
+      info.parentNode.lastChild = p.childNodes[p.childNodes.length - 1];
+    };
+    n.replaceChildren = (...kids) => {
+      info.childNodes.length = 0;
+      n.append(...kids);
+    };
+    made.push(n);
+    return n;
+  };
+  const labelOf = n => {
+    const info = infoOf(n);
+    if (!info) return "";
+    return info.childNodes.map(c => c.nodeType === 3 ? c.data : labelOf(c)).join("");
+  };
+  const buttonFor = (root, label) => {
+    const found = [];
+    const walk = n => {
+      const info = infoOf(n);
+      if (!info) return;
+      if (info.localName === "button" && labelOf(n) === label) {
+        const click = () => {
+          const path = [];
+          for (let cur = n; cur; cur = infoOf(cur)?.parentNode) path.push(cur);
+          infoOf(root).on.click?.({ type: "click", target: n, currentTarget: root, composedPath: () => path });
+        };
+        found.push({ on: { click } });
+      }
+      for (const c of info.childNodes) walk(c);
+    };
+    walk(root);
+    return found;
+  };
   const document = stub();
   document.addEventListener = () => {};
   document.dispatchEvent = () => true;
   document.createElement = node;
-  document.getElementById = id => ids[id] ||= node();
+  document.createTextNode = data => ({ nodeType: 3, data });
+  document.getElementById = id => ids[id] ||= node(id);
   const { window } = boot({
-    scripts: ["bsd-store.js", "planner-tools.js", "sessional.js", "app.js"], globals: { document },
+    scripts: ["bsd-store.js", "planner-tools.js", "sessional.js", "app.js"], globals: { document, innerWidth: 375, innerHeight: 760 },
     storage: {
       bsd_active_sem_v1: "L2T2",
       bsd_events_v1: JSON.stringify([{ id: "e1", course: "EEE 205", type: "ct", title: "CT 1", date: "2026-12-28", time: "after lunch", place: "R235" }]),
@@ -21,7 +88,8 @@ function start(storage = {}) {
       ...storage,
     },
   });
-  const edits = made.filter(n => n.textContent === "Edit" && n.on.click);
+  const edits = [...buttonFor(ids["event-list"], "Edit"), ...buttonFor(ids["mark-list"], "Edit")];
+  const remove = [...buttonFor(ids["event-list"], "Remove"), ...buttonFor(ids["mark-list"], "Remove")];
   const form = ids["record-edit-form"];
   let closed = 0;
   ids["record-edit"].close = () => { closed++; };
@@ -30,7 +98,7 @@ function start(storage = {}) {
     form.on.submit({ preventDefault() {}, target: form });
   };
   const read = key => JSON.parse(window.localStorage.getItem(key))[0];
-  return { window, remove: made.filter(n => n.textContent === "Remove" && n.on.click), ids, form, error: () => ids["record-edit-error"].textContent, submit, read, edits, closed: () => closed };
+  return { window, remove, ids, form, buttonFor, error: () => ids["record-edit-error"].textContent, submit, read, edits, closed: () => closed };
 }
 
 test("editing an assessment fills the form, refuses a bad date and saves the rest", () => {
@@ -261,6 +329,7 @@ for (const kind of ["event", "mark", "routine"]) {
     const before = JSON.stringify(w.__BSD_TEST__.getState());
     let reset = false;
     form.reset = () => { reset = true; };
+    if (kind === "routine") form.elements.frequency.value = "extra";
     for (const [k, v] of Object.entries({ date: "2026-12-28", course: "EEE 205", type: "ct", title: "Test",
       start: "09:00", end: "10:00", place: "", time: "", earned: "7", total: "10" })) form.elements[k].value = v;
     w.localStorage.setItem = () => { throw Error("full"); };
@@ -270,6 +339,52 @@ for (const kind of ["event", "mark", "routine"]) {
     assert.match(h.ids.status.textContent, /could not save/i);
   });
 }
+
+test("add a weekly class by hand, move, put back, change future weeks, cancel and delete the series", () => {
+  const { window: w, ids, buttonFor } = start();
+  const form = ids["routine-form"], tools = w.PlannerTools;
+  const submit = (form, fields) => {
+    for (const [name, value] of Object.entries(fields)) form.elements[name].value = value;
+    form.on.submit({ preventDefault() {}, target: form });
+  };
+  const row = { frequency: "weekly", course: "EEE 205", day: "0", date: "", start: "09:00", end: "09:50", place: "R1", teacher: "A" };
+  submit(form, row);
+  const routine = () => w.__BSD_TEST__.getState().routine;
+  const on = date => tools.occurrenceList(routine(), "L2T2", date)[0];
+  assert.equal(routine()[0].day, 0);
+  assert.equal(routine()[0].date, undefined);
+  assert.equal(on("2027-01-03").place, "R1");
+  submit(form, row);
+  assert.equal(routine().length, 1);
+  const press = (entry, index) => {
+    w.PlannerNav.showClassPanel(entry, stub());
+    const root = ids["routine-actions"];
+    const label = root.childNodes[index].childNodes.map(n => n.childNodes[0].data).join("");
+    buttonFor(root, label)[0].on.click();
+  };
+  const change = ids["routine-occurrence-form"];
+  press(on("2027-01-03"), 0);
+  submit(change, { date: "2027-01-04", place: "R2" });
+  assert.equal(on("2027-01-03"), undefined);
+  assert.equal(on("2027-01-04").place, "R2");
+  press(on("2027-01-04"), 3);
+  assert.equal(on("2027-01-04"), undefined);
+  assert.equal(on("2027-01-03").place, "R1");
+  press(on("2027-01-10"), 2);
+  submit(change, { place: "R3" });
+  assert.equal(on("2027-01-03").place, "R1");
+  assert.equal(on("2027-01-17").place, "R3");
+  press(on("2027-01-17"), 1);
+  assert.equal(on("2027-01-17"), undefined);
+  assert.equal(on("2027-01-24").place, "R3");
+  w.confirm = () => false;
+  press(on("2027-01-10"), 3);
+  assert.equal(routine().length, 2);
+  w.confirm = () => true;
+  press(on("2027-01-10"), 3);
+  assert.equal(routine().length, 0);
+  assert.equal(tools.getBackup().changes.length, 0);
+});
 
 test("routine form distinguishes an extra class, a series and a cancellation", () => {
   const core = boot().window.PlannerBlood;

@@ -2,92 +2,14 @@
 "use strict";
 
 /* ── 8-Semester Course Catalog ── */
-var SEMESTERS={
-L1T1:{label:"L-1 T-1",title:"Level 1, Term I",totalCredits:19.5,courses:[
-{code:"EEE 101",name:"Electrical Circuit I",theory:true},
-{code:"EEE 102",name:"Electrical Circuits I Laboratory",theory:false},
-{code:"CSE 109",name:"Computer Programming",theory:true},
-{code:"CSE 110",name:"Computer Programming Sessional",theory:false},
-{code:"CE 106",name:"Engineering Drawing",theory:false},
-{code:"PHY 121",name:"Waves and Oscillations, Optics and Thermal Physics",theory:true},
-{code:"MATH 157",name:"Calculus I",theory:true},
-{code:"MATH 159",name:"Calculus II",theory:true}
-]},
-L1T2:{label:"L-1 T-2",title:"Level 1, Term II",totalCredits:19.5,courses:[
-{code:"EEE 105",name:"Electrical Circuits II",theory:true},
-{code:"EEE 106",name:"Electrical Circuits II Laboratory",theory:false},
-{code:"PHY 165",name:"Electricity and Magnetism, Modern Physics and Mechanics",theory:true},
-{code:"PHY 102",name:"Physics Sessional",theory:false},
-{code:"CHEM 101",name:"Chemistry",theory:true},
-{code:"CHEM 114",name:"Inorganic Quantitative Analysis Sessional",theory:false},
-{code:"MATH 257",name:"Ordinary and Partial Differential Equations",theory:true},
-{code:"HUM 127/277/137",name:"Sociology / Fundamental of Economics / Professional Ethics",theory:true}
-]},
-L2T1:{label:"L-2 T-1",title:"Level 2, Term I",totalCredits:19.5,courses:[
-{code:"EEE 201",name:"Electronic Circuits I",theory:true},
-{code:"EEE 202",name:"Electronic Circuits I Laboratory",theory:false},
-{code:"EEE 203",name:"Energy Conversion I",theory:true},
-{code:"EEE 211",name:"Continuous Signals and Linear Systems",theory:true},
-{code:"EEE 212",name:"Numerical Technique Laboratory",theory:false},
-{code:"MATH 259",name:"Linear Algebra",theory:true},
-{code:"HUM 135",name:"English",theory:true},
-{code:"HUM 272",name:"Developing English Skills Laboratory",theory:false}
-]},
-L2T2:{label:"L-2 T-2",title:"Level 2, Term II",totalCredits:19.5,courses:[
-{code:"EEE 205",name:"Energy Conversion II",theory:true},
-{code:"EEE 206",name:"Energy Conversion II Laboratory",theory:false},
-{code:"EEE 207",name:"Electronic Circuits II",theory:true},
-{code:"EEE 208",name:"Electronic Circuits II Laboratory",theory:false},
-{code:"EEE 209",name:"Engineering Electromagnetics",theory:true},
-{code:"ME 267",name:"Mechanical Engineering Fundamentals",theory:true},
-{code:"ME 268",name:"Mechanical Engineering Fundamentals Laboratory",theory:false},
-{code:"MATH 357",name:"Probability and Statistics",theory:true}
-]},
-L3T1:{label:"L-3 T-1",title:"Level 3, Term I",totalCredits:19.5,courses:[
-{code:"EEE 305",name:"Power System I",theory:true},
-{code:"EEE 306",name:"Power System I Laboratory",theory:false},
-{code:"EEE 307",name:"Electrical Properties of Materials",theory:true},
-{code:"EEE 309",name:"Communication System I",theory:true},
-{code:"EEE 310",name:"Communication System I Laboratory",theory:false},
-{code:"EEE 311",name:"Digital Signal Processing I",theory:true},
-{code:"EEE 312",name:"Digital Signal Processing I Laboratory",theory:false},
-{code:"HUM 279",name:"Financial and Managerial Accounting",theory:true}
-]},
-L3T2:{label:"L-3 T-2",title:"Level 3, Term II",totalCredits:19.5,courses:[
-{code:"EEE 303",name:"Digital Electronics",theory:true},
-{code:"EEE 304",name:"Digital Electronics Laboratory",theory:false},
-{code:"EEE 313",name:"Solid State Devices",theory:true},
-{code:"EEE 315",name:"Power Electronics",theory:true},
-{code:"EEE 316",name:"Power Electronics Laboratory",theory:false},
-{code:"EEE 317",name:"Control System I",theory:true},
-{code:"EEE 318",name:"Control System I Laboratory",theory:false},
-{code:"IPE 493",name:"Industrial Management",theory:true}
-]},
-L4T1:{label:"L-4 T-1",title:"Level 4, Term I",totalCredits:21.0,courses:[
-{code:"EEE 400",name:"Thesis",theory:false},
-{code:"EEE 415",name:"Microprocessors and Embedded Systems",theory:true},
-{code:"EEE 416",name:"Microprocessors and Embedded Systems Laboratory",theory:false},
-{code:"EEE 439",name:"Communication Systems II",theory:true},
-{code:"Elective I",name:"Elective I (EEE XXX)",theory:true},
-{code:"Elective II",name:"Elective II (EEE XXX)",theory:true},
-{code:"Elective II Lab",name:"Elective II Laboratory (EEE XXX)",theory:false},
-{code:"Elective III",name:"Elective III (EEE XXX)",theory:true}
-]},
-L4T2:{label:"L-4 T-2",title:"Level 4, Term II",totalCredits:19.5,courses:[
-{code:"EEE 400",name:"Thesis",theory:false},
-{code:"EEE 414",name:"Electrical Service Design",theory:false},
-{code:"Elective IV",name:"Elective IV (EEE XXX)",theory:true},
-{code:"Elective IV Lab",name:"Elective IV Laboratory (EEE XXX)",theory:false},
-{code:"Elective V",name:"Elective V (EEE XXX)",theory:true},
-{code:"Elective VI",name:"Elective VI (EEE XXX)",theory:true},
-{code:"Elective VI Lab",name:"Elective VI Laboratory (EEE XXX)",theory:false},
-{code:"Elective VII",name:"Elective VII (EEE XXX)",theory:true}
-]}
-};
+var SEMESTERS=window.PlannerBlood.ask("screen_tool", "fixed", { name: "semesters" });
 
 var SEM_ORDER=["L1T1","L1T2","L2T1","L2T2","L3T1","L3T2","L4T1","L4T2"];
 
 var core=window.PlannerBlood;
+var view=window.PlannerView;
+function appAsk(part,data){return view.ask("app",Object.assign({part:part},data));}
+function appMsg(key,data){return appAsk("message",Object.assign({key:key},data));}
 
 /* ── Storage Keys & Versioning ── */
 var STORAGE_VERSION=1;
@@ -151,7 +73,7 @@ else BSDStore.setItem(entry.key,value);
 });
 });
 }catch(error){
-throw new Error("The planner could not save those changes. Check available storage and try again.");
+throw new Error(appMsg("assistantSaveError"));
 }
 }
 
@@ -189,7 +111,7 @@ renderOverview();
 }
 
 function applyAssistantEdits(semester,actions,remote){
-if(semester!==activeSemester)throw new Error("The active semester changed. Return to the original semester and resend the request.");
+if(semester!==activeSemester)throw new Error(appMsg("semesterChanged"));
 var planner=tools.getBackup();
 var calendar=window.TermCalendar,termDates=calendar?calendar.saved():{};
 var snapshot=Object.assign(plannerSnapshot(),{termDates:termDates,changes:planner.changes});
@@ -215,9 +137,9 @@ storeAssistantEdits(writes,false);
 if(writes.length)refreshAssistantEdits(result.draft.changes);
 if(remote)return result.entry;
 return {receipt:result.receipt,undo:writes.length?function(){
-if(activeSemester!==semester)throw new Error("Switch back to the semester where the change was made.");
+if(activeSemester!==semester)throw new Error(appMsg("undoSemester"));
 if(writes.some(function(entry){return BSDStore.getItem(entry.key)!==entry.after;})){
-throw new Error("Those records changed again. Review them in Routine or Assessments.");
+throw new Error(appMsg("undoChanged"));
 }
 storeAssistantEdits(writes,true);
 refreshAssistantEdits(changesUpdated?planner.changes:tools.getBackup().changes);
@@ -230,17 +152,6 @@ return core.ask("planner_form","date",{date:s});
 
 function dateCompare(a,b){
 if(a<b)return -1;if(a>b)return 1;return 0;
-}
-
-function el(tag,attrs,children){
-var e=document.createElement(tag);
-if(attrs)Object.keys(attrs).forEach(function(k){
-if(k==="textContent")e.textContent=attrs[k];
-else if(k==="className")e.className=attrs[k];
-else e.setAttribute(k,attrs[k]);
-});
-if(children)children.forEach(function(c){if(c)e.appendChild(c);});
-return e;
 }
 
 /* ── Course Helpers ── */
@@ -259,18 +170,10 @@ return true;
 
 /* ── Populate Course Selects ── */
 function populateCourseSelects(){
-var allCourses=getActiveCourses();
-
-// Main course selects (routine form, event form, mark form)
+var options=appAsk("courseOptions",{courses:getActiveCourses()});
 var mainSelects=document.querySelectorAll("select[name=course]");
 mainSelects.forEach(function(sel){
-while(sel.options.length>0)sel.remove(0);
-allCourses.forEach(function(c){
-var opt=document.createElement("option");
-opt.value=c.code;
-opt.textContent=c.code+" — "+c.name;
-sel.appendChild(opt);
-});
+view.replace(sel,options,function(){});
 });
 }
 
@@ -278,15 +181,12 @@ sel.appendChild(opt);
 function populateSemesterSelect(){
 var sel=document.getElementById("semester-select");
 if(!sel)return;
-while(sel.options.length>0)sel.remove(0);
-SEM_ORDER.forEach(function(id){
-var sem=SEMESTERS[id];
-var opt=document.createElement("option");
-opt.value=id;
-opt.textContent=sem.label+" — "+sem.title;
-if(id===activeSemester)opt.selected=true;
-sel.appendChild(opt);
+var data=appAsk("semesterOptions",{
+active:activeSemester,
+semesters:SEM_ORDER.map(function(id){return{id:id,label:SEMESTERS[id].label,title:SEMESTERS[id].title};})
 });
+view.replace(sel,data.options,function(){});
+sel.value=data.value;
 updateHeaderSubtitle();
 if(!sel.dataset.bound){
 sel.dataset.bound="1";
@@ -298,9 +198,7 @@ function updateHeaderSubtitle(){
 var sub=document.getElementById("header-subtitle");
 if(!sub)return;
 var sem=SEMESTERS[activeSemester];
-if(sem){
-sub.textContent="BUET EEE · "+sem.label;
-}
+if(sem)sub.textContent=appMsg("header",{name:sem.label});
 }
 
 /* ── Switch Semester ── */
@@ -323,7 +221,7 @@ renderEvents(true);
 renderMarks(true);
 updateMarkTotals();
 renderOverview();
-setStatus("Switched to "+SEMESTERS[semId].label);
+setStatus(appMsg("switched",{name:SEMESTERS[semId].label}));
 }
 
 /* ── Navigation ── */
@@ -358,7 +256,7 @@ document.querySelectorAll(".view").forEach(function(v){v.classList.remove("activ
 if(target)target.classList.add("active");
 syncAcademicsSubnav(view);
 if(view==="overview")renderOverview();
-if(view==="routine")renderRoutine();
+if(view==="routine")selectRoutineTab("week");
 if(view==="assessments")renderAssessHead();
 document.dispatchEvent(new CustomEvent("planner:view",{detail:view}));
 return true;
@@ -375,19 +273,27 @@ syncAcademicsSubnav(activeViewId());
 
 /* ── Routine ── */
 function addRoutineEntry(entry){
+if(entry.extra){
 if(!saveRoutine(routine.concat(entry),[]))return false;
+}else{
+var batch=core.records(core.routine_batch,{routine:routine,replace:false,ids:[uid()],items:[entry]});
+if(!batch||!batch.added){
+document.getElementById("routine-add-error").textContent=appMsg(batch?"duplicateClass":"routineReadError");
+return false;
+}
+if(!saveRoutine(batch.next,batch.removed))return false;
+}
 renderRoutine();
 renderOverview();
-setStatus("Extra class added.");
+setStatus(appMsg("classAdded"));
 return true;
 }
 
-function saveRoutine(next,removed){
+function saveRoutine(next,removed,revisedChanges){
 var planner=tools.getBackup(),lists={routine:next};
-var keep=core.records(core.retain_indices,{field:"changes",items:planner.changes,sem:activeSemester,ids:removed});
-if(!keep)return false;
-var changes=keep.map(function(index){return planner.changes[index];});
-if(changes.length!==planner.changes.length)lists.planner=Object.assign({},planner,{changes:changes});
+var changes=revisedChanges||tools.discardOccurrences(activeSemester,removed,planner.changes);
+if(!changes)return false;
+if(revisedChanges||changes.length!==planner.changes.length)lists.planner=Object.assign({},planner,{changes:changes});
 if(!saveTogether(lists))return false;
 routine=next;
 if(lists.planner)tools.adoptAssistantChanges(changes);
@@ -397,42 +303,50 @@ return true;
 function importRoutineEntriesBatch(items,replaceExisting){
 if(!Array.isArray(items))return 0;
 var batch=core.records(core.routine_batch,{routine:routine,replace:!!replaceExisting,ids:items.map(uid),
-items:items.map(function(item){return{course:item.course,day:parseInt(item.day,10),start:item.start,end:item.end,place:item.place||""};})});
+items:items.map(function(item){return{course:item.course,day:parseInt(item.day,10),start:item.start,end:item.end,place:item.place||"",teacher:item.teacher||""};})});
 if(!batch)return null;
 var next=batch.next,removed=batch.removed,added=batch.added;
 if(!saveRoutine(next,removed))return null;
 renderRoutine();
 renderOverview();
-setStatus("Added "+added+" routine entr"+(added===1?"y":"ies")+".");
+setStatus(appMsg("importedRoutine",{count:added}));
 return added;
 }
 
-function removeRoutineEntry(id){
-var target=routine.find(function(r){return r.id===id;});
-if(!target||!confirm("Permanently remove "+target.course+" from the routine?"))return;
-if(!saveRoutine(routine.filter(function(r){return r.id!==id;}),[id]))return false;
-renderRoutine();
-renderOverview();
-setStatus("Class removed.");
-return true;
+function showClassPanel(entry,button){
+var panel=document.getElementById("routine-panel");
+var base=routine.find(function(item){return item.id===entry.id;});
+if(!base)return;
+var state=appAsk("occurrenceDialog",{entry:entry,base:base,routine:routine});
+document.getElementById("routine-panel-title").textContent=state.title;
+document.getElementById("routine-panel-detail").textContent=state.detail;
+view.draw(document.getElementById("routine-actions"),state.actions,function(action){
+panel.hidePopover();
+var op=action[0];
+if(op==="move"||op==="series")return editRoutineOccurrence(entry,op);
+if(op==="delete"){
+if(!confirm(appMsg("confirmRemoveRoutine",{course:entry.course})))return;
+if(!saveRoutine(routine.filter(function(row){return !state.ids.includes(row.id);}),state.ids))return;
+setStatus(appMsg("routineRemoved"));
+}else{
+var fields=op==="restore"?null:core.ask("planner_form","cancel",{});
+if(!tools.saveOccurrence(activeSemester,base.id,entry.originalDate,fields))return;
+setStatus(appMsg(op==="cancel"?"occurrenceCancelled":"timetableUpdated"));
 }
-
-function syncOccurrenceFields(){
-var form=document.getElementById("routine-occurrence-form");
-var operation=form.elements.operation.value;
-var base=routine.find(function(entry){return entry.id===editingOccurrence.id;});
-var moving=operation==="move";
-var cancelling=operation==="cancel";
-document.getElementById("routine-move-fields").hidden=cancelling;
-document.getElementById("routine-move-fields").disabled=cancelling;
-document.getElementById("routine-move-date").hidden=!moving;
-form.elements.date.disabled=!moving;
-if(operation==="series"&&base){
-form.elements.start.value=base.start;
-form.elements.end.value=base.end;
-form.elements.place.value=base.place;
+document.dispatchEvent(new Event("planner:routine-changed"));
+});
+var rect=button.getBoundingClientRect();
+panel.showPopover({source:button});
+panel.style.left=Math.max(8,Math.min(rect.left,innerWidth-panel.offsetWidth-8))+"px";
+panel.style.top=Math.max(8,rect.bottom+panel.offsetHeight+12<=innerHeight?rect.bottom+4:rect.top-panel.offsetHeight-4)+"px";
+button.classList.add("is-open");
+panel.onbeforetoggle=function(event){
+if(event.newState==="closed"){
+button.classList.remove("is-open");
+if(panel.contains(document.activeElement))button.focus({preventScroll:true});
 }
-document.getElementById("routine-dialog-error").textContent="";
+};
+panel.querySelector("button").focus({preventScroll:true});
 }
 
 function editRoutineOccurrence(entry, operation){
@@ -440,30 +354,40 @@ editingOccurrence=entry;
 var dialog=document.getElementById("routine-occurrence");
 var form=document.getElementById("routine-occurrence-form");
 var base=routine.find(function(item){return item.id===entry.id;});
-var date=entry.originalDate;
-var oneTime=!!base.date;
-var series=form.elements.operation.querySelector('[value="series"]');
-series.disabled=oneTime;
-series.hidden=oneTime;
+var state=appAsk("occurrenceDialog",{base:base,entry:entry,operation:operation});
 form.elements.operation.value=operation;
+document.getElementById("routine-move-date").hidden=state.hideDate;
+form.elements.date.disabled=state.hideDate;
 form.elements.date.value=entry.date;
-form.elements.start.value=entry.start;
-form.elements.end.value=entry.end;
-form.elements.place.value=entry.place||"";
-document.getElementById("routine-dialog-title").textContent=entry.course+" · "+tools.dateLabel(date);
-document.getElementById("routine-dialog-detail").textContent=base.start+"–"+base.end+(base.place?" · "+base.place:"");
-syncOccurrenceFields();
+var source=state.hideDate?base:entry;
+["start","end","place","teacher"].forEach(function(key){form.elements[key].value=source[key]||"";});
+document.getElementById("routine-dialog-title").textContent=state.title;
+document.getElementById("routine-dialog-detail").textContent=state.detail;
+document.getElementById("routine-dialog-error").textContent="";
 dialog.showModal();
 }
 
 function initRoutineChanges(){
 var dialog=document.getElementById("routine-occurrence");
 var form=document.getElementById("routine-occurrence-form");
-form.elements.operation.addEventListener("change",syncOccurrenceFields);
 document.getElementById("routine-dialog-close").addEventListener("click",function(){dialog.close();});
-document.getElementById("routine-remove-series").addEventListener("click",function(){
-var id=editingOccurrence.id;
-if(removeRoutineEntry(id))dialog.close();
+var tabs=document.querySelectorAll("[data-routine-tab]");
+tabs.forEach(function(tab){
+tab.addEventListener("click",function(){selectRoutineTab(tab.dataset.routineTab);});
+tab.addEventListener("keydown",function(event){
+var index={Home:0,End:1,ArrowLeft:tab===tabs[0]?1:0,ArrowRight:tab===tabs[0]?1:0}[event.key];
+if(index===undefined)return;
+event.preventDefault();
+tabs[index].focus();
+tabs[index].click();
+});
+});
+var picture=document.getElementById("routine-picture");
+picture.addEventListener("click",function(){
+var card=document.getElementById("routine-scan-card");
+card.hidden=!card.hidden;
+picture.setAttribute("aria-expanded",String(!card.hidden));
+if(!card.hidden)document.getElementById("scan-choose-btn").focus();
 });
 document.getElementById("week-prev").addEventListener("click",function(){
 turnToWeek(tools.shiftDate(viewingWeek||tools.weekStart(todayStr()),-7));
@@ -475,7 +399,9 @@ document.getElementById("week-current").addEventListener("click",function(){
 turnToWeek(undefined);
 });
 document.getElementById("routine-add-open").addEventListener("click",function(){openAddClass();});
-document.getElementById("routine-dates-open").addEventListener("click",function(){window.TermCalendar.openClasses(activeSemester);});
+document.getElementById("routine-form").addEventListener("change",function(event){
+if(event.target.name==="frequency")syncFrequency(this);
+});
 document.getElementById("routine-add-close").addEventListener("click",function(){
 document.getElementById("routine-add").close();
 });
@@ -485,20 +411,21 @@ var operation=form.elements.operation.value;
 var base=routine.find(function(item){return item.id===editingOccurrence.id;});
 if(!base)return;
 var fields={date:form.elements.date.value,start:form.elements.start.value,
-end:form.elements.end.value,place:form.elements.place.value.trim()};
+end:form.elements.end.value,place:form.elements.place.value.trim(),teacher:form.elements.teacher.value.trim()};
 var changes=core.ask("planner_form",operation,{fields:fields});
 if(!changes||changes.problem){
-document.getElementById("routine-dialog-error").textContent=changes?.problem||"Could not read this class.";
+document.getElementById("routine-dialog-error").textContent=changes?.problem||appMsg("routineReadError");
 return;
 }
 if(operation==="series"){
-if(!saveRoutine(routine.map(function(r){
-return r===base?Object.assign({},r,changes):r;
-}),[]))return;
+var revised=core.ask("planner_form","future",{fields:changes,sem:activeSemester,base:base,
+cut:editingOccurrence.originalDate,id:uid(),routine:routine,changes:tools.getBackup().changes});
+if(!revised){document.getElementById("routine-dialog-error").textContent=appMsg("futureError");return;}
+if(!saveRoutine(revised.routine,[],revised.changes))return;
 }else if(!tools.saveOccurrence(activeSemester,base.id,editingOccurrence.originalDate,changes))return;
 dialog.close();
 document.dispatchEvent(new Event("planner:routine-changed"));
-setStatus(operation==="cancel"?"Class occurrence cancelled.":"Timetable updated.");
+setStatus(appMsg("timetableUpdated"));
 });
 document.addEventListener("planner:routine-changed",function(){
 renderRoutine();
@@ -506,14 +433,23 @@ renderOverview();
 });
 }
 
-// Prefills the extra class form from the slot that was pressed.
+function syncFrequency(form){
+var once=form.elements.frequency.value==="extra";
+form.elements.day.disabled=form.elements.day.parentElement.hidden=once;
+form.elements.date.disabled=form.elements.date.parentElement.hidden=!once;
+}
+
 function openAddClass(date,hour){
 var start=viewingWeek||tools.weekStart(todayStr());
 var form=document.getElementById("routine-form");
-form.elements.date.value=date||(start===tools.weekStart(todayStr())?todayStr():start);
-form.elements.start.value=hour===undefined?"":String(hour).padStart(2,"0")+":00";
-form.elements.end.value=hour===undefined?"":String(hour).padStart(2,"0")+":50";
-document.getElementById("routine-add-error").textContent="";
+var state=appAsk("addClassDialog",{date:date||"",start:start,thisWeek:tools.weekStart(todayStr()),today:todayStr(),hour:hour===undefined?null:hour});
+form.elements.frequency.value="weekly";
+form.elements.day.value=state.day;
+syncFrequency(form);
+form.elements.date.value=state.date;
+form.elements.start.value=state.start;
+form.elements.end.value=state.end;
+document.getElementById("routine-add-error").textContent=state.error;
 document.getElementById("routine-add").showModal();
 }
 
@@ -552,130 +488,70 @@ next:next&&{on:next.on,course:next.entry.course,start:next.entry.start,day:next.
 function renderRoutineGrid(){
 var gridContainer=document.getElementById("routine-grid");
 if(!gridContainer)return;
-gridContainer.textContent="";
 
-var start=viewingWeek||tools.weekStart(todayStr());
+var today=todayStr();
+var start=viewingWeek||tools.weekStart(today);
 var end=tools.shiftDate(start,6);
 var days=Array.from({length:7},function(_,i){return tools.shiftDate(start,i);});
 var entries=days.flatMap(function(date){return tools.occurrenceList(routine,activeSemester,date);});
-document.getElementById("routine-week").textContent=tools.dateLabel(start)+" – "+tools.dateLabel(end);
-document.getElementById("routine-week").append(el("small",{textContent:window.TermCalendar?.weekNote(activeSemester,start)||""}));
+var clock=new Date();
+var next=start===tools.weekStart(today)&&tools.classNow(entries,today,String(clock.getHours()).padStart(2,"0")+":"+String(clock.getMinutes()).padStart(2,"0"));
+var span=core.records(core.routine_span,entries);
+var drawn=appAsk("routineGrid",{
+start:start,end:end,today:today,days:days,entries:entries,span:span,
+hasRoutine:routine.length>0,
+courses:getActiveCourses(),
+weekNote:window.TermCalendar?.weekNote(activeSemester,start)||"",
+nextIndex:next?entries.indexOf(next.entry):null
+});
+view.draw(document.getElementById("routine-week"),drawn.week,function(){});
 tools.renderChanges(plannerSnapshot(),start);
 gridContainer.classList.remove("is-turning");
-var clock=new Date();
-document.getElementById("scan-choose-btn").classList.toggle("daily-main",!routine.length);
-var next=start===tools.weekStart(todayStr())&&tools.classNow(entries,todayStr(),String(clock.getHours()).padStart(2,"0")+":"+String(clock.getMinutes()).padStart(2,"0"));
+document.getElementById("scan-choose-btn").classList.toggle("daily-main",drawn.dailyMain);
 document.getElementById("routine-fact").textContent=routineHeadline(entries,start,next);
-if(!routine.length)gridContainer.appendChild(el("p",{className:"empty-msg",textContent:"Add a screenshot of your routine below, or press a slot to add one class."}));
-
-// Hours to draw and the classes that clash
-var span=core.records(core.routine_span,entries);
-var minHour=span.first,maxHour=span.last;
-var overlaps=new Set(span.overlaps);
-
-// Build table
-var table=document.createElement("table");
-table.className="timetable-grid";
-table.style.setProperty("--hours",maxHour-minHour);
-
-// Header row
-var thead=document.createElement("thead");
-var headerRow=document.createElement("tr");
-headerRow.appendChild(el("th",{textContent:"Day"}));
-for(var h=minHour;h<maxHour;h++){
-var label=String(h).padStart(2,"0")+":00";
-headerRow.appendChild(el("th",{textContent:label}));
-}
-thead.appendChild(headerRow);
-table.appendChild(thead);
-
-// Body
-var tbody=document.createElement("tbody");
-days.forEach(function(date){
-var row=document.createElement("tr");
-if(date===todayStr())row.className="is-today";
-var dayAdd=el("button",{type:"button",className:"tt-day-add",textContent:tools.dateLabel(date),"aria-label":tools.dateLabel(date)+", add a class"});
-dayAdd.addEventListener("click",function(){openAddClass(date);});
-row.appendChild(el("td",{className:"tt-day-label"},[dayAdd]));
-
-for(var h=minHour;h<maxHour;h++){
-var block=span.blocks.find(function(b){return b.date===date&&b.hour===h;});
-if(!block){
-// Mouse and touch shortcut; keyboards use the day's own button.
-var slot=el("button",{type:"button",className:"tt-slot",tabindex:"-1",textContent:"+","aria-label":"Add a class, "+tools.dateLabel(date)+" at "+String(h).padStart(2,"0")+":00"});
-slot.addEventListener("click",openAddClass.bind(null,date,h));
-row.appendChild(el("td",{className:"tt-empty"},[slot]));
-continue;
-}
-h+=block.span-1;
-var cell=document.createElement("td");
-if(block.span>1)cell.colSpan=block.span;
-
-block.rows.map(function(i){return entries[i];}).forEach(function(r){
-var block=el("div",{className:"tt-block"});
-if(!isTheoryCourse(r.course)){
-block.classList.add("is-lab");
-}else{
-block.classList.add("is-theory");
-}
-if(r.extra)block.classList.add("is-extra");
-if(overlaps.has(r.id))block.classList.add("is-overlap");
-if(next&&next.entry===r)block.classList.add("is-next");
-
-var delBtn=el("button",{type:"button",className:"tt-block-del",textContent:"×"});
-delBtn.title="Cancel this occurrence";
-delBtn.setAttribute("aria-label","Cancel "+r.course+" on "+tools.dateLabel(date));
-delBtn.addEventListener("click",function(ev){
-ev.stopPropagation();
-editRoutineOccurrence(r,"cancel");
+document.getElementById("routine-scan-card").hidden=!drawn.dailyMain;
+document.getElementById("routine-picture").hidden=drawn.dailyMain;
+document.getElementById("routine-picture").setAttribute("aria-expanded",String(drawn.dailyMain));
+view.replace(gridContainer,drawn.grid,function(action,event){
+if(action[0]==="add")openAddClass(action[1],action[2]===""?undefined:Number(action[2]));
+else if(action[0]==="edit")showClassPanel(entries[Number(action[1])],event.target.closest("button"));
 });
-block.appendChild(delBtn);
-
-var open=el("button",{type:"button",className:"tt-entry-open",textContent:r.course});
-open.addEventListener("click",function(ev){ev.stopPropagation();editRoutineOccurrence(r,"move");});
-block.appendChild(open);
-if(r.moved)block.appendChild(el("span",{className:"tt-extra-pill",textContent:"Moved"}));
-if(r.extra){
-block.appendChild(el("span",{className:"tt-extra-pill",textContent:"Extra"}));
-}
-block.appendChild(el("span",{className:"tt-time",textContent:r.start+"–"+r.end}));
-if(r.place)block.appendChild(el("span",{className:"tt-place",textContent:r.place}));
-block.title="Change this class occurrence";
-block.style.cursor="pointer";
-block.addEventListener("click",function(){editRoutineOccurrence(r,"move");});
-cell.appendChild(block);
-});
-row.appendChild(cell);
 }
 
-tbody.appendChild(row);
+function selectRoutineTab(name){
+document.querySelectorAll("[data-routine-tab]").forEach(function(tab){
+var active=tab.dataset.routineTab===name;
+tab.setAttribute("aria-selected",String(active));
+tab.tabIndex=active?0:-1;
+document.getElementById(tab.getAttribute("aria-controls")).hidden=!active;
 });
-table.appendChild(tbody);
-gridContainer.appendChild(table);
+renderRoutine();
 }
 
 function renderRoutine(){
-renderRoutineGrid();
+if(document.getElementById("routine-dates-tab")?.getAttribute("aria-selected")==="true"){
+document.getElementById("routine-fact").textContent=window.TermCalendar.render(activeSemester,SEMESTERS[activeSemester].label,todayStr());
+}else renderRoutineGrid();
 }
 
 /* ── Events / Assessments ── */
 function addEvent(course,type,title,date,time,place){
-if(!validateDateStr(date)){setStatus("Invalid date. Use YYYY-MM-DD.");return false;}
+if(!validateDateStr(date)){setStatus(appMsg("invalidDate"));return false;}
 var next=events.concat({id:uid(),course:course,type:type,title:title,date:date,time:time||"",place:place||""});
 if(!saveTogether({events:next}))return false;
 events=next;
 renderEvents();
 renderOverview();
-setStatus("Assessment added.");
+setStatus(appMsg("eventAdded"));
 return true;
 }
 
 function removeEvent(id){
-if(!confirm("Remove this assessment?"))return;
+if(!confirm(appMsg("confirmRemoveEvent")))return;
 if(!saveRecord("events",events.find(function(e){return e.id===id;}),null))return;
 renderEvents();
 renderOverview();
-setStatus("Assessment removed.");
+setStatus(appMsg("eventRemoved"));
 }
 
 // A list edit also changes the row that owns this slot, if it still exists.
@@ -711,51 +587,52 @@ var editingRecord;
 function openRecordEdit(kind,id,title,values){
 var form=document.getElementById("record-edit-form");
 editingRecord={kind:kind,id:id};
-["event","mark"].forEach(function(k){
-var fields=document.getElementById("record-edit-"+k);
-fields.hidden=fields.disabled=k!==kind;
-});
+var state=appAsk("recordEdit",{kind:kind,title:title,time:values.time||""});
+var evFields=document.getElementById("record-edit-event");
+var mkFields=document.getElementById("record-edit-mark");
+evFields.hidden=evFields.disabled=state.hideEvent;
+mkFields.hidden=mkFields.disabled=state.hideMark;
 // An older time that is not HH:MM stays visible as text instead of being blanked.
-form.elements.time.type=!values.time||/^([01]\d|2[0-3]):[0-5]\d$/.test(values.time)?"time":"text";
+form.elements.time.type=state.timeType;
 Object.keys(values).forEach(function(k){form.elements[k].value=values[k];});
-document.getElementById("record-edit-title").textContent=title;
-document.getElementById("record-edit-error").textContent="";
+document.getElementById("record-edit-title").textContent=state.title;
+document.getElementById("record-edit-error").textContent=state.error;
 document.getElementById("record-edit").showModal();
 }
 
 function editEvent(id){
 var ev=events.find(function(e){return e.id===id;});
-if(ev)openRecordEdit("event",id,"Edit "+ev.course+" assessment",{title:ev.title,date:ev.date,time:ev.time||"",place:ev.place||""});
+if(ev)openRecordEdit("event",id,appMsg("editEventTitle",{course:ev.course}),{title:ev.title,date:ev.date,time:ev.time||"",place:ev.place||""});
 }
 
 function editMark(id){
 var mk=marks.find(function(m){return m.id===id;});
-if(mk)openRecordEdit("mark",id,"Edit "+mk.course+" "+mk.title,{earned:mk.earned,total:mk.total});
+if(mk)openRecordEdit("mark",id,appMsg("editMarkTitle",{course:mk.course,name:mk.title}),{earned:mk.earned,total:mk.total});
 }
 
 // Returns the problem to show, or "" when saved.
 function updateEvent(id,fields){
 var ev=events.find(function(e){return e.id===id;});
-if(!ev)return "This assessment is no longer in the planner.";
-if(!validateDateStr(fields.date))return "Invalid date.";
-if(!saveRecord("events",ev,fields))return "Could not save this date. Check storage or reload the page.";
+if(!ev)return appMsg("eventMissing");
+if(!validateDateStr(fields.date))return appMsg("invalidDateShort");
+if(!saveRecord("events",ev,fields))return appMsg("eventSaveError");
 renderEvents();
 renderOverview();
-setStatus("Assessment updated.");
+setStatus(appMsg("eventUpdated"));
 return "";
 }
 
 function updateMark(id,earned,total){
 var mk=marks.find(function(m){return m.id===id;});
-if(!mk)return "This mark is no longer in the planner.";
+if(!mk)return appMsg("markMissing");
 var eN=parseFloat(earned),tN=parseFloat(total);
 var problem=core.records(core.mark_problem,{earned:eN,total:tN});
 if(problem)return problem;
-if(!saveRecord("marks",mk,{earned:eN,total:tN}))return "Could not save this mark. Check storage or reload the page.";
+if(!saveRecord("marks",mk,{earned:eN,total:tN}))return appMsg("markSaveError");
 renderMarks();
 renderOverview();
 updateMarkTotals();
-setStatus("Mark updated.");
+setStatus(appMsg("markUpdated"));
 return "";
 }
 
@@ -776,34 +653,10 @@ else dialog.close();
 function renderEvents(skipTracker){
 var container=document.getElementById("event-list");
 if(!container)return;
-container.textContent="";
-if(events.length===0){
-container.appendChild(el("p",{className:"empty-msg",textContent:"No assessments yet."}));
-if(!skipTracker)renderAssessmentTracker();
-return;
-}
-var today=todayStr();
-var sorted=events.slice().sort(function(a,b){return dateCompare(a.date,b.date);});
-sorted.forEach(function(ev){
-var info=el("div",{className:"info"});
-var badgeClass="badge-"+ev.type;
-var typeLabel={ct:"CT",lab:"Lab",assignment:"Assignment",exam:"Exam",other:"Other"}[ev.type]||ev.type;
-info.appendChild(el("span",{className:"badge "+badgeClass,textContent:typeLabel}));
-info.appendChild(document.createTextNode(ev.course+" — "+ev.title));
-info.appendChild(document.createElement("br"));
-var dateSpan=el("span");
-dateSpan.textContent=ev.date+(ev.time?" "+ev.time:"")+(ev.place?" @ "+ev.place:"");
-if(ev.date>today)dateSpan.classList.add("upcoming");
-else if(ev.date<today)dateSpan.classList.add("overdue");
-info.appendChild(dateSpan);
-var actions=el("div",{className:"actions"});
-var editBtn=el("button",{textContent:"Edit"});
-editBtn.addEventListener("click",function(){editEvent(ev.id);});
-var delBtn=el("button",{className:"del",textContent:"Remove"});
-delBtn.addEventListener("click",function(){removeEvent(ev.id);});
-actions.appendChild(editBtn);
-actions.appendChild(delBtn);
-container.appendChild(el("div",{className:"list-item","data-event":ev.id},[info,actions]));
+var nodes=appAsk("events",{events:events,today:todayStr()});
+view.draw(container,nodes,function(action){
+if(action[0]==="edit")editEvent(action[1]);
+else if(action[0]==="remove")removeEvent(action[1]);
 });
 if(!skipTracker)renderAssessmentTracker();
 }
@@ -814,50 +667,33 @@ var earnedNum=parseFloat(earned);
 var totalNum=parseFloat(total);
 var problem=core.records(core.mark_problem,{earned:earnedNum,total:totalNum});
 if(problem){setStatus(problem);return false;}
-if(!validateDateStr(date)){setStatus("Invalid date. Use YYYY-MM-DD.");return false;}
+if(!validateDateStr(date)){setStatus(appMsg("invalidDate"));return false;}
 var next=marks.concat({id:uid(),course:course,title:title,earned:earnedNum,total:totalNum,date:date});
 if(!saveTogether({marks:next}))return false;
 marks=next;
 renderMarks();
 renderOverview();
 updateMarkTotals();
-setStatus("Mark added.");
+setStatus(appMsg("markAdded"));
 return true;
 }
 
 function removeMark(id){
-if(!confirm("Remove this mark?"))return;
+if(!confirm(appMsg("confirmRemoveMark")))return;
 if(!saveRecord("marks",marks.find(function(m){return m.id===id;}),null))return;
 renderMarks();
 renderOverview();
 updateMarkTotals();
-setStatus("Mark removed.");
+setStatus(appMsg("markRemoved"));
 }
 
 function renderMarks(skipTracker){
 var container=document.getElementById("mark-list");
 if(!container)return;
-container.textContent="";
-if(marks.length===0){
-container.appendChild(el("p",{className:"empty-msg",textContent:"No marks recorded yet."}));
-if(!skipTracker)renderAssessmentTracker();
-return;
-}
-var sorted=marks.slice().sort(function(a,b){return dateCompare(b.date,a.date);});
-sorted.forEach(function(mk){
-var info=el("div",{className:"info"});
-info.appendChild(el("strong",{textContent:mk.course+" — "+mk.title}));
-info.appendChild(document.createElement("br"));
-var pct=(mk.total>0)?((mk.earned/mk.total)*100).toFixed(1):"N/A";
-info.appendChild(document.createTextNode(mk.date+" | "+mk.earned+"/"+mk.total+" ("+pct+"%)"));
-var actions=el("div",{className:"actions"});
-var editBtn=el("button",{textContent:"Edit"});
-editBtn.addEventListener("click",function(){editMark(mk.id);});
-var delBtn=el("button",{className:"del",textContent:"Remove"});
-delBtn.addEventListener("click",function(){removeMark(mk.id);});
-actions.appendChild(editBtn);
-actions.appendChild(delBtn);
-container.appendChild(el("div",{className:"list-item"},[info,actions]));
+var nodes=appAsk("marks",{marks:marks});
+view.draw(container,nodes,function(action){
+if(action[0]==="edit")editMark(action[1]);
+else if(action[0]==="remove")removeMark(action[1]);
 });
 if(!skipTracker)renderAssessmentTracker();
 }
@@ -878,7 +714,7 @@ return total?total.pill:"No marks yet";
 // Puts one test, assignment or lab slot's row into a list. Null when the numbers are invalid.
 function withSlot(list,args){
 var edit=core.records(core.slot_change,{rows:list,args:Object.assign({id:uid(),today:todayStr()},args)});
-if(!edit||edit.error){setStatus(edit?edit.error:"Could not read the saved records.");return null;}
+if(!edit||edit.error){setStatus(edit?edit.error:appMsg("slotReadError"));return null;}
 if(edit.at===null)return edit.row?list.concat(edit.row):list.slice();
 return edit.row?list.map(function(r,i){return i===edit.at?edit.row:r;}):list.filter(function(r,i){return i!==edit.at;});
 }
@@ -970,7 +806,7 @@ renderEvents(true);
 renderOverview();
 }
 renderAssessmentTracker();
-setStatus("Added "+item.title+" for "+courseCode+".");
+setStatus(appMsg("asgnAdded",{name:item.title,course:courseCode}));
 return item;
 }
 
@@ -987,7 +823,7 @@ renderMarks(true);
 updateMarkTotals();
 renderOverview();
 renderAssessmentTracker();
-setStatus("Assignment removed.");
+setStatus(appMsg("asgnRemoved"));
 }
 
 /* What is due, then one row per course. Runs after every change, so it never rebuilds the inputs. */
@@ -1014,47 +850,36 @@ if(!fact)return;
 var today=todayStr(),queue=tools.assessmentQueue(plannerSnapshot(),today);
 var head=core.records(core.assessment_head,{today:today,queue:queue});
 var lead=head.lead&&queue[head.lead.list][head.lead.at];
-var when=document.getElementById("assess-when");
-var list=document.getElementById("assess-queue");
-var more=document.getElementById("assess-more");
-when.textContent="";
-list.textContent="";
-fact.textContent=head.fact;
-if(lead){
-when.appendChild(el("span",{textContent:[tools.dateLabel(lead.date),lead.time,lead.place].filter(Boolean).join(", ")}));
-var go=el("button",{type:"button",className:"marks-action",textContent:"Open "+lead.course});
-go.addEventListener("click",function(){openAssessment(lead);});
-when.appendChild(go);
-}else{
-when.appendChild(el("span",{textContent:"When a test is announced, open its course below and type the date."}));
-}
-var rows=head.rows;
-rows.slice(0,queueAll?rows.length:5).forEach(function(row){
-var ev=queue[row.list][row.at];
-var btn=el("button",{type:"button",className:row.list==="late"?"is-late":""},[
-el("span",{className:"queue-when",textContent:row.when}),
-el("strong",{textContent:ev.course+" "+ev.title}),
-el("span",{className:"queue-info",textContent:[tools.dateLabel(ev.date),ev.time,ev.place].filter(Boolean).join(", ")})]);
-btn.addEventListener("click",function(){openAssessment(ev);});
-list.appendChild(el("li",null,[btn]));
-});
-list.hidden=!rows.length;
-more.hidden=rows.length<=5;
-more.textContent=queueAll?"Show fewer":"Show all "+rows.length;
-more.setAttribute("aria-expanded",String(queueAll));
-
-document.querySelectorAll(".course-assess-card").forEach(function(card){
+var rows=head.rows.map(function(row){return{list:row.list,when:row.when,ev:queue[row.list][row.at]};});
+var cardNodes=Array.from(document.querySelectorAll(".course-assess-card"));
+var cardInputs=cardNodes.map(function(card){
 var code=card.dataset.course;
-card.querySelector(".assess-rollup-pill").textContent=getCourseRollupText(code);
-card.querySelectorAll("[data-pip]").forEach(function(pip){
-var mk=marks.find(function(m){return m.slotKey===pip.dataset.pip;});
-pip.classList.toggle("is-marked",!!mk);
-pip.style.setProperty("--v",mk?mk.earned/mk.total:0);
-});
 var sum=window.Sessional&&window.Sessional.attendanceSummary(activeSemester,code);
+return{code:code,pill:getCourseRollupText(code),pct:sum&&sum.pct!==null?sum.pct:null,level:sum?sum.level:"none",
+pipKeys:Array.from(card.querySelectorAll("[data-pip]"),function(pip){return pip.dataset.pip;})};
+});
+var drawn=appAsk("assessHead",{head:head,lead:lead||null,rows:rows,queueAll:queueAll,marks:marks,cards:cardInputs});
+fact.textContent=drawn.fact;
+view.draw(document.getElementById("assess-when"),drawn.when,function(){if(lead)openAssessment(lead);});
+var list=document.getElementById("assess-queue");
+view.draw(list,drawn.queue,function(action){
+if(action[0]==="row")openAssessment(rows[Number(action[1])].ev);
+});
+list.hidden=drawn.hideQueue;
+var more=document.getElementById("assess-more");
+more.hidden=drawn.hideMore;
+more.textContent=drawn.moreText;
+more.setAttribute("aria-expanded",drawn.moreExpanded);
+cardNodes.forEach(function(card,i){
+var info=drawn.cards[i];
+card.querySelector(".assess-rollup-pill").textContent=info.pill;
+card.querySelectorAll("[data-pip]").forEach(function(pip,j){
+pip.classList.toggle("is-marked",info.pips[j].marked);
+pip.style.setProperty("--v",info.pips[j].v);
+});
 var att=card.querySelector(".course-att");
-att.textContent=sum&&sum.pct!==null?Math.round(sum.pct)+"% attended":"";
-att.dataset.level=sum?sum.level:"none";
+att.textContent=info.att;
+att.dataset.level=info.level;
 });
 }
 
@@ -1066,232 +891,78 @@ var opened=Array.from(grid.querySelectorAll(".course-assess-card[open]"),functio
 var FOCUSABLE="summary,button,input,select";
 var from=grid.contains(document.activeElement)&&document.activeElement.closest(".course-assess-card");
 var back=from?{course:from.dataset.course,at:Array.from(from.querySelectorAll(FOCUSABLE)).indexOf(document.activeElement)}:null;
-grid.textContent="";
-var courses=getActiveCourses();
-
-courses.forEach(function(course){
+var courses=getActiveCourses().map(function(course){
 var cfg=courseSlotConfig(course);
-var card=el("details",{className:"card course-assess-card"});
-card.setAttribute("data-course",course.code);
-card.open=opened.indexOf(course.code)>=0;
-// The Dashboard and search focus the row itself to show a course.
-card.addEventListener("focus",function(){card.open=true;});
-
-// Header
-var head=el("summary",{className:"course-assess-head"});
-var titleWrap=el("div");
-titleWrap.appendChild(el("div",{className:"course-assess-title",textContent:course.code}));
-titleWrap.appendChild(el("div",{className:"course-assess-sub",textContent:course.name}));
-
-var badges=el("div",{className:"course-assess-badges"});
-// One bar per test, filled to its score.
-var pips=el("span",{className:"course-pips"+(cfg.labCount?" is-lab":""),title:cfg.ctCount?cfg.ctCount+" class tests":cfg.labCount?cfg.labCount+" lab tests":""});
-for(var p=1;p<=cfg.ctCount+cfg.labCount;p++)pips.appendChild(el("i",{"data-pip":course.code+(cfg.ctCount?"::ct::":"::lab::")+p}));
-badges.appendChild(pips);
-badges.appendChild(el("span",{className:"course-att"}));
-var rollupPill=el("span",{className:"assess-rollup-pill",textContent:getCourseRollupText(course.code)});
-badges.appendChild(rollupPill);
-head.appendChild(titleWrap);
-head.appendChild(badges);
-card.appendChild(head);
-var body=el("div",{className:"course-assess-body"});
-var tests=el("div",{className:"assess-tests"});
-body.appendChild(tests);
-card.appendChild(body);
-
-// Helper to build pre-populated CT / Lab Test rows
-function buildSlotRow(slotType,indexNum,labelText){
-var sk=course.code+"::"+slotType+"::"+indexNum;
-var ev=events.find(function(e){return e.slotKey===sk;})||{};
-var mk=marks.find(function(m){return m.slotKey===sk;})||{};
-
-var row=el("div",{className:"assess-slot-row","data-slot":sk});
-row.appendChild(el("span",{className:"assess-slot-label",textContent:labelText}));
-
-var inpDate=document.createElement("input");
-inpDate.type="date";
-inpDate.value=ev.date||"";
-inpDate.title=labelText+" date";
-
-var inpTime=document.createElement("input");
-inpTime.type="time";
-inpTime.value=ev.time||"";
-inpTime.title=labelText+" time";
-
-var inpPlace=document.createElement("input");
-inpPlace.type="text";
-inpPlace.placeholder="Room";
-inpPlace.setAttribute("aria-label",labelText+" room");
-inpPlace.value=ev.place||"";
-
-var marksPair=el("div",{className:"assess-marks-pair"});
-var inpEarned=document.createElement("input");
-inpEarned.type="number";
-inpEarned.step="any";
-inpEarned.min="0";
-inpEarned.placeholder="Score";
-inpEarned.setAttribute("aria-label",labelText+" score");
-inpEarned.value=(mk.earned!==undefined)?String(mk.earned):"";
-
-var inpTotal=document.createElement("input");
-inpTotal.type="number";
-inpTotal.step="any";
-inpTotal.min="0.01";
-inpTotal.placeholder="20";
-inpTotal.setAttribute("aria-label",labelText+" out of");
-inpTotal.value=(mk.total!==undefined)?String(mk.total):"";
-
-marksPair.appendChild(inpEarned);
-marksPair.appendChild(el("span",{textContent:"/"}));
-marksPair.appendChild(inpTotal);
-
-function onScheduleChange(){
-if(!syncSlotEvent(sk,course.code,slotType,labelText,inpDate.value,inpTime.value,inpPlace.value))return;
-if(inpDate.value&&inpEarned.value!==""){
-syncSlotMark(sk,course.code,labelText,inpEarned.value,inpTotal.value,inpDate.value);
-}
-}
-function onMarkChange(){
-if(inpEarned.value!==""&&inpTotal.value===""){inpTotal.value="20";}
-if(syncSlotMark(sk,course.code,labelText,inpEarned.value,inpTotal.value,inpDate.value)){
-rollupPill.textContent=getCourseRollupText(course.code);
-setStatus(inpEarned.value!==""?(course.code+" "+labelText+" mark saved."):(course.code+" "+labelText+" mark cleared."));
-}
-}
-
-inpDate.addEventListener("change",onScheduleChange);
-inpTime.addEventListener("change",onScheduleChange);
-inpPlace.addEventListener("change",onScheduleChange);
-inpEarned.addEventListener("change",onMarkChange);
-inpTotal.addEventListener("change",onMarkChange);
-
-row.appendChild(inpDate);
-row.appendChild(inpTime);
-row.appendChild(inpPlace);
-row.appendChild(marksPair);
-return row;
-}
-
-for(var i=1;i<=cfg.ctCount;i++){
-tests.appendChild(buildSlotRow("ct",i,"CT "+i));
-}
-for(var j=1;j<=cfg.labCount;j++){
-tests.appendChild(buildSlotRow("lab",j,"Lab Test "+j));
-}
-if(cfg.ctCount===0&&cfg.labCount===0){
-tests.appendChild(el("div",{className:"scan-hint",textContent:cfg.isHum?"No lab tests required for Humanities sessional. Track assignments below.":"No CTs or lab tests configured; track assignments below."}));
-}
-
-if(cfg.ctCount){
-var plan=el("button",{type:"button",className:"assess-plan",textContent:"Best CTs and target"});
-plan.addEventListener("click",function(){
+return{code:course.code,name:course.name,cfg:cfg,pill:getCourseRollupText(course.code),open:opened.indexOf(course.code)>=0,raw:course};
+});
+var cards=appAsk("assessTracker",{courses:courses,events:events,marks:marks,assignments:assignments});
+view.replace(grid,cards,function(action,ev){
+var op=action[0],code=action[1];
+var target=ev.target;
+var card=target.closest(".course-assess-card");
+var rollupPill=card&&card.querySelector(".assess-rollup-pill");
+if(op==="plan"){
 var select=document.getElementById("grade-course"),panel=document.getElementById("grade-panel");
-select.value=course.code;
+select.value=code;
 select.dispatchEvent(new Event("change"));
 panel.open=true;
 panel.scrollIntoView({block:"start"});
 select.focus({preventScroll:true});
-});
-tests.appendChild(plan);
-}
-
-// Assignments section (available on every course)
-var asgnWrap=el("div",{className:"assess-asgn-wrap"});
-asgnWrap.appendChild(el("div",{className:"assess-asgn-heading",textContent:"Assignments"}));
-
-var courseAsgns=assignments.filter(function(a){return a.course===course.code;});
-courseAsgns.forEach(function(a){
-var sk=course.code+"::asgn::"+a.id;
-var aRow=el("div",{className:"assess-asgn-row"+(a.done?" is-done":""),"data-slot":sk});
-
-var chkDone=document.createElement("input");
-chkDone.type="checkbox";
-chkDone.checked=!!a.done;
-chkDone.title="Mark completed";
-
-var inpTitle=document.createElement("input");
-inpTitle.type="text";
-inpTitle.value=a.title;
-inpTitle.setAttribute("aria-label","Assignment title");
-
-var inpDue=document.createElement("input");
-inpDue.type="date";
-inpDue.value=a.date||"";
-inpDue.title=a.title+" due date";
-
-var mPair=el("div",{className:"assess-marks-pair"});
-var inpAE=document.createElement("input");
-inpAE.type="number";inpAE.step="any";inpAE.min="0";inpAE.placeholder="Score";
-inpAE.setAttribute("aria-label",a.title+" score");
-inpAE.value=a.earned!==""&&a.earned!==undefined?String(a.earned):"";
-var inpAT=document.createElement("input");
-inpAT.type="number";inpAT.step="any";inpAT.min="0.01";inpAT.placeholder="10";
-inpAT.setAttribute("aria-label",a.title+" out of");
-inpAT.value=a.total!==""&&a.total!==undefined?String(a.total):"";
-mPair.appendChild(inpAE);
-mPair.appendChild(el("span",{textContent:"/"}));
-mPair.appendChild(inpAT);
-
-var delBtn=el("button",{type:"button",className:"assess-asgn-del",textContent:"×"});
-delBtn.title="Remove assignment";
-
-chkDone.addEventListener("change",function(){
-if(!saveTogether({assignments:withAssignment(a,{done:chkDone.checked})})){
-chkDone.checked=!!a.done;
 return;
 }
-a.done=chkDone.checked;
+if(op==="slotEvent"||op==="slotMark"){
+var row=target.closest(".assess-slot-row");
+var inputs=row.querySelectorAll("input");
+var inpDate=inputs[0],inpTime=inputs[1],inpPlace=inputs[2],inpEarned=inputs[3],inpTotal=inputs[4];
+if(op==="slotEvent"){
+if(!syncSlotEvent(action[2],code,action[3],action[4],inpDate.value,inpTime.value,inpPlace.value))return;
+if(inpDate.value&&inpEarned.value!=="")syncSlotMark(action[2],code,action[4],inpEarned.value,inpTotal.value,inpDate.value);
+}else{
+if(inpEarned.value!==""&&inpTotal.value==="")inpTotal.value="20";
+if(syncSlotMark(action[2],code,action[3],inpEarned.value,inpTotal.value,inpDate.value)){
+if(rollupPill)rollupPill.textContent=getCourseRollupText(code);
+setStatus(appMsg(inpEarned.value!==""?"slotMarkSaved":"slotMarkCleared",{course:code,name:action[3]}));
+}
+}
+return;
+}
+if(op==="asgnAdd"||(op==="asgnKey"&&ev.key==="Enter")){
+if(op==="asgnKey")ev.preventDefault();
+var addRow=target.closest(".assess-asgn-add");
+var addInputs=addRow.querySelectorAll("input");
+addCourseAssignment(code,addInputs[0].value,addInputs[1].value);
+return;
+}
+var a=assignments.find(function(item){return item.id===action[2];});
+if(!a)return;
+if(op==="asgnDel"){removeCourseAssignment(a.id);return;}
+var aRow=target.closest(".assess-asgn-row");
+var aInputs=aRow.querySelectorAll("input");
+if(op==="asgnDone"){
+if(!saveTogether({assignments:withAssignment(a,{done:aInputs[0].checked})})){aInputs[0].checked=!!a.done;return;}
+a.done=aInputs[0].checked;
 aRow.classList.toggle("is-done",a.done);
 renderOverview();
-});
-function saveAsgnMeta(){
-saveAssignmentMeta(a.id,inpTitle.value,inpDue.value);
-}
-function saveAsgnMark(){
-if(saveAssignmentMark(a.id,inpAE.value,inpAT.value)){
-inpAT.value=a.total;
-rollupPill.textContent=getCourseRollupText(course.code);
+}else if(op==="asgnMeta"){
+saveAssignmentMeta(a.id,aInputs[1].value,aInputs[2].value);
+}else if(op==="asgnMark"){
+if(saveAssignmentMark(a.id,aInputs[3].value,aInputs[4].value)){
+aInputs[4].value=a.total;
+if(rollupPill)rollupPill.textContent=getCourseRollupText(code);
 }
 }
-inpTitle.addEventListener("change",saveAsgnMeta);
-inpDue.addEventListener("change",saveAsgnMeta);
-inpAE.addEventListener("change",saveAsgnMark);
-inpAT.addEventListener("change",saveAsgnMark);
-delBtn.addEventListener("click",function(){removeCourseAssignment(a.id);});
-
-aRow.appendChild(chkDone);
-aRow.appendChild(inpTitle);
-aRow.appendChild(inpDue);
-aRow.appendChild(mPair);
-aRow.appendChild(delBtn);
-asgnWrap.appendChild(aRow);
 });
-
-var addRow=el("div",{className:"assess-asgn-add"});
-var newTitle=document.createElement("input");
-newTitle.type="text";
-newTitle.placeholder="Assignment "+(courseAsgns.length+1)+" title (optional)";
-var newDue=document.createElement("input");
-newDue.type="date";
-newDue.title="Assignment due date";
-var addBtn=el("button",{type:"button",textContent:"+ Assignment"});
-addBtn.addEventListener("click",function(){
-addCourseAssignment(course.code,newTitle.value,newDue.value);
-});
-newTitle.addEventListener("keydown",function(ev){
-if(ev.key==="Enter"){ev.preventDefault();addCourseAssignment(course.code,newTitle.value,newDue.value);}
-});
-addRow.appendChild(newTitle);
-addRow.appendChild(newDue);
-addRow.appendChild(addBtn);
-asgnWrap.appendChild(addRow);
-
-body.appendChild(asgnWrap);
-if(window.Sessional)window.Sessional.renderCourse(body,sessionalHooks(course,cfg,rollupPill));
-grid.appendChild(card);
-if(back&&back.course===course.code){
+courses.forEach(function(info,i){
+var card=grid.children[i];
+if(!card)return;
+// The Dashboard and search focus the row itself to show a course.
+card.addEventListener("focus",function(){card.open=true;});
+var body=card.querySelector(".course-assess-body");
+var rollupPill=card.querySelector(".assess-rollup-pill");
+if(window.Sessional&&body)window.Sessional.renderCourse(body,sessionalHooks(info.raw,info.cfg,rollupPill));
+if(back&&back.course===info.code){
 var spots=card.querySelectorAll(FOCUSABLE);
-(spots[Math.min(back.at,spots.length-1)]||head).focus({preventScroll:true});
+(spots[Math.min(back.at,spots.length-1)]||card.querySelector("summary")).focus({preventScroll:true});
 }
 });
 renderAssessHead();
@@ -1319,10 +990,8 @@ setStatus:setStatus
 function updateMarkTotals(){
 var container=document.getElementById("mark-totals");
 if(!container)return;
-container.textContent="";
-core.records(core.mark_totals,marks).forEach(function(t){
-container.appendChild(el("div",{textContent:t.course+": "+t.sum.replace("/"," / ")+" ("+t.percent+"%)"}));
-});
+var nodes=appAsk("markTotals",{totals:core.records(core.mark_totals,marks)});
+view.draw(container,nodes,function(){});
 }
 
 /* ── Overview ── */
@@ -1342,11 +1011,9 @@ renderAssessHead();
 // CT rollup
 var ctUl=document.getElementById("ov-ct-rollup");
 if(!ctUl)return;
-ctUl.textContent="";
 window.PlannerDashboard?.showBox("marks",marks.length);
-core.records(core.mark_totals,marks).forEach(function(t){
-ctUl.appendChild(el("li",{textContent:t.course+": "+t.count+" marks, "+t.sum+" ("+t.percent+"%)"}));
-});
+var nodes=appAsk("overviewRollup",{totals:core.records(core.mark_totals,marks)});
+view.draw(ctUl,nodes,function(){});
 if(window.TUITIONS&&window.TUITIONS.renderOverview){window.TUITIONS.renderOverview();}
 }
 
@@ -1417,8 +1084,8 @@ a.click();
 document.body.removeChild(a);
 URL.revokeObjectURL(url);
 try{localStorage.setItem("planner:exported-at",String(Date.now()));}catch(e){} // for the backup reminder (keep-data.js)
-if(unsaved)workWarning("Data exported. Missing from this file: "+unsaved+".");
-else setStatus("Data exported.");
+if(unsaved)workWarning(appMsg("exportedMissing",{name:unsaved}));
+else setStatus(appMsg("exported"));
 }
 
 // A failed import must not leave old and new data mixed. On the website the import is synchronous, so a
@@ -1426,12 +1093,12 @@ else setStatus("Data exported.");
 var storageFailure="";
 document.addEventListener("planner:storage-error",function(e){storageFailure=e.detail;});
 function importUndone(reason,reload,lost){
-alert("The import failed, so your planner was put back as it was."+(lost?" A change made to the imported data while it was saving could not be kept.":"")+(reload?"":" Close and reopen the app to continue.")+"\n\n"+(storageFailure||reason));
+alert(appMsg("importFailed",{lost:!!lost,reload:!!reload,name:storageFailure||reason}));
 if(reload)location.reload();
 }
 function undoImport(before,reason){
 BSDStore.replaceSnapshot(before,new Set()).then(function(){importUndone(reason,true);},
-function(err){setStatus("The import failed and your planner could not be put back: "+err.message);});
+function(err){setStatus(appMsg("importUndoError",{name:err.message}));});
 }
 
 // The Projects and Career and Research pages are gone; backups still carry what was saved in them, unchanged.
@@ -1477,7 +1144,7 @@ function restoreSections(data){
 BACKUP_SECTIONS.forEach(function(entry){
 var name=entry[0],owner=entry[1]();
 if(data[name]===undefined||!owner)return;
-if(owner.restoreBackup(Object.assign({},owner.getBackup(),data[name]))===false)throw new Error("The "+name+" section could not be restored.");
+if(owner.restoreBackup(Object.assign({},owner.getBackup(),data[name]))===false)throw new Error(appMsg("importSectionError",{name:name}));
 });
 }
 
@@ -1498,7 +1165,7 @@ Object.keys(keys).forEach(function(field){stored[id][field]=load(keys[field]);})
 var checked=core.records(core.check_backup,{seed:uid(),stored:stored,data:isPlainObject(data)?{
 version:data.version,semesters:data.semesters,routine:data.routine,events:data.events,marks:data.marks,assignments:data.assignments,
 sections:sectionShapes(data),tuitions:data.tuitions}:null});
-if(!checked||checked.error){setStatus(checked?checked.error:"Could not read this file.");return;}
+if(!checked||checked.error){setStatus(checked?checked.error:appMsg("importReadError"));return;}
 Object.keys(checked.semesters).forEach(function(id){
 var record=data.semesters!==undefined?data.semesters[id]:data;
 Object.keys(semKeys(id)).forEach(function(field){if(checked.semesters[id][field])record[field]=checked.semesters[id][field];});
@@ -1508,15 +1175,15 @@ if(data["planner:circuit-lab"]!==undefined&&window.CircuitLab){window.CircuitLab
 if(data["planner:numlab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.numeric.validateBackup(data["planner:numlab"]);}
 if(data["planner:cpp-lab"]!==undefined&&window.ProgrammingLabs){window.ProgrammingLabs.cpp.validateBackup(data["planner:cpp-lab"]);}
 var note=checked.note;
-if(!confirm("This will replace your current data with what is in the file. Anything the file leaves out stays as it is."+checked.ask+" Continue?"))return;
+if(!confirm(appMsg("importConfirm",{name:checked.ask})))return;
 // Typed work not yet stored must be in the copy a failed import goes back to.
 var unsaved=saveOpenWork();
-if(unsaved){workWarning("Save or close "+unsaved+" before you import.");return;}
+if(unsaved){workWarning(appMsg("importUnsaved",{name:unsaved}));return;}
 storageFailure="";
 if(BSDStore.status().fileMode){BSDStore.begin();holding=true;}
 else{
 var current=BSDStore.snapshot();
-if(BSDStore.status().problem)throw new Error("Reload this page before importing.");
+if(BSDStore.status().problem)throw new Error(appMsg("importReload"));
 before=current;
 }
 
@@ -1555,11 +1222,11 @@ else{BSDStore.setItem("bsd_tuitions_v1",JSON.stringify(data.tuitions));}
 if(storageFailure)throw new Error(storageFailure);
 if(holding){
 holding=false;
-setStatus("Saving the imported data...");
+setStatus(appMsg("importSaving"));
 document.body.inert=true; // no edits until it is known which planner stays
 BSDStore.commit().finally(function(){document.body.inert=false;})
 .then(function(){importDone(note);},function(err){importUndone(err.message,err.reload,err.lost);})
-.catch(function(err){setStatus("Import error: "+err.message);});
+.catch(function(err){setStatus(appMsg("importError",{name:err.message}));});
 }else{
 before=null; // everything is stored; a drawing error below must not undo it
 importDone(note);
@@ -1567,10 +1234,10 @@ importDone(note);
 }catch(err){
 if(holding)importUndone(err.message,BSDStore.rollback());
 else if(before)undoImport(before,err.message);
-else setStatus("Import error: "+err.message);
+else setStatus(appMsg("importError",{name:err.message}));
 }
 };
-reader.onerror=function(){setStatus("File read error.");};
+reader.onerror=function(){setStatus(appMsg("importReadFileError"));};
 reader.readAsText(file);
 }
 
@@ -1589,7 +1256,7 @@ updateMarkTotals();
 renderOverview();
 // Once everything is restored, so every view (Study, lessons, knowledge map) redraws from it.
 document.dispatchEvent(new Event("planner:backup-restored",{bubbles:true}));
-setStatus("Data imported successfully."+note);
+setStatus(appMsg("importSuccess",{name:note}));
 }
 
 /* ── Form Handlers ── */
@@ -1600,15 +1267,16 @@ routineForm.addEventListener("submit",function(e){
 e.preventDefault();
 var f=e.target;
 var date=f.elements.date.value;
-if(!tools.validDate(date))return;
-var entry=core.ask("planner_form","extra",{id:uid(),fields:{course:f.elements.course.value,date:date,
-start:f.elements.start.value,end:f.elements.end.value,place:f.elements.place.value}});
+var frequency=f.elements.frequency.value;
+if(frequency==="extra"&&!tools.validDate(date))return;
+var entry=core.ask("planner_form",frequency,{id:frequency==="extra"?uid():undefined,fields:{course:f.elements.course.value,date:date,day:Number(f.elements.day.value),
+start:f.elements.start.value,end:f.elements.end.value,place:f.elements.place.value.trim(),teacher:f.elements.teacher.value.trim()}});
 if(!entry||entry.problem){
-document.getElementById("routine-add-error").textContent=entry?.problem||"Could not read this class.";
+document.getElementById("routine-add-error").textContent=entry?.problem||appMsg("routineReadError");
 return;
 }
 var previousWeek=viewingWeek;
-viewingWeek=tools.weekStart(date);
+if(entry.extra)viewingWeek=tools.weekStart(date);
 if(addRoutineEntry(entry)){
 f.reset();
 document.getElementById("routine-add").close();
@@ -1690,7 +1358,7 @@ renderEvents(true);
 renderMarks(true);
 updateMarkTotals();
 renderOverview();
-setStatus(BSDStore.notice()||"Ready");
+setStatus(BSDStore.notice()||appMsg("ready"));
 }
 
 if(document.readyState==="loading"){
@@ -1713,6 +1381,11 @@ setStatus:setStatus
 // Read-only catalog for other scripts (cgpa.js).
 window.BUET_CATALOG={SEMESTERS:SEMESTERS,SEM_ORDER:SEM_ORDER,semKeys:semKeys,active:function(){return activeSemester;}};
 window.PlannerNav=Object.freeze({
+showClassPanel:showClassPanel,
+termDates:function(){
+window.PlannerNav.go("routine");
+document.getElementById("routine-dates-tab").click();
+},
 open:openView,
 // Opens the page and moves focus to its heading.
 go:function(view){

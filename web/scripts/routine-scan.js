@@ -2,12 +2,30 @@
   "use strict";
 
   var core = window.PlannerBlood;
+  var view = window.PlannerView;
+  function rsAsk(part, data) { return view.ask("routineScan", Object.assign({ part: part }, data)); }
+  function rsMsg(key, data) { return rsAsk("message", Object.assign({ key: key }, data)); }
 
   function detectGridGeometry(canvas) {
     var w = canvas.width;
     var h = canvas.height;
     var px = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
     return core.read(core.scan_grid, px, w, h);
+  }
+
+  // Estimate the local paper colour before padding. A dark header or cell
+  // can have the opposite polarity from the rest of the timetable.
+  function prepareOcr(ctx, image, x, y, w, h) {
+    var sample = document.createElement("canvas");
+    sample.width = sample.height = 12;
+    var probe = sample.getContext("2d", { willReadFrequently: true });
+    probe.drawImage(image, x, y, w, h, 0, 0, 12, 12);
+    var pixels = probe.getImageData(0, 0, 12, 12).data;
+    var dark = 0;
+    for (var i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2] < 512) dark++;
+    }
+    if (dark > 72) ctx.filter = "invert(100%) grayscale(100%) contrast(160%)";
   }
 
   function renderUpscaledFullPng(imgEl, scale) {
@@ -19,13 +37,14 @@
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
+    prepareOcr(ctx, imgEl, 0, 0, imgEl.naturalWidth, imgEl.naturalHeight);
     ctx.drawImage(imgEl, 0, 0, c.width, c.height);
     return c.toDataURL("image/png").split(",")[1];
   }
 
-  function renderCellCropPng(srcCanvas, rect, scale, pad) {
-    var insetX = Math.min(1, Math.floor(rect.w * 0.02));
-    var insetY = Math.min(1, Math.floor(rect.h * 0.02));
+  function renderCellCropPng(srcCanvas, rect, scale, pad, inset) {
+    var insetX = Math.min(inset || 1, Math.floor(rect.w * 0.08));
+    var insetY = Math.min(inset || 1, Math.floor(rect.h * 0.08));
     var sx = Math.max(0, rect.x + insetX);
     var sy = Math.max(0, rect.y + insetY);
     var sw = Math.max(1, rect.w - insetX * 2);
@@ -38,6 +57,7 @@
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
+    prepareOcr(ctx, srcCanvas, sx, sy, sw, sh);
     ctx.drawImage(srcCanvas, sx, sy, sw, sh, pad, pad, Math.round(sw * scale), Math.round(sh * scale));
     return c.toDataURL("image/png").split(",")[1];
   }
@@ -48,10 +68,10 @@
       reader.onload = function (ev) {
         var img = new Image();
         img.onload = function () { resolve({ img: img, dataUrl: ev.target.result }); };
-        img.onerror = function () { reject(new Error("Could not decode the selected image.")); };
+        img.onerror = function () { reject(new Error(rsMsg("decodeError"))); };
         img.src = ev.target.result;
       };
-      reader.onerror = function () { reject(new Error("Failed reading image file.")); };
+      reader.onerror = function () { reject(new Error(rsMsg("readError"))); };
       reader.readAsDataURL(file);
     });
   }
@@ -59,7 +79,7 @@
   async function runOcrBackend(batchItems) {
     var invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
     if (!invoke) {
-      throw new Error("Offline Windows OCR requires running inside the BUET EEE Workspace desktop app.");
+      throw new Error(rsMsg("noOcr"));
     }
     var jsonStr = await invoke("ocr_routine_images", { items: batchItems });
     var parsed = JSON.parse(jsonStr);
@@ -78,7 +98,7 @@
       };
     });
     var result = core.records(core.read_scan, { grid: grid, crops: crops, courses: knownCourses.map(function (c) { return c.code; }) });
-    if (!result) throw new Error("Could not read the text in this image. Please try another screenshot.");
+    if (!result) throw new Error(rsMsg("noText"));
     return result;
   }
 
@@ -92,7 +112,7 @@
 
     var grid = detectGridGeometry(srcCanvas);
     if (!grid) {
-      throw new Error("Could not detect a timetable grid in this image. Please upload a clear routine screenshot.");
+      throw new Error(rsMsg("noGrid"));
     }
 
     var batch = [];
@@ -106,7 +126,7 @@
         w: grid.colBounds[1] - grid.colBounds[0],
         h: grid.rowBounds[r + 2] - grid.rowBounds[r + 1]
       };
-      batch.push(["day_" + r, renderCellCropPng(srcCanvas, dayRect, 3, 24)]);
+      batch.push(["day_" + r, renderCellCropPng(srcCanvas, dayRect, 3, 24, 3)]);
     }
 
     // Occupied sub-cell crops (3x scale + white border pad)
@@ -114,13 +134,43 @@
       batch.push([grid.cells[i].id, renderCellCropPng(srcCanvas, grid.cells[i], 3, 20)]);
     }
 
+    for (var k = 0; k < grid.numPeriods && batch.length < 78; k++) {
+      var header = { x: grid.colBounds[k + 1], y: grid.hdrTop,
+        w: grid.colBounds[k + 2] - grid.colBounds[k + 1], h: grid.hdrBot - grid.hdrTop };
+      batch.push(["header_" + k, renderCellCropPng(srcCanvas, header, 4, 20, 3)]);
+    }
+
+    // Wide labs use small subgroup labels in the lower left.
+    for (var cell of grid.cells) {
+      if (batch.length >= 78) break;
+      if (cell.colEnd <= cell.colStart) continue;
+      // Short labels can disappear in Windows OCR. Try two wider aspect ratios.
+      var h = Math.floor(cell.h / 2) - 1;
+      var w = Math.floor(cell.w / 4) - 4;
+      if (h <= 2 || w <= 0) continue;
+      var staff = { x: cell.x + Math.floor(cell.w / 2), y: cell.y + Math.floor(cell.h * 0.73),
+        w: Math.floor(cell.w / 2), h: cell.h - Math.floor(cell.h * 0.73) };
+      batch.push(["staff_" + cell.id, renderCellCropPng(srcCanvas, staff, 4, 16)]);
+      for (var stretch of [1.5, 1.8]) {
+        if (batch.length >= 78) break;
+        var tile = document.createElement("canvas");
+        tile.width = (w + 15) * 2 * stretch;
+        tile.height = (h + 20) * 2;
+        var ctx = tile.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, tile.width, tile.height);
+        var x = cell.x + 3, y = cell.y + cell.h - h;
+        prepareOcr(ctx, srcCanvas, x, y, w, h - 2);
+        ctx.drawImage(srcCanvas, x, y, w, h - 2, 20, 20, w * 2 * stretch, (h - 2) * 2);
+        batch.push([(stretch === 1.5 ? "group_" : "wide_") + cell.id, tile.toDataURL("image/png").split(",")[1]]);
+      }
+    }
     var ocrById = await runOcrBackend(batch);
     var parsed = parseFromOcrBatch(grid, ocrById, knownCourses);
     parsed.previewDataUrl = loaded.dataUrl;
     return parsed;
   }
 
-  var SCAN_DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   var currentScanResult = null;
   var activeGroupFilter = "ALL";
   var includeConsultations = false;
@@ -156,8 +206,9 @@
     var btn = document.getElementById("scan-apply-btn");
     if (!btn || !currentScanResult) return;
     var count = currentScanResult.entries.filter(function (e) { return e.checked; }).length;
-    btn.textContent = "Add Selected (" + count + ") to Routine";
-    btn.disabled = count === 0;
+    var state = rsAsk("apply", { count: count });
+    btn.textContent = state.text;
+    btn.disabled = state.disabled;
   }
 
   function renderScanReview() {
@@ -176,194 +227,86 @@
 
     var hook = window.__BSD_ROUTINE_HOOK__;
     var courses = hook ? hook.getActiveCourses() : [];
-    var classCount = currentScanResult.entries.filter(function (e) { return !e.isConsultation; }).length;
-    var consultCount = currentScanResult.entries.filter(function (e) { return e.isConsultation; }).length;
+    var detected = currentScanResult.detectedSemester || "";
+    var drawn = rsAsk("review", {
+      entries: currentScanResult.entries,
+      courses: courses,
+      groups: currentScanResult.groups,
+      activeGroup: activeGroupFilter,
+      includeConsultations: includeConsultations,
+      periodCount: currentScanResult.periodCount,
+      dayRowCount: currentScanResult.dayRowCount,
+      detectedSemester: detected,
+      detectedLabel: detected && hook ? hook.getSemesterLabel(detected) : "",
+      activeSemester: hook ? hook.getActiveSemester() : ""
+    });
 
     var summary = document.getElementById("scan-summary");
-    if (summary) {
-      var parts = [];
-      if (currentScanResult.detectedSemester && hook) {
-        parts.push(hook.getSemesterLabel(currentScanResult.detectedSemester));
-      }
-      parts.push(currentScanResult.periodCount + " periods · " + currentScanResult.dayRowCount + " days");
-      parts.push(classCount + " class" + (classCount === 1 ? "" : "es") + " found");
-      if (consultCount > 0) {
-        parts.push(consultCount + " consultation" + (consultCount === 1 ? "" : "s") + " skipped by default");
-      }
-      summary.textContent = parts.join(" · ");
-    }
+    if (summary) summary.textContent = drawn.summary;
 
-    // Semester mismatch quick-switch button
     var semWrap = document.getElementById("scan-sem-switch");
     if (semWrap) {
-      semWrap.textContent = "";
-      if (
-        hook &&
-        currentScanResult.detectedSemester &&
-        currentScanResult.detectedSemester !== hook.getActiveSemester()
-      ) {
-        var swBtn = document.createElement("button");
-        swBtn.type = "button";
-        swBtn.className = "scan-pill";
-        swBtn.textContent = "Switch to " + hook.getSemesterLabel(currentScanResult.detectedSemester);
-        swBtn.addEventListener("click", function () {
-          hook.switchSemester(currentScanResult.detectedSemester);
+      view.draw(semWrap, drawn.semSwitch, function (action) {
+        if (action[0] === "switchSem" && hook) {
+          hook.switchSemester(action[1]);
           renderScanReview();
-        });
-        semWrap.appendChild(swBtn);
-      }
-    }
-
-    // Toolbar: subgroup pills + consultations toggle
-    var toolbar = document.getElementById("scan-toolbar");
-    if (toolbar) {
-      toolbar.textContent = "";
-      if (currentScanResult.groups.length > 0) {
-        var grpLbl = document.createElement("span");
-        grpLbl.style.cssText = "font-size:.78rem;font-weight:700;color:var(--ink-gray,#475569);";
-        grpLbl.textContent = "Group:";
-        toolbar.appendChild(grpLbl);
-
-        ["ALL"].concat(currentScanResult.groups).forEach(function (g) {
-          var p = document.createElement("button");
-          p.type = "button";
-          p.className = "scan-pill" + (activeGroupFilter === g ? " active" : "");
-          p.textContent = g === "ALL" ? "All Groups" : g;
-          p.addEventListener("click", function () {
-            activeGroupFilter = g;
-            applyFiltersToEntries();
-            renderScanReview();
-          });
-          toolbar.appendChild(p);
-        });
-      }
-
-      if (consultCount > 0) {
-        var cLbl = document.createElement("label");
-        cLbl.className = "scan-toggle";
-        var cChk = document.createElement("input");
-        cChk.type = "checkbox";
-        cChk.checked = includeConsultations;
-        cChk.addEventListener("change", function () {
-          includeConsultations = cChk.checked;
-          applyFiltersToEntries();
-          renderScanReview();
-        });
-        cLbl.appendChild(cChk);
-        cLbl.appendChild(document.createTextNode("Include Consultations (" + consultCount + ")"));
-        toolbar.appendChild(cLbl);
-      }
-    }
-
-    // Table rows
-    var tbody = document.getElementById("scan-tbody");
-    if (tbody) {
-      tbody.textContent = "";
-      if (!currentScanResult.entries.length) {
-        var emptyTr = document.createElement("tr");
-        var emptyTd = document.createElement("td");
-        emptyTd.colSpan = 6;
-        emptyTd.style.cssText = "color:var(--ink-gray,#64748b);padding:12px;";
-        emptyTd.textContent = "No class entries could be read from the detected grid.";
-        emptyTr.appendChild(emptyTd);
-        tbody.appendChild(emptyTr);
-      }
-
-      currentScanResult.entries.forEach(function (entry) {
-        var tr = document.createElement("tr");
-        if (entry.isConsultation) tr.className = "is-consult";
-
-        // Checkbox
-        var tdChk = document.createElement("td");
-        var chk = document.createElement("input");
-        chk.type = "checkbox";
-        chk.checked = !!entry.checked;
-        chk.addEventListener("change", function () {
-          entry.checked = chk.checked;
-          updateApplyButtonLabel();
-        });
-        tdChk.appendChild(chk);
-        tr.appendChild(tdChk);
-
-        // Course select
-        var tdCourse = document.createElement("td");
-        var selCourse = document.createElement("select");
-        var hasExact = false;
-        courses.forEach(function (c) {
-          var opt = document.createElement("option");
-          opt.value = c.code;
-          opt.textContent = c.code;
-          if (c.code === entry.course) {
-            opt.selected = true;
-            hasExact = true;
-          }
-          selCourse.appendChild(opt);
-        });
-        if (!hasExact) {
-          var customOpt = document.createElement("option");
-          customOpt.value = entry.course;
-          customOpt.textContent = entry.course;
-          customOpt.selected = true;
-          selCourse.insertBefore(customOpt, selCourse.firstChild);
         }
-        selCourse.addEventListener("change", function () { entry.course = selCourse.value; });
-        tdCourse.appendChild(selCourse);
-        tr.appendChild(tdCourse);
-
-        // Day select
-        var tdDay = document.createElement("td");
-        var selDay = document.createElement("select");
-        SCAN_DAY_NAMES.forEach(function (name, idx) {
-          var opt = document.createElement("option");
-          opt.value = String(idx);
-          opt.textContent = name;
-          if (idx === entry.day) opt.selected = true;
-          selDay.appendChild(opt);
-        });
-        selDay.addEventListener("change", function () { entry.day = parseInt(selDay.value, 10); });
-        tdDay.appendChild(selDay);
-        tr.appendChild(tdDay);
-
-        // Start
-        var tdStart = document.createElement("td");
-        var inpStart = document.createElement("input");
-        inpStart.type = "time";
-        inpStart.value = entry.start;
-        inpStart.addEventListener("change", function () { entry.start = inpStart.value; });
-        tdStart.appendChild(inpStart);
-        tr.appendChild(tdStart);
-
-        // End
-        var tdEnd = document.createElement("td");
-        var inpEnd = document.createElement("input");
-        inpEnd.type = "time";
-        inpEnd.value = entry.end;
-        inpEnd.addEventListener("change", function () { entry.end = inpEnd.value; });
-        tdEnd.appendChild(inpEnd);
-        tr.appendChild(tdEnd);
-
-        // Place
-        var tdPlace = document.createElement("td");
-        var inpPlace = document.createElement("input");
-        inpPlace.type = "text";
-        inpPlace.value = entry.place || "";
-        inpPlace.addEventListener("input", function () { entry.place = inpPlace.value; });
-        tdPlace.appendChild(inpPlace);
-        tr.appendChild(tdPlace);
-
-        tbody.appendChild(tr);
       });
     }
 
-    updateApplyButtonLabel();
+    var toolbar = document.getElementById("scan-toolbar");
+    if (toolbar) {
+      view.draw(toolbar, drawn.toolbar, function (action, ev) {
+        if (action[0] === "group") {
+          activeGroupFilter = action[1];
+          applyFiltersToEntries();
+          renderScanReview();
+        } else if (action[0] === "consultations") {
+          includeConsultations = ev.target.checked;
+          applyFiltersToEntries();
+          renderScanReview();
+        }
+      });
+    }
+
+    var tbody = document.getElementById("scan-tbody");
+    if (tbody) {
+      view.draw(tbody, drawn.rows, function (action, ev) {
+        var entry = currentScanResult.entries[Number(action[1])];
+        if (!entry) return;
+        var op = action[0];
+        if (op === "check") {
+          entry.checked = ev.target.checked;
+          updateApplyButtonLabel();
+        } else if (op === "course") {
+          entry.course = ev.target.value;
+        } else if (op === "day") {
+          entry.day = parseInt(ev.target.value, 10);
+        } else if (op === "start") {
+          entry.start = ev.target.value;
+        } else if (op === "end") {
+          entry.end = ev.target.value;
+        } else if (op === "place") {
+          entry.place = ev.target.value;
+        } else if (op === "teacher") {
+          entry.teacher = ev.target.value.trim();
+        }
+      });
+    }
+
+    var applyBtn = document.getElementById("scan-apply-btn");
+    if (applyBtn) {
+      applyBtn.textContent = drawn.applyText;
+      applyBtn.disabled = drawn.applyDisabled;
+    }
   }
 
   async function handleRoutineImageFile(file) {
     if (!file || !file.type.startsWith("image/")) {
-      setScanStatus("Please choose an image file (PNG, JPG, WebP).", true);
+      setScanStatus(rsMsg("invalidFile"), true);
       return;
     }
-    setScanStatus("Scanning timetable grid & reading classes offline...", false);
+    setScanStatus(rsMsg("scanning"), false);
     try {
       var hook = window.__BSD_ROUTINE_HOOK__;
       var known = hook ? hook.getActiveCourses() : [];
@@ -373,7 +316,7 @@
       includeConsultations = false;
       applyFiltersToEntries();
       renderScanReview();
-      setScanStatus("Scan complete. Review detected entries below and click Add Selected.", false);
+      setScanStatus(rsMsg("scanComplete"), false);
     } catch (err) {
       setScanStatus(err && err.message ? err.message : String(err), true);
     }
@@ -402,7 +345,7 @@
 
   async function readClipboardImageButton() {
     if (!navigator.clipboard || typeof navigator.clipboard.read !== "function") {
-      setScanStatus("Clipboard button unavailable here. Press Ctrl+V on the Class routine page to paste.", false);
+      setScanStatus(rsMsg("noClipboard"), false);
       return;
     }
     try {
@@ -419,9 +362,9 @@
           }
         }
       }
-      setScanStatus("No image found in clipboard. Copy or snip an image first, then press Ctrl+V or click Paste Image.", true);
+      setScanStatus(rsMsg("noImage"), true);
     } catch (err) {
-      setScanStatus("Press Ctrl+V on the Class routine page to paste a copied image.", false);
+      setScanStatus(rsMsg("pasteHint"), false);
     }
   }
 
@@ -449,10 +392,11 @@
     document.addEventListener("paste", function (ev) {
       var routineView = document.getElementById("view-routine");
       var isRoutineVisible = routineView && routineView.classList.contains("active");
-      if (!isRoutineVisible) return;
+      if (!isRoutineVisible || document.getElementById("routine-week-pane").hidden) return;
       var imgFile = extractClipboardImage(ev.clipboardData);
       if (!imgFile) return;
       ev.preventDefault();
+      if (document.getElementById("routine-scan-card").hidden) document.getElementById("routine-picture").click();
       handleRoutineImageFile(imgFile);
     });
     if (dropzone && input) {
@@ -461,7 +405,7 @@
         input.click();
       });
       dropzone.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
+        if (ev.target === dropzone && (ev.key === "Enter" || ev.key === " ")) {
           ev.preventDefault();
           input.click();
         }
@@ -497,11 +441,11 @@
         if (hook && hook.importBatch) {
           var replace = !!(replaceChk && replaceChk.checked);
           var count = hook.importBatch(selected, replace);
-          if (count === null) { setScanStatus("Could not save these classes. Try again.", true); return; }
+          if (count === null) { setScanStatus(rsMsg("saveFailed"), true); return; }
           currentScanResult = null;
           renderScanReview();
           if (replaceChk) replaceChk.checked = false;
-          setScanStatus("Added " + count + " routine entr" + (count === 1 ? "y" : "ies") + " to your timetable.", false);
+          setScanStatus(rsMsg("added", { count: count }), false);
         }
       });
     }

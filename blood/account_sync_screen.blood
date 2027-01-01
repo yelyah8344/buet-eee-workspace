@@ -1,0 +1,185 @@
+namespace planner
+
+fn acs_label(words: str, input: str) -> str {
+    tree("label", none_yet(), [tree("span", none_yet(), [quoted(words)].to_vec()), input.clone()].to_vec())
+}
+
+fn acs_btn(words: str, action: str) -> str {
+    press("planner-button", words, [action.clone()].to_vec())
+}
+
+fn acs_submit(words: str) -> str {
+    tree("button", [attr("type", "submit"), attr("class", "planner-button")].to_vec(), [quoted(words)].to_vec())
+}
+
+fn acs_pass_form(kind: str, min_len: i64) -> str {
+    let p1 = tree("input", [attr("type", "password"), attr("autocomplete", "new-password"),
+        attr("minlength", "$min_len"), flag("required", true)].to_vec(), none_yet())
+    let p2 = tree("input", [attr("type", "password"), attr("autocomplete", "new-password"),
+        flag("required", true)].to_vec(), none_yet())
+    let l1 = if kind == "create" { "New sync passphrase" } else { "New passphrase" }
+    let btn = if kind == "create" { "Turn on sync" } else if kind == "reset" { "Start over" } else { "Change passphrase" }
+    tree("form", [attr("class", "planner-actions"), attr("data-sync-form", kind)].to_vec(), [
+        acs_label(l1, p1), acs_label("Type it again", p2), acs_submit(btn)].to_vec())
+}
+
+fn acs_ready_hint(root: std.json.Value) -> str {
+    let ago = read_text(root, "ago")
+    "Signed in as ${read_text(root, "email")}. Encrypted sync is on${if ago.is_empty() { "" } else { "; last synced $ago" }}."
+}
+
+fn acs_message(root: std.json.Value) -> str {
+    let min_len = amount_at(root, "min").to_i64()
+    match read_text(root, "key") {
+        "shortPassphrase" => "Use at least $min_len characters. A short sentence works well.",
+        "passphraseMismatch" => "The two passphrases don't match.",
+        "confirmReset" => "This replaces your synced data with this browser's planner, under the new passphrase. Other devices keep their own copies. Continue?",
+        "confirmRemote" => "Replace this browser's planner with the synced copy?",
+        "confirmLocal" => "Replace the synced copy with this browser's planner?",
+        "confirmDelete" => "Delete your account and the synced copy? Planner data on each device stays.",
+        "removeKeys" => "Remove every passkey and sign out other devices? Email sign-in will still work.",
+        "keysRemoved" => "Passkeys removed. Other devices have been signed out.",
+        "keyAdded" => "Passkey saved. You can use it next time you sign in.",
+        "keyCancelled" => "Passkey sign-in was cancelled or unavailable. You can still use an email code.",
+        "keyBrowser" => "Finish the passkey check in your browser. Approve only if both windows show the same number.",
+        "keySettings" => "Manage passkeys on the website after signing in with an email code.",
+        "sendVerify" => "Verify and send code",
+        "sendCode" => "Send code",
+        "handoffStatus" => "Send your sign-in code from here, then type it in the Windows app.",
+        _ => ""
+    }
+}
+
+fn acs_hints(root: std.json.Value) -> str {
+    let on = true_flag(root, "on")
+    let desktop = true_flag(root, "desktop")
+    let local_copy = if desktop { "this PC" } else { "this browser" }
+    let fact = if on { "Sync is on." } else { "Saved ${if desktop { "on this PC." } else { "in this browser." }}" }
+    let backup = if on {
+        "Encrypted sync keeps your planner, Study data and saved PSpice 9.2, Numeric Lab and C/C++ files in your account too. A JSON backup is still a good extra copy (tutor API keys are never in it); Import restores it here or in the Windows app."
+    } else {
+        "Your planner is saved on $local_copy. Sign in above to sync it, or export a JSON backup."
+    }
+    "\u{7b}${attr("fact", fact)},${attr("backup", backup)}\u{7d}"
+}
+
+fn acs_card() -> str {
+    tree("section", [attr("class", "card"), attr("id", "sync-card"), attr("aria-labelledby", "sync-heading")].to_vec(), [
+        tree("h3", [attr("id", "sync-heading")].to_vec(), [quoted("Account and sync")].to_vec()),
+        tree("p", [attr("class", "cgpa-hint"), attr("id", "sync-hint")].to_vec(), none_yet()),
+        tree("div", [attr("id", "sync-body")].to_vec(), none_yet()),
+        tree("p", [attr("class", "cgpa-hint"), attr("id", "sync-status"), attr("role", "status")].to_vec(), none_yet())].to_vec())
+}
+
+fn acs_render(root: std.json.Value) -> str {
+    let signed_in = true_flag(root, "signedIn")
+    let handoff = true_flag(root, "handoff")
+    let has_key = true_flag(root, "hasKey")
+    let has_salt = true_flag(root, "hasSalt")
+    let pending = true_flag(root, "pending")
+    let conflict = true_flag(root, "conflict")
+    let first_time = true_flag(root, "firstTime")
+    let digits = amount_at(root, "digits").to_i64()
+    let min_len = amount_at(root, "min").to_i64()
+    let hint = ""
+    let body = none_yet()
+    let focus_code = false
+    let check_human = false
+    if !signed_in || handoff {
+        hint = if handoff {
+            "Send a sign-in code for the Windows app with your BUET EEE email."
+        } else {
+            "Sign in with your BUET EEE email to sync your planner across devices. The synced copy is encrypted with a passphrase only you know, so the planner's server can't read it. If you connect an AI app, the server also keeps a readable copy of your classes, tests and deadlines. Anyone with your phone widget link can see those too."
+        }
+        if !pending {
+            let email = tree("input", [attr("type", "email"), attr("autocomplete", "email"), attr("placeholder", "id@eee.buet.ac.bd"),
+                flag("required", true), attr("spellcheck", "false"), attr("value", read_text(root, "lastEmail"))].to_vec(), none_yet())
+            let check = boxed("div", "sync-human", none_yet())
+            let send = acs_submit(if true_flag(root, "verify") { "Verify and send code" } else { "Send code" })
+            body.push(tree("form", [attr("class", "planner-actions"), attr("data-sync-form", "email")].to_vec(),
+                [acs_label("BUET EEE email", email), check, send].to_vec()))
+            check_human = true
+        } else {
+            if !signed_in {
+                let code = tree("input", [attr("inputmode", "numeric"), attr("autocomplete", "one-time-code"),
+                    attr("pattern", "\\d\u{7b}$digits\u{7d}"), attr("maxlength", "$digits"), flag("required", true),
+                    attr("placeholder", "e.g. 12345678")].to_vec(), none_yet())
+                body.push(tree("form", [attr("class", "planner-actions"), attr("data-sync-form", "verify")].to_vec(),
+                    [acs_label("$digits-digit code", code), acs_submit("Sign in")].to_vec()))
+                focus_code = true
+            }
+            body.push(boxed("div", "planner-actions", [acs_btn("Send a new code", "newCode"), acs_btn("Use another email", "otherEmail")].to_vec()))
+        }
+    } else if !has_key {
+        hint = "Signed in as ${read_text(root, "email")}."
+        if has_salt {
+            let pass = tree("input", [attr("type", "password"), attr("autocomplete", "current-password"), flag("required", true)].to_vec(), none_yet())
+            body.push(tree("form", [attr("class", "planner-actions"), attr("data-sync-form", "unlock")].to_vec(),
+                [acs_label("Sync passphrase", pass), acs_submit("Open synced planner")].to_vec()))
+            body.push(tree("details", none_yet(), [
+                tree("summary", none_yet(), [quoted("Forgot the passphrase?")].to_vec()),
+                worded("p", "cgpa-hint", "Nobody can recover it, because only you ever had it. You can start over: your synced copy is replaced with this browser's planner under a new passphrase."),
+                acs_pass_form("reset", min_len)].to_vec()))
+        } else {
+            body.push(worded("p", "cgpa-hint", "Make a passphrase you will remember. Your planner is encrypted with it before it leaves this browser. If you forget it, the synced copy can't be opened by anyone, including you; your data on each device stays."))
+            body.push(acs_pass_form("create", min_len))
+        }
+        body.push(boxed("div", "planner-actions", [acs_btn("Sign out", "signOut")].to_vec()))
+    } else {
+        hint = acs_ready_hint(root)
+        if conflict {
+            body.push(tree("p", none_yet(), [quoted(if first_time {
+                "This browser already has planner data, and so does your account. Which copy should both keep?"
+            } else {
+                "This browser and another device both changed the planner since the last sync. Which copy should both keep?"
+            })].to_vec()))
+            body.push(boxed("div", "planner-actions", [
+                acs_btn("Use the synced copy", "useRemote"),
+                acs_btn("Keep this browser's copy", "useLocal"),
+                acs_btn("Export JSON first", "export")].to_vec()))
+        } else {
+            body.push(boxed("div", "planner-actions", [acs_btn("Sync now", "syncNow"), acs_btn("Sign out", "signOut")].to_vec()))
+        }
+        body.push(tree("details", none_yet(), [
+            tree("summary", none_yet(), [quoted("More")].to_vec()),
+            worded("p", "cgpa-hint", "Change the passphrase:"),
+            acs_pass_form("change", min_len),
+            boxed("div", "planner-actions", [acs_btn("Sign out on every device", "signOutAll"), acs_btn("Delete my account", "deleteAccount")].to_vec())].to_vec()))
+    }
+    if !handoff && !pending && true_flag(root, "canPasskey") {
+        let controls = none_yet()
+        if signed_in {
+            controls.push(worded("p", "cgpa-hint", "To add or remove passkeys, sign in on the website with an email code in the last 10 minutes. Your sync passphrase stays separate."))
+            if true_flag(root, "desktop") {
+                controls.push(acs_btn("Manage passkeys in browser", "manageKeys"))
+            } else {
+                controls.push(acs_btn("Add a passkey", "addKey"))
+                controls.push(acs_btn("Remove all passkeys", "removeKeys"))
+            }
+        } else {
+            let pair = read_text(root, "pair")
+            if pair.is_empty() {
+                controls.push(acs_btn("Sign in with a passkey", "useKey"))
+                controls.push(worded("p", "cgpa-hint", "First sign-in or lost passkey? Use an email code."))
+            } else {
+                controls.push(worded("strong", "", "Check number $pair"))
+                controls.push(acs_btn("Finish browser sign-in", "finishKey"))
+                controls.push(acs_btn("Cancel", "cancelKey"))
+            }
+        }
+        body.push(tree("div", [attr("class", "planner-actions"), attr("data-passkeys", "true"), flag("hidden", true)].to_vec(), controls))
+    }
+    let fields = [attr("hint", hint), "\"body\":${trees(body)}", flag("focusCode", focus_code), flag("checkHuman", check_human)].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn acs_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "card" => acs_card(),
+        "render" => acs_render(root),
+        "readyHint" => quoted(acs_ready_hint(root)),
+        "hints" => acs_hints(root),
+        "message" => quoted(acs_message(root)),
+        _ => "null"
+    }
+}

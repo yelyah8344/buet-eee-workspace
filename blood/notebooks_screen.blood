@@ -1,0 +1,194 @@
+namespace planner
+
+fn nb_record(fields: Vec<str>) -> str { "\u{7b}${std.text.join(fields, ",")}\u{7d}" }
+fn nb_hint(words: str) -> str { worded("p", "cgpa-hint", words) }
+fn nb_option(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+fn nb_open(note: std.json.Value, current: bool) -> str {
+    tree("button", [attr("type", "button"), attr("class", "planner-button"),
+        if current { attr("aria-current", "true") } else { "" },
+        does("click", ["open", read_text(note, "id")].to_vec())].to_vec(), [quoted(read_text(note, "title"))].to_vec())
+}
+
+fn nb_list(root: std.json.Value) -> str {
+    let rows = none_yet()
+    for note in value_list(root, "notes") {
+        let course = read_text(note, "course")
+        let line = dotted([if course.is_empty() { "General" } else { course }, read_text(note, "day")].to_vec())
+        rows.push(boxed("li", "", [nb_open(note, read_text(note, "id") == read_text(root, "id")),
+            worded("small", "cgpa-hint", line)].to_vec()))
+    }
+    let n = rows.len()
+    let total = amount_at(root, "total").to_u64()
+    let term = read_text(root, "term")
+    let course = read_text(root, "course")
+    let place = if !trim_wide(read_text(root, "search")).is_empty() { if n == 1 { "matches your search" } else { "match your search" } }
+        else if !course.is_empty() { "in $course" } else if !term.is_empty() { "in $term" } else { "in this term" }
+    let fact = if total == 0 { "Nothing written yet." } else if n == 0 { "No pages $place." }
+        else if n == 1 { "1 page $place." } else { "$n pages $place." }
+    let empty = if total == 0 { "Start with one page. Text, equations, graphs, circuits and sketches all go in it." }
+        else if n > 0 { "Open a page to keep writing." }
+        else { "You have $total page${if total == 1 { "" } else { "s" }} elsewhere. Try another term or course." }
+    nb_record(["\"view\":${trees(rows)}", attr("count", "($n)"), attr("fact", fact), attr("empty", empty),
+        attr("class", "is-blank"), flag("blank", total == 0)].to_vec())
+}
+
+fn nb_links(root: std.json.Value) -> str {
+    let outgoing = none_yet()
+    let incoming = none_yet()
+    let choices = [nb_option("", "Choose a page")].to_vec()
+    let linked = Set.new<str>()
+    let notes = value_list(root, "notes")
+    for link in value_list(root, "links") {
+        let id = link.as_str() ?? ""
+        linked.insert(id.clone())
+        for note in notes {
+            if read_text(note, "id") != id { continue }
+            let unlink = tree("button", [attr("type", "button"), attr("class", "planner-button"),
+                attr("aria-label", "Unlink ${read_text(note, "title")}"), does("click", ["unlink", id.clone()].to_vec())].to_vec(), [quoted("Unlink")].to_vec())
+            outgoing.push(boxed("li", "", [nb_open(note, false), unlink].to_vec()))
+            break
+        }
+    }
+    for note in notes {
+        let id = read_text(note, "id")
+        if true_flag(note, "incoming") { incoming.push(boxed("li", "", [nb_open(note, false)].to_vec())) }
+        if id == read_text(root, "id") || linked.contains(id) { continue }
+        let course = read_text(note, "course")
+        choices.push(nb_option(id, "${read_text(note, "title")} · ${if course.is_empty() { read_text(note, "sem") } else { course }}"))
+    }
+    if outgoing.is_empty() { outgoing.push(worded("li", "cgpa-hint", "No linked pages.")) }
+    if incoming.is_empty() { incoming.push(worded("li", "cgpa-hint", "No other pages link here yet.")) }
+    nb_record(["\"outgoing\":${trees(outgoing)}", "\"incoming\":${trees(incoming)}", "\"choices\":${trees(choices)}",
+        flag("disabled", choices.len() == 1 || value_list(root, "links").len() >= 30)].to_vec())
+}
+
+fn nb_history(root: std.json.Value) -> str {
+    let choices = [nb_option("", "Choose a saved version")].to_vec()
+    for item in value_list(root, "history") {
+        let stamp = read_text(item, "stamp")
+        let i = choices.len() - 1
+        choices.push(nb_option("$i", "${if stamp.is_empty() { "Date unavailable" } else { stamp }} · ${read_text(item, "title")}"))
+    }
+    let any = choices.len() > 1
+    nb_record(["\"choices\":${trees(choices)}", flag("disabled", !any), flag("hideEmpty", any),
+        attr("value", if any { "0" } else { "" })].to_vec())
+}
+
+fn nb_preview(root: std.json.Value, version: bool) -> str {
+    let rows = none_yet()
+    let present = !version || true_flag(root, "present")
+    let markdown = present && !trim_wide(read_text(root, "body")).is_empty()
+    if present && version {
+        rows.push(worded("h4", "", read_text(root, "title")))
+        rows.push(nb_hint(dotted([read_text(root, "term"), read_text(root, "course")].to_vec())))
+    }
+    if present && !markdown {
+        rows.push(nb_hint(if version { "This version has no body text." } else { "Write a note to see its formatted preview." }))
+    }
+    nb_record(["\"view\":${trees(rows)}", flag("markdown", markdown), flag("disabled", !present), flag("hideInk", !true_flag(root, "ink"))].to_vec())
+}
+
+fn nb_editor(root: std.json.Value) -> str {
+    let writing = true_flag(root, "writing")
+    let source = value_at(root, "source")
+    let rows = none_yet()
+    if is_record(source) {
+        let suffix = if read_text(source, "type") == "pdf" { " · page ${number_words(amount_at(source, "page"))}" } else { "" }
+        rows.push(worded("span", "cgpa-hint", "Source"))
+        rows.push(press("planner-button", "${read_text(source, "label")}$suffix", ["source"].to_vec()))
+    }
+    nb_record([flag("hideIntro", writing), flag("hideEditor", !writing), attr("class", "is-writing"),
+        flag("hideSaved", read_text(root, "id").is_empty()), flag("sketch", true_flag(root, "ink")), flag("historyOpen", false),
+        flag("hideSource", rows.is_empty()), "\"source\":${trees(rows)}"].to_vec())
+}
+
+fn nb_axis(caption: str, value: str) -> str {
+    boxed("label", "", [quoted(caption), tree("input", [attr("class", ""), attr("type", "text"),
+        attr("inputmode", "decimal"), attr("value", value), attr("maxlength", "30")].to_vec(), none_yet())].to_vec())
+}
+
+fn nb_runner(kind: str) -> str {
+    let controls = none_yet()
+    if kind == "calc" { controls.push(nb_axis("Value of x", "0")) }
+    if kind == "plot" {
+        controls.push(nb_axis("Lower x bound", "-6.28"))
+        controls.push(nb_axis("Upper x bound", "6.28"))
+    }
+    let label = if kind == "calc" { "Run calculation" } else if kind == "plot" { "Plot function" } else { "Solve DC circuit" }
+    controls.push(press("planner-button", label, [kind.clone()].to_vec()))
+    boxed("div", "notebook-runner", [boxed("div", "planner-actions", controls),
+        tree("div", [attr("class", "notebook-block-output"), attr("role", "status")].to_vec(), none_yet())].to_vec())
+}
+
+fn nb_graph(root: std.json.Value) -> str {
+    let n = amount_at(root, "count").to_u64()
+    let probe = tree("input", [attr("class", ""), attr("type", "range"), attr("min", "0"),
+        attr("max", if n == 0 { "-1" } else { "${n - 1}" }), attr("value", "${n / 2}")].to_vec(), none_yet())
+    trees([boxed("label", "", [quoted("Inspect sample"), probe].to_vec()), nb_hint("")].to_vec())
+}
+
+fn nb_choices(root: std.json.Value) -> str {
+    let choices = none_yet()
+    if is_list(root, "courses") {
+        choices.push(nb_option("", if true_flag(root, "editor") { "General (no course)" } else { "All courses" }))
+        for course in value_list(root, "courses") {
+            let code = read_text(course, "code")
+            choices.push(nb_option(code, "$code · ${read_text(course, "name")}"))
+        }
+    } else {
+        for term in value_list(root, "terms") { choices.push(nb_option(read_text(term, "sem"), read_text(term, "label"))) }
+    }
+    trees(choices)
+}
+
+fn nb_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "list" => nb_list(root),
+        "links" => nb_links(root),
+        "history" => nb_history(root),
+        "version" => nb_preview(root, true),
+        "preview" => nb_preview(root, false),
+        "editor" => nb_editor(root),
+        "choices" => nb_choices(root),
+        "runner" => nb_runner(read_text(root, "kind")),
+        "graph" => nb_graph(root),
+        "sample" => quoted("x = ${read_text(root, "x")} · f(x) = ${if true_flag(root, "missing") { "undefined" } else { read_text(root, "y") }}"),
+        "result" => quoted("Result: ${read_text(root, "value")}"),
+        "pane" => {
+            let name = read_text(root, "name")
+            nb_record([flag("hidePages", name != "pages"), flag("hideLessons", name != "lessons"),
+                attr("class", "is-on"), flag("pages", name == "pages"), flag("lessons", name == "lessons")].to_vec())
+        },
+        "insert" => quoted(match read_text(root, "kind") {
+            "heading" => "## Heading\n",
+            "equation" => "\\[\nE = mc^2\n\\]",
+            "list" => "- Item\n",
+            "calc" => "\n```calc\nsqrt(3^2 + 4^2)\n```\n",
+            "plot" => "\n```plot\nsin(x)\n```\n",
+            "circuit" => "\n```circuit\nV1 in 0 12\nR1 in out 1k\nR2 out 0 2k\n```\n",
+            _ => ""
+        }),
+        "sketch" => {
+            let count = amount_at(root, "count").to_u64()
+            quoted(if count >= MOST_INK_POINTS { "Sketch is full. Erase a stroke to make room." }
+                else if count > 0 { "Sketch goes into the page when saved." } else { "" })
+        },
+        "pdfTitle" => quoted("${read_text(root, "title")} · p. ${number_words(amount_at(root, "page"))}"),
+        "labels" => nb_record([attr("dirty", "Unsaved changes."), attr("saved", "Notes page saved."),
+            attr("restored", "Page version restored."), attr("deleted", "Notes page deleted."),
+            attr("exported", "Markdown export prepared."), attr("needTitle", "Enter a page title before exporting."),
+            attr("discard", "Discard unsaved changes to this notes page?"), attr("delete", "Delete this notes page?"),
+            attr("restore", "Discard unsaved changes and restore the selected version?"),
+            attr("unavailable", "This page version is unavailable."), attr("lesson", "This Study lesson is unavailable."),
+            attr("work", "your notes page"), attr("untitled", "Untitled page"),
+            attr("pad", "Notes sketch pad"), attr("historyPad", "Sketch from saved version"),
+            attr("graph", "Function graph"), attr("x", "x"), attr("y", "f(x)"),
+            attr("expression", "Use an expression of up to 200 characters."), attr("netlist", "Use a netlist of up to 6,000 characters."),
+            attr("nodes", "Node voltages"), attr("branches", "Branch results"),
+            "\"nodeHeads\":${std.json.encode(["Node", "Voltage (V)"].to_vec())}",
+            "\"branchHeads\":${std.json.encode(["Component", "Voltage (V)", "Current (A)"].to_vec())}"].to_vec()),
+        _ => "null"
+    }
+}

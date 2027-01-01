@@ -316,6 +316,15 @@ pub fn learn_open_link(window: WebviewWindow, link: String) -> Result<(), String
         "programming" => "https://workspace.bueteee.workers.dev",
         "claude-study" => "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BUET%20EEE&connectorUrl=https%3A%2F%2Fworkspace.bueteee.workers.dev%2Fstudy",
         "claude-planner" => concat!("https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BUET%20EEE&connectorUrl=https%3A%2F%2Fworkspace.bueteee.workers.dev", "%2Fmcp"),
+        "passkey-settings" => "https://workspace.bueteee.workers.dev/#passkeys",
+        link if link.starts_with("passkey:") => {
+            let binding = &link["passkey:".len()..];
+            if binding.len() != 64 || !binding.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("Invalid sign-in request.".into());
+            }
+            drive_url = format!("https://workspace.bueteee.workers.dev/desktop-sign-in#passkey={binding}");
+            drive_url.as_str()
+        }
         link if link.starts_with("drive-folder:") => {
             let id = &link["drive-folder:".len()..];
             if !(1..=128).contains(&id.len()) ||

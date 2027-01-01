@@ -16,11 +16,12 @@ async function until(check) {
 
 function page(stored, remote, locks) {
   const on = {}, status = { textContent: "" }, applied = [], reloads = [];
-  const other = { textContent: "", replaceChildren() {}, append() {} };
-  const node = () => ({ setAttribute() {}, append() {}, prepend() {}, addEventListener() {}, querySelectorAll: () => [],
+  const other = { textContent: "", replaceChildren() {}, append() {}, querySelectorAll: () => [], querySelector: () => null };
+  const node = () => ({ childNodes: [], style: {}, setAttribute() {}, removeAttribute() {}, append() {}, prepend() {}, replaceChildren() {}, addEventListener() {}, querySelectorAll: () => [],
     querySelector: selector => selector === "#sync-status" ? status : other });
   const document = {
     readyState: "complete", visibilityState: "visible", body: { inert: false }, getElementById() {}, createElement: node,
+    createTextNode: data => ({ nodeType: 3, data }),
     addEventListener(type, run) { (on[type] ||= []).push(run); },
     dispatchEvent(event) { for (const run of on[event.type] || []) run(event); },
     querySelector: selector => selector.includes("settings-grid") ? node() : { textContent: "Assessments" },

@@ -1,0 +1,289 @@
+namespace planner
+
+// Term Final Practice screen: filters, pickers, pagination, status messages, and question cards.
+
+fn tfp_plural(n: u64) -> str { "$n ${if n == 1 { "question" } else { "questions" }}" }
+
+fn tfp_commas(n: u64) -> str {
+    let raw = "$n"
+    let len = raw.len()
+    if len <= 3 { return raw }
+    let parts = none_yet()
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 { parts.push(",") }
+        parts.push(raw[i..(i + 1)].clone())
+    }
+    std.text.join(parts, "")
+}
+
+fn tfp_table(rows: Vec<std.json.Value>) -> str {
+    let width: u64 = 0
+    for row in rows {
+        if row is .List { items } { if items.len() > width { width = items.len() } }
+    }
+    let head_row = rows.len() > 2
+    let trs = none_yet()
+    for r in 0..rows.len() {
+        let tds = none_yet()
+        if rows[r] is .List { items } {
+            for c in 0..width {
+                let tag = if head_row { if r == 0 { "th" } else { "td" } } else { if c == 0 { "th" } else { "td" } }
+                let val = if c < items.len() { items[c].as_str() ?? "" } else { "" }
+                tds.push(tree(tag, none_yet(), [quoted(val)].to_vec()))
+            }
+        }
+        trs.push(tree("tr", none_yet(), tds))
+    }
+    boxed("div", "tf-table-wrap", [boxed("table", "tf-table", trs)].to_vec())
+}
+
+fn tfp_rich(words: str) -> Vec<str> {
+    let out = none_yet()
+    for p in question_parts(words, true) {
+        if p.as_str() is .Some(s) {
+            out.push(quoted(s))
+            continue
+        }
+        if is_list(p, "rows") {
+            out.push(tfp_table(value_list(p, "rows")))
+            continue
+        }
+        let caption = read_text(p, "caption")
+        let alt = if caption.is_empty() { "Figure" } else { caption.clone() }
+        let img = tree("img", [
+            attr("src", read_text(p, "src")),
+            attr("alt", alt),
+            attr("loading", "lazy"),
+            attr("decoding", "async"),
+        ].to_vec(), none_yet())
+        let kids = [img].to_vec()
+        if !caption.is_empty() { kids.push(tree("figcaption", none_yet(), [quoted(caption)].to_vec())) }
+        out.push(boxed("figure", "tf-fig", kids))
+    }
+    out
+}
+
+fn tfp_question(root: std.json.Value) -> str {
+    let index = amount_at(root, "index").to_u64()
+    let id_prefix = or_text(read_text(root, "idPrefix"), "tf-a-")
+    let course = read_text(root, "course")
+    let exam = read_text(root, "exam")
+    let is_ct = true_flag(root, "isCt")
+    let reveal = true_flag(root, "reveal")
+    let q_text = read_text(root, "q")
+    let a_text = read_text(root, "a")
+    let image = read_text(root, "image")
+    let head_words = "Item ${index + 1} \u{00b7} $course${if exam.is_empty() { "" } else { " \u{00b7} $exam" }}"
+    let head = worded("p", "tf-exam", head_words)
+    let q_kids = if is_ct {
+        let kids = [quoted(q_text)].to_vec()
+        if !image.is_empty() {
+            let img = tree("img", [attr("src", image), attr("alt", "Question attachment"), attr("loading", "lazy")].to_vec(), none_yet())
+            kids.push(boxed("figure", "tf-fig", [img].to_vec()))
+        }
+        kids
+    } else { tfp_rich(q_text) }
+    let q_node = boxed("div", "tf-q", q_kids)
+    let ans_id = "$id_prefix$index"
+    let ans_kids = none_yet()
+    if reveal {
+        if !trim_wide(a_text).is_empty() {
+            if read_text(root, "by") == "solved" {
+                ans_kids.push(worded("p", "cgpa-hint", "Not from your handbook. Worked out for this app, so check it before you rely on it."))
+            }
+            if is_ct { ans_kids.push(quoted(a_text)) }
+            else { for part in tfp_rich(a_text) { ans_kids.push(part.clone()) } }
+        } else {
+            ans_kids.push(quoted(if is_ct { "No solution saved for this CT question yet." } else { "The handbook has no answer for this question yet." }))
+        }
+    }
+    let ans_node = tree("div", [attr("class", "tf-a"), attr("id", ans_id.clone()), flag("hidden", true)].to_vec(), ans_kids)
+    let btn_node = tree("button", [
+        attr("type", "button"),
+        attr("class", "planner-button tf-reveal"),
+        attr("aria-expanded", "false"),
+        attr("aria-controls", ans_id),
+    ].to_vec(), [quoted("Show answer")].to_vec())
+    let fields = [
+        "\"head\":$head",
+        "\"question\":$q_node",
+        "\"button\":$btn_node",
+        "\"answer\":$ans_node",
+        attr("showLabel", "Show answer"),
+        attr("hideLabel", "Hide answer"),
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn tfp_select(root: std.json.Value) -> str {
+    let items = value_list(root, "items")
+    let previous = read_text(root, "previous")
+    let placeholder = read_text(root, "placeholder")
+    let opts = [tree("option", [attr("value", "")].to_vec(), [quoted(placeholder)].to_vec())].to_vec()
+    let kept = false
+    for item in items {
+        let val = read_text(item, "value")
+        let label = read_text(item, "label")
+        if val == previous { kept = true }
+        opts.push(tree("option", [attr("value", val)].to_vec(), [quoted(label)].to_vec()))
+    }
+    let fields = [
+        "\"options\":${trees(opts)}",
+        attr("value", if kept { previous } else { "" }),
+        flag("disabled", items.is_empty()),
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn tfp_pick_btn(key: str, strong: str, span: str, small: str, has_pressed: bool, pressed: bool, extra_class: str, action: Vec<str>) -> str {
+    let attrs = [attr("type", "button"), attr("data-key", key)].to_vec()
+    if !extra_class.is_empty() { attrs.push(attr("class", extra_class)) }
+    if has_pressed { attrs.push(attr("aria-pressed", "$pressed")) }
+    attrs.push(does("click", action))
+    let kids = none_yet()
+    if !strong.is_empty() { kids.push(tree("strong", none_yet(), [quoted(strong)].to_vec())); kids.push(quoted(" ")) }
+    if !span.is_empty() { kids.push(tree("span", none_yet(), [quoted(span)].to_vec())); kids.push(quoted(" ")) }
+    if !small.is_empty() { kids.push(tree("small", none_yet(), [quoted(small)].to_vec())); kids.push(quoted(" ")) }
+    tree("button", attrs, kids)
+}
+
+fn tfp_pickers(root: std.json.Value) -> str {
+    let has_course = true_flag(root, "hasCourse")
+    let courses = none_yet()
+    let chapters = none_yet()
+    if !has_course {
+        for c in value_list(root, "courses") {
+            let code = read_text(c, "code")
+            let count = amount_at(c, "count").to_u64()
+            courses.push(tfp_pick_btn(code.clone(), code.clone(), read_text(c, "title"), tfp_plural(count), false, false, "", ["course", code].to_vec()))
+        }
+    } else {
+        let selected_ch = read_text(root, "chapter")
+        let selected_lesson = read_text(root, "lesson")
+        let total = amount_at(root, "total").to_u64()
+        chapters.push(tfp_pick_btn("", "", "All chapters", "$total", true, selected_ch.is_empty(), "", ["chapter", ""].to_vec()))
+        for ch in value_list(root, "chapters") {
+            let idx = read_text(ch, "index")
+            let open = idx == selected_ch
+            let ch_total = amount_at(ch, "total").to_u64()
+            let next_ch = if open { "" } else { idx.clone() }
+            chapters.push(tfp_pick_btn(idx.clone(), "", read_text(ch, "label"), "$ch_total", true, open, "", ["chapter", next_ch].to_vec()))
+            let lessons = value_list(ch, "lessons")
+            if open && lessons.len() >= 2 {
+                for l in lessons {
+                    let sec = read_text(l, "section")
+                    let on = sec == selected_lesson
+                    let next_l = if on { "" } else { sec.clone() }
+                    let l_count = amount_at(l, "count").to_u64()
+                    chapters.push(tfp_pick_btn("$idx/$sec", "", read_text(l, "title"), "$l_count", true, on, "tf-lesson-row", ["lesson", next_l].to_vec()))
+                }
+            }
+        }
+    }
+    let fields = [
+        attr("stage", if has_course { "questions" } else { "course" }),
+        flag("hideAllCourses", !has_course),
+        "\"courses\":${trees(courses)}",
+        "\"chapters\":${trees(chapters)}",
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn tfp_list_state(root: std.json.Value) -> str {
+    let kind = read_text(root, "state")
+    if kind == "noTermQuestions" {
+        let label = read_text(root, "termLabel")
+        let fields = [
+            attr("fact", "No past questions for $label yet"),
+            attr("status", "CT questions, practice sets and revision cards still work. Pick another term to see its questions."),
+            flag("hidePages", true),
+            flag("hideMode", true),
+        ].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    if kind == "overview" {
+        let count = amount_at(root, "count").to_u64()
+        let fact = if count > 0 { "${tfp_commas(count)} past questions" } else { "Past term-final questions" }
+        let status = if true_flag(root, "hasTerms") { "Choose a course to browse its questions." } else { "No past term-final questions yet." }
+        let fields = [attr("fact", fact), attr("status", status), flag("hidePages", true), flag("hideMode", true)].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    if kind == "empty" {
+        let total = amount_at(root, "total").to_u64()
+        let course = read_text(root, "course")
+        let fields = [
+            attr("fact", "${tfp_plural(total)} in $course"),
+            attr("status", "No questions match these filters. Try another chapter or year."),
+            flag("hidePages", true),
+            flag("hideMode", true),
+        ].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    let total = amount_at(root, "total").to_u64()
+    let course = read_text(root, "course")
+    let page_size = amount_at(root, "pageSize").to_u64()
+    let size = if page_size == 0 { 1u64 } else { page_size }
+    let last_page = if total == 0 { 0u64 } else { (total - 1) / size }
+    let raw_page = amount_at(root, "page").to_u64()
+    let page = if raw_page > last_page { last_page } else { raw_page }
+    let first = page * size
+    let last = if first + size < total { first + size } else { total }
+    let book = amount_at(root, "book").to_u64()
+    let solved = amount_at(root, "solved").to_u64()
+    let status_book = if book > 0 { "$book ${if book == 1 { "has" } else { "have" }} a handbook answer." } else { "No handbook answers for these yet." }
+    let status_solved = if solved > 0 { " $solved ${if solved == 1 { "has an answer" } else { "have answers" }} worked out for this app." } else { "" }
+    let label = if size == 1 { "$last of $total" } else { "${first + 1}\u{2013}$last of $total" }
+    let fields = [
+        attr("fact", "${tfp_plural(total)} in $course"),
+        attr("status", "$status_book$status_solved"),
+        flag("hideMode", false),
+        flag("hidePages", last_page == 0),
+        attr("pageLabel", label),
+        flag("disablePrev", page == 0),
+        flag("disableNext", page == last_page),
+        "\"page\":$page",
+        "\"first\":$first",
+        "\"last\":$last",
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn tfp_mode(root: std.json.Value) -> str {
+    let noun = if amount_at(root, "pageSize").to_u64() == 1 { "question" } else { "page" }
+    "\u{7b}${attr("prev", "Previous $noun")},${attr("next", "Next $noun")}\u{7d}"
+}
+
+fn tfp_back_topic(root: std.json.Value) -> str {
+    let section = read_text(root, "section")
+    let title = read_text(root, "title")
+    quoted("Back to $section${if title.is_empty() { "" } else { " $title" }}")
+}
+
+fn tfp_lesson_label(l: std.json.Value) -> str {
+    let section = read_text(l, "section")
+    let title = read_text(l, "title")
+    let count = amount_at(l, "count").to_u64()
+    let show_sec = true_flag(l, "showSection")
+    quoted("${if show_sec { "$section " } else { "" }}$title ($count)")
+}
+
+fn tfp_waiting(root: std.json.Value) -> str {
+    if read_text(root, "state") == "loading" {
+        return "\u{7b}${attr("text", "Loading past questions\u{2026}")}\u{7d}"
+    }
+    "\u{7b}${attr("text", "Could not load the past questions. Check your connection. ")},${attr("button", "Try again")}\u{7d}"
+}
+
+fn tfp_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "question" => tfp_question(root),
+        "select" => tfp_select(root),
+        "pickers" => tfp_pickers(root),
+        "listState" => tfp_list_state(root),
+        "mode" => tfp_mode(root),
+        "backTopic" => tfp_back_topic(root),
+        "lessonLabel" => tfp_lesson_label(root),
+        "waiting" => tfp_waiting(root),
+        _ => "null"
+    }
+}

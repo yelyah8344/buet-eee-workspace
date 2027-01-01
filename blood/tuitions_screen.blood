@@ -1,0 +1,166 @@
+namespace planner
+
+fn tui_plural(n: i64, unit: str) -> str { "$n $unit${if n == 1 { "" } else { "s" }}" }
+fn tui_money(t: std.json.Value) -> str { grouped_amount(number_words(amount_at(t, "amount"))) }
+
+fn tui_dates(t: std.json.Value, key: str) -> Vec<str> {
+    let dates = none_yet()
+    for d in value_list(t, key) { dates.push(d.as_str() ?? "") }
+    dates.sort()
+    dates
+}
+
+fn tui_blocks(t: std.json.Value, dates: Vec<str>, cycle: i64, fresh: str) -> str {
+    let label = attr("aria-label", "${dates.len()} of $cycle days done")
+    let role = attr("role", "img")
+    if cycle > 40 {
+        let ratio = if dates.len() >= cycle.to_u64() { "1" } else { number_words(dates.len().to_f64() / cycle.to_f64()) }
+        let fill = tree("div", [attr("class", "tuition-progress-fill"), attr("style", "transform:scaleX($ratio)")].to_vec(), none_yet())
+        return tree("div", [attr("class", "tuition-progress"), role, label].to_vec(), [fill].to_vec())
+    }
+    let kids = none_yet()
+    let n = if cycle < 8 { 8i64 } else if cycle > 14 { 14i64 } else { cycle }
+    let count = if cycle > dates.len().to_i64() { cycle.to_u64() } else { dates.len() }
+    for i in 0..count {
+        let date = if i < dates.len() { dates[i].clone() } else { "" }
+        let class = "tuition-block"
+        if !date.is_empty() {
+            class.push(" is-done")
+            if fresh == "${read_text(t, "id")} $date" { class.push(" is-new") }
+        }
+        if i.to_i64() >= cycle { class.push(" is-extra") }
+        let day = if date.len() >= 10 { "${decimal_part(date, 8, 2)}" } else { "" }
+        kids.push(tree("span", [attr("class", class), if date.is_empty() { "" } else { attr("title", date) }].to_vec(), [quoted(day)].to_vec()))
+    }
+    tree("div", [attr("class", "tuition-blocks"), role, label, attr("style", "--n:$n")].to_vec(), kids)
+}
+
+fn tui_button(t: std.json.Value, class: str, text: str, op: str, arg: str, disabled: bool) -> str {
+    let id = read_text(t, "id")
+    let label = if arg.is_empty() || op == "log" { attr("aria-label", "$text, ${read_text(t, "name")}") } else { "" }
+    tree("button", [attr("type", "button"), attr("class", class), attr("data-key", "$id$op"), label,
+        flag("disabled", disabled), does("click", [op.clone(), id, arg.clone()].to_vec())].to_vec(), [quoted(text)].to_vec())
+}
+
+fn tui_calendar(t: std.json.Value, today: str, current: Vec<str>, paid: Vec<str>) -> str {
+    let months = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+    let view = read_text(t, "month")
+    let first = if valid_day(view) { view } else if valid_day(today) { "${today[0..7]}-01" } else { return boxed("div", "", none_yet()) }
+    let (y, m) = (decimal_part(first, 0, 4), decimal_part(first, 5, 2))
+    let month = months[(m - 1).to_u64()].clone()
+    let days = month_days(y, m)
+    let controls = boxed("div", "cal-controls", [
+        tui_button(t, "btn btn-sm cal-prev", "‹ Prev", "prev", "${shift_local(first, -1)[0..7]}-01", false),
+        worded("span", "cal-label", "$month $y"),
+        tui_button(t, "btn btn-sm cal-next", "Next ›", "next", shift_local(first, days), false),
+        tui_button(t, "btn btn-sm cal-today", "Today", "today", "today", false)].to_vec())
+    let cells = none_yet()
+    for d in ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"] { cells.push(worded("span", "cal-header-cell", d)) }
+    for i in 0..day_of_week(first) { cells.push(boxed("span", "cal-empty", none_yet())) }
+    for day in 1..(days + 1) {
+        let date = "$y-${two_digits(m)}-${two_digits(day)}"
+        let class = "cal-day"
+        if current.contains(date) { class.push(" is-attended") }
+        if paid.contains(date) { class.push(" is-paid") }
+        if date == today { class.push(" is-today") }
+        let id = read_text(t, "id")
+        cells.push(tree("button", [attr("type", "button"), attr("class", class), attr("data-key", "$id$date"),
+            attr("aria-label", "$day $month${if paid.contains(date) { ", paid" } else { "" }}"), attr("aria-pressed", "${current.contains(date)}"),
+            does("click", ["log", id, date].to_vec())].to_vec(), [quoted("$day")].to_vec()))
+    }
+    boxed("div", "", [controls, boxed("div", "cal-grid", cells)].to_vec())
+}
+
+fn tui_panel(t: std.json.Value, kind: str, summary: str, content: str) -> str {
+    let key = "${read_text(t, "id")}$kind"
+    tree("details", [attr("class", "tuition-$kind"), flag("open", true_flag(value_at(t, "panels"), kind))].to_vec(),
+        [tree("summary", [attr("class", ""), attr("data-key", key)].to_vec(), [quoted(summary)].to_vec()), content.clone()].to_vec())
+}
+
+fn tui_history(t: std.json.Value) -> str {
+    let history = value_list(t, "history")
+    let total = 0.0f64
+    let rows = none_yet()
+    for i in 0..history.len() {
+        total += amount_at(history[i], "amount")
+        let h = history[history.len() - 1 - i].clone()
+        rows.push(worded("li", "", "${read_text(h, "paidAt")}: ${tui_plural(amount_at(h, "days").to_i64(), "day")}, ৳${tui_money(h)}"))
+    }
+    let body = if rows.is_empty() { worded("p", "empty-msg", "No payments recorded yet.") } else { boxed("ul", "tuition-history-list", rows) }
+    tui_panel(t, "history", "Paid so far: ৳${grouped_amount(number_words(total))} over ${tui_plural(history.len().to_i64(), "cycle")}", body)
+}
+
+fn tui_card(t: std.json.Value, today: str, fresh: str) -> str {
+    let (current, paid) = (tui_dates(t, "currentDates"), tui_dates(t, "paidDates"))
+    let (done, cycle) = (current.len().to_i64(), amount_at(t, "cycleDays").to_i64())
+    let left = cycle - done
+    let title = [quoted(read_text(t, "name"))].to_vec()
+    let subject = read_text(t, "subject")
+    if !subject.is_empty() { title.push(worded("span", "tuition-subject", " $subject")) }
+    let header = boxed("div", "tuition-header", [boxed("h3", "tuition-title", title), worded("span", "tuition-count", "$done / $cycle")].to_vec())
+    let line = if left > 0 { "${tui_plural(left, "day")} left until ৳${tui_money(t)}." }
+        else { "Cycle complete. ৳${tui_money(t)} is due${if left == 0 { "." } else { ", and ${tui_plural(-left, "day")} ${if left == -1 { "counts" } else { "count" }} toward the next cycle." }}" }
+    let actions = none_yet()
+    if left <= 0 { actions.push(tui_button(t, "tuition-pay-btn is-due", "Mark paid", "pay", "", false)) }
+    let (settled, logged) = (paid.contains(today), current.contains(today))
+    actions.push(tui_button(t, if !settled && !logged && left > 0 { "tuition-log daily-main" } else { "tuition-log" },
+        if settled { "Today is paid for" } else if logged { "Undo today" } else { "Log today" }, "log", today, settled))
+    if left > 0 && done > 0 { actions.push(tui_button(t, "tuition-pay-btn", "Settle early", "pay", "", false)) }
+    actions.push(tui_button(t, "tuition-edit-btn", "Edit", "edit", "", false))
+    actions.push(tui_button(t, "tuition-remove-btn", "Remove", "remove", "", false))
+    let calendar = tui_panel(t, "calendar", "Mark other days", tui_calendar(t, today, current, paid))
+    tree("section", [attr("class", "tuition-card"), attr("data-id", read_text(t, "id"))].to_vec(), [
+        header, tui_blocks(t, current, cycle, fresh), worded("p", "tuition-line", line), boxed("div", "tuition-header-actions", actions),
+        boxed("div", "tuition-panels", [calendar, tui_history(t)].to_vec())].to_vec())
+}
+
+fn tui_page(root: std.json.Value) -> str {
+    let rows = none_yet()
+    let overview = true_flag(root, "overview")
+    for t in value_list(root, "list") {
+        if !overview { rows.push(tui_card(t, read_text(root, "today"), read_text(root, "fresh"))); continue }
+        let (done, cycle) = (value_list(t, "currentDates").len().to_i64(), amount_at(t, "cycleDays").to_i64())
+        let kids = [quoted("${read_text(t, "name")} — $done/$cycle days (৳${tui_money(t)})")].to_vec()
+        if done >= cycle { kids.push(quoted(" ")); kids.push(worded("span", "badge badge-exam", "Payment Due")) }
+        rows.push(boxed("li", "ov-tuition-item", kids))
+    }
+    let empty = rows.is_empty()
+    if empty && !overview { rows.push(worded("p", "empty-msg", "Add the student, the payment and how many days it covers. Then press once after each day you teach.")) }
+    "\u{7b}\"view\":${trees(rows)},\"addClass\":\"daily-main\",\"empty\":$empty,\"show\":${!empty}\u{7d}"
+}
+
+fn tui_message(root: std.json.Value) -> str {
+    let t = value_at(root, "t")
+    let name = read_text(t, "name")
+    let (done, cycle) = (value_list(t, "currentDates").len().to_i64(), amount_at(t, "cycleDays").to_i64())
+    let carried = amount_at(root, "carried").to_i64()
+    match read_text(root, "message") {
+        "error" => match amount_at(root, "problem").to_i32() {
+            1 => "Please enter a tuition name.", 2 => "Please enter a valid non-negative amount.",
+            _ => "Please enter a valid positive integer for cycle days."
+        },
+        "title" => if is_record(t) { "Edit tuition" } else { "Add a tuition" },
+        "submit" => if is_record(t) { "Save" } else { "Add Tuition" },
+        "saved" => "Tuition \"$name\" ${if true_flag(root, "added") { "added." } else { "updated." }}",
+        "remove" => "Remove tuition \"$name\"? This cannot be undone.",
+        "removed" => "Tuition \"$name\" removed.",
+        "settled" => "Date already settled in a paid cycle.",
+        "marked" => if done >= cycle { "Payment due for $name ($cycle days reached)!" } else { "$done / $cycle days marked for $name." },
+        "pay" => {
+            let days = if cycle > 0 && cycle < done { cycle } else { done }
+            let extra = done - days
+            let msg = "Record payment of ৳${read_text(root, "amount")} for $days days and start a new cycle?"
+            if extra > 0 { msg.push("\n\nThe $extra extra day${if extra == 1 { "" } else { "s" }} will count toward the next cycle.") }
+            msg
+        },
+        "paid" => "Payment recorded for \"$name\". New cycle started${if carried > 0 { " with $carried / $cycle days already done." } else { "." }}",
+        "batch" => "Added ${std.text.join(tui_names(root), ", ")}. Set the payment details in Tuitions.",
+        _ => ""
+    }
+}
+
+fn tui_names(root: std.json.Value) -> Vec<str> {
+    let names = none_yet()
+    for name in value_list(root, "names") { names.push(name.as_str() ?? "") }
+    names
+}

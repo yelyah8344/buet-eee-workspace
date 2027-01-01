@@ -7,7 +7,9 @@
   const has = code => COURSES.includes(code);
   const activeSem = () => window.BUET_CATALOG?.active?.() || "";
   const ownTerm = () => window.BUET_CATALOG?.SEMESTERS[activeSem()]?.label || "";
-  const noSheets = term => "There are no lab sheets for " + term + " yet. Your readings and report still work.";
+  const { ask, draw } = window.PlannerView;
+  const page = (part, data) => ask("labTools", { part, ...data });
+  const msg = (key, data) => page("sheetMessage", { key, ...data });
   const $ = id => document.getElementById(id);
 
   function readLast() {
@@ -87,34 +89,28 @@
     function render(last) {
       selection = resolveSelection(index, last);
       const own = ownTerm();
-      term.replaceChildren(...(own && !index.has(own) ? [...selection.terms, own].sort() : selection.terms).map(label => new Option(label)));
+      const termList = own && !index.has(own) ? [...selection.terms, own].sort() : selection.terms;
+      draw(term, page("sheetTerms", { terms: termList }), () => {});
       const empty = !!own && last.term === own && !index.has(own);
       course.disabled = experiment.disabled = open.disabled = download.disabled = empty;
       if (empty) {
         currentSheet = null;
         term.value = own;
-        course.replaceChildren();
-        experiment.replaceChildren();
+        draw(course, page("sheetCourses", { courses: [] }), () => {});
+        draw(experiment, page("sheetExperiments", { groups: [] }), () => {});
         saveLast({ term: own });
-        status.textContent = noSheets(own) + " Pick another term to see its sheets.";
+        status.textContent = msg("noSheetsPick", { term: own });
         notifyPick();
         return;
       }
       term.value = selection.term;
-      course.replaceChildren(...selection.courses.map(label => new Option(label)));
+      draw(course, page("sheetCourses", { courses: selection.courses }), () => {});
       course.value = selection.course;
-      experiment.replaceChildren();
-      for (const [group, sheets] of selection.groups) {
-        const options = sheets.map(sheet => new Option(sheet.title, sheet.file));
-        if (group) {
-          const optgroup = document.createElement("optgroup");
-          optgroup.label = group;
-          optgroup.append(...options);
-          experiment.append(optgroup);
-        } else {
-          experiment.append(...options);
-        }
-      }
+      const groups = [...selection.groups].map(([label, sheets]) => ({
+        label,
+        sheets: sheets.map(s => ({ file: s.file, title: s.title })),
+      }));
+      draw(experiment, page("sheetExperiments", { groups }), () => {});
       const file = selection.sheet.file;
       currentSheet = { course: selection.sheet.course, title: selection.sheet.title };
       experiment.value = file;
@@ -129,7 +125,7 @@
     async function readSheet(save) {
       const sheet = selection.sheet;
       open.disabled = download.disabled = true;
-      status.textContent = save ? "Downloading PDF…" : "Opening PDF…";
+      status.textContent = msg(save ? "downloading" : "opening");
       try {
         const data = await window.PlannerAccount.fetchLabSheets({ file: "handbooks/" + sheet.file.replace(/^handbooks\//, ""), signal });
         if (signal.aborted) return;
@@ -147,7 +143,7 @@
           link.click();
         } else {
           await window.PlannerHandbookReader.open({
-            title: sheet.course + " · " + sheet.title,
+            title: msg("readerTitle", { course: sheet.course, title: sheet.title }),
             fileName,
             data,
             signal,
@@ -155,7 +151,7 @@
         }
         if (!signal.aborted) status.textContent = "";
       } catch {
-        if (!signal.aborted && selection.sheet === sheet) status.textContent = "Could not load this lab sheet. Check your connection and BUET EEE sign-in.";
+        if (!signal.aborted && selection.sheet === sheet) status.textContent = msg("loadFailed");
       } finally {
         if (!signal.aborted) open.disabled = download.disabled = course.disabled; // still off for a term without sheets
       }
@@ -193,7 +189,7 @@
     text.dataset.sheets ??= text.textContent;
     const courses = window.BUET_CATALOG?.SEMESTERS[activeSem()]?.courses || [];
     text.textContent = !courses.length || courses.some(course => has(course.code)) ? text.dataset.sheets
-      : noSheets(ownTerm()) + " To open another term's sheets, sign in with your BUET EEE account in Settings.";
+      : msg("noSheetsSignedOut", { term: ownTerm() });
   }
 
   document.addEventListener("planner:view", event => {

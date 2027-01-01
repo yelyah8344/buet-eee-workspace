@@ -11,17 +11,72 @@ const { PlannerBlood } = boot({ scripts: ["planner-blood.js"] }).window;
 function assistant(options = {}) {
   const elements = new Map();
   const state = { calls: [], submitted: 0 };
-  const node = () => ({
-    value: "", textContent: "", handlers: {}, children: [], classList: { toggle() {} },
-    addEventListener(type, fn) { this.handlers[type] = fn; },
-    setAttribute(name, value) { this[name] = value; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    focus() { state.focus = this; },
-    requestSubmit() { state.submitted++; this.handlers.submit({ preventDefault() {} }); },
+  const node = (tag = "div") => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      parentNode: null,
+      value: "", textContent: "", handlers: {}, children: [], classList: { toggle() {} },
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
+      addEventListener(type, fn) {
+        this.handlers[type] = fn;
+        (this._listeners ||= {})[type] ||= [];
+        this._listeners[type].push(fn);
+      },
+      emit(type, ev = {}) {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { type, target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur._listeners?.[event.type] || []) fn(event);
+        }
+      },
+      setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; if (name === "disabled") this.disabled = false; if (name === "hidden") this.hidden = false; },
+      append(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.push(...items);
+      },
+      replaceChildren(...items) { this.children = []; this.append(...items); },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      focus() { state.focus = this; },
+      requestSubmit() { state.submitted++; this.handlers.submit({ preventDefault() {} }); },
+    };
+    return el;
+  };
+  const makeText = text => ({
+    nodeType: 3, data: String(text), parentNode: null,
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx < 0) return;
+      if (next && typeof next === "object") next.parentNode = this.parentNode;
+      this.parentNode.children[idx] = next;
+      this.parentNode = null;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
   });
   const document = {
-    ...node(), createElement: node,
+    ...node("document"), createElement: node, createTextNode: makeText,
     getElementById(id) { if (!elements.has(id)) elements.set(id, node()); return elements.get(id); },
   };
   const get = id => document.getElementById("assistant-" + id);
@@ -42,8 +97,8 @@ function assistant(options = {}) {
     PlannerTools: { dateString: () => "2026-12-24", assistantContext: () => ({ today: "2026-12-24", classes: [], deadlines: [] }) },
   };
   if (!options.unsupported) window[options.prefixed ? "webkitSpeechRecognition" : "SpeechRecognition"] = Recognition;
-  const context = vm.createContext({ window, document, setTimeout, clearTimeout });
-  for (const file of ["dictation.js", "assistant-nlu.js", "assistant.js"]) {
+  const context = vm.createContext({ window, document, atob, TextEncoder, TextDecoder, WebAssembly, setTimeout, clearTimeout });
+  for (const file of ["planner-blood.js", "planner-view.js", "dictation.js", "assistant-nlu.js", "assistant.js"]) {
     vm.runInContext(readFileSync(join(ROOT, "scripts", file), "utf8"), context);
   }
   const semester = sem => document.handlers["planner:assistant-data"]({ detail: { snapshot: () => ({ sem, courses: [] }) } });
@@ -100,7 +155,7 @@ for (const [name, interrupt] of [
   ["Ask", h => h.get("form").requestSubmit()],
   ["typing", h => { h.input.value = "edited"; h.input.handlers.input(); }],
   ["New chat", h => h.get("clear").handlers.click()],
-  ["example", h => h.get("examples").children[1].handlers.click()],
+  ["example", h => h.get("examples").children[1].emit("click")],
   ["leaving", h => h.document.handlers["planner:view"]({ detail: "overview" })],
   ["semester change", h => h.semester("L3T1")],
 ]) {

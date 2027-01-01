@@ -320,9 +320,6 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
 .tt-block.is-overlap{background:#fef2f2;border-left:3px solid #dc2626;color:#991b1b;outline:2px dashed #dc2626}
 .tt-block.is-extra{outline:1.5px solid #d97706}
 .tt-extra-pill{display:inline-block;margin-left:5px;padding:0 5px;border-radius:4px;background:#fef3c7;color:#92400e;font-size:.66rem;font-weight:700;vertical-align:middle}
-.tt-block-del{position:absolute;top:3px;right:4px;width:16px;height:16px;padding:0;border:none;border-radius:4px;background:transparent;color:currentColor;opacity:.55;font-size:.82rem;line-height:1;font-weight:700;cursor:pointer}
-.tt-block-del:hover{opacity:1;background:rgba(220,38,38,.12);color:#dc2626}
-.routine-manage-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
 
 /* ── Tuitions & Attendance Calendar ────────────────────────── */
 .tuition-card{background:#fff;border-radius:10px;padding:18px;margin-bottom:16px;border:1px solid #e2e8f0;box-shadow:0 1px 3px rgba(0,0,0,.04)}
@@ -366,7 +363,7 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
   .overview-grid{grid-template-columns:1fr 1fr}
 }
 @media(max-width:860px){
-  .workspace-grid,.routine-manage-grid{grid-template-columns:1fr}
+  .workspace-grid{grid-template-columns:1fr}
   .overview-grid{grid-template-columns:1fr}
   header{height:auto;padding:12px 16px}
   main{padding:16px}
@@ -504,6 +501,8 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
   overflow-x: auto;
   margin-bottom: 12px;
 }
+.scan-table td:nth-last-child(-n+2) { min-width: 10rem; }
+.tt-block .tt-place { white-space: normal; overflow-wrap: anywhere; }
 .scan-table {
   width: 100%;
   border-collapse: collapse;
@@ -822,6 +821,7 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
 </nav>
 
 <main>
+<div id="place-bar" role="navigation" aria-label="Back, Forward and path"></div>
 
 <!-- ═══════ OVERVIEW ═══════ -->
 <div id="view-overview" class="view active">
@@ -902,14 +902,19 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
 
 <!-- ═══════ ROUTINE ═══════ -->
 <div id="view-routine" class="view">
-  <h2 class="view-title">Weekly routine. <span id="routine-fact" class="daily-fact"></span></h2>
+  <h2 class="view-title">Routine. <span id="routine-fact" class="daily-fact"></span></h2>
+  <div class="routine-tabs" role="tablist" aria-label="Routine">
+    <button type="button" role="tab" data-routine-tab="week" id="routine-week-tab" aria-controls="routine-week-pane" aria-selected="true">Week</button>
+    <button type="button" role="tab" data-routine-tab="dates" id="routine-dates-tab" aria-controls="routine-dates-pane" aria-selected="false" tabindex="-1">Term dates</button>
+  </div>
+  <div id="routine-week-pane" role="tabpanel" aria-labelledby="routine-week-tab">
   <div class="card">
     <div class="routine-bar">
       <button type="button" id="week-prev" class="planner-button" aria-label="Previous week">←</button>
       <button type="button" id="week-next" class="planner-button" aria-label="Next week">→</button>
       <strong id="routine-week" aria-live="polite"></strong>
       <button type="button" id="week-current" class="planner-button">This week</button>
-      <button type="button" id="routine-dates-open" class="planner-button">Class dates</button>
+      <button type="button" id="routine-picture" class="planner-button" aria-controls="routine-scan-card" aria-expanded="false">Fill from a picture</button>
       <button type="button" id="routine-add-open" class="planner-button daily-main">Add a class</button>
     </div>
     <div class="tt-scroll" id="routine-grid"></div>
@@ -932,7 +937,7 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
     <div class="scan-toolbar" id="scan-toolbar"></div>
     <div class="scan-table-wrap">
       <table class="scan-table">
-        <thead><tr><th>Add</th><th>Course</th><th>Day</th><th>Start</th><th>End</th><th>Place / Note</th></tr></thead>
+        <thead><tr><th>Add</th><th>Course</th><th>Day</th><th>Start</th><th>End</th><th>Room / note</th><th>Teachers</th></tr></thead>
         <tbody id="scan-tbody"></tbody>
       </table>
     </div>
@@ -957,21 +962,47 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
       <div id="scan-status" class="scan-status"></div>
     </div>
   </div>
+  </div>
+  <div id="routine-dates-pane" role="tabpanel" aria-labelledby="routine-dates-tab" hidden>
+    <div id="routine-dates"></div>
+    <section id="cal-google-card" aria-label="Google Calendar" hidden>
+      <button type="button" class="planner-button" id="cal-google-import" disabled>Add to Google Calendar</button>
+      <span>Classes, tests and deadlines for this term</span>
+      <p class="cgpa-hint" id="cal-google-status" role="status"></p>
+    </section>
+  </div>
+</div>
+
+<dialog id="term-calendar" class="planner-dialog" aria-labelledby="term-calendar-title"></dialog>
+<div id="routine-panel" popover="auto" role="dialog" aria-labelledby="routine-panel-title">
+  <h3 id="routine-panel-title"></h3>
+  <p id="routine-panel-detail"></p>
+  <div id="routine-actions"></div>
 </div>
 
 <dialog id="routine-add" class="planner-dialog" aria-labelledby="routine-add-title">
   <form id="routine-form">
-    <h3 id="routine-add-title">Add extra class</h3>
+    <h3 id="routine-add-title">Add a class</h3>
     <label><span>Course</span><select name="course" required></select></label>
+    <fieldset class="routine-frequency">
+      <legend>How often</legend>
+      <label><input type="radio" name="frequency" value="weekly" checked><span>Every week</span></label>
+      <label><input type="radio" name="frequency" value="extra"><span>Just once</span></label>
+    </fieldset>
+    <label><span>Day</span><select name="day" required>
+      <option value="6">Saturday</option><option value="0">Sunday</option><option value="1">Monday</option>
+      <option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option>
+    </select></label>
     <label><span>Date</span><input type="date" name="date" required></label>
     <div class="form-row">
       <label><span>Start Time</span><input type="time" name="start" required></label>
       <label><span>End Time</span><input type="time" name="end" required></label>
     </div>
-    <label><span>Place</span><input type="text" name="place" placeholder="e.g. R235 or Make-up"></label>
+    <label><span>Room number or name</span><input name="place" type="text" placeholder="R235 or AML"></label>
+    <label><span>Teachers</span><input name="teacher" type="text" placeholder="Name / name"></label>
     <output id="routine-add-error" aria-live="polite"></output>
     <div class="planner-actions">
-      <button type="submit">Add Extra Class</button>
+      <button type="submit">Add class</button>
       <button type="button" id="routine-add-close" class="planner-button">Close</button>
     </div>
   </form>
@@ -981,24 +1012,18 @@ form button[type=submit]:focus-visible, :is(.form-row, .view) label > span:first
   <form id="routine-occurrence-form">
     <h3 id="routine-dialog-title">Change class</h3>
     <p id="routine-dialog-detail"></p>
-    <label><span>Change</span><select name="operation">
-      <option value="move">Move this occurrence</option>
-      <option value="cancel">Cancel this occurrence</option>
-      <option value="series">Edit the regular timetable</option>
-    </select></label>
-    <fieldset id="routine-move-fields">
-      <label id="routine-move-date"><span>Date</span><input type="date" name="date" required></label>
-      <div class="form-row">
-        <label><span>Start</span><input type="time" name="start" required></label>
-        <label><span>End</span><input type="time" name="end" required></label>
-      </div>
-      <label><span>Room</span><input name="place" type="text"></label>
-    </fieldset>
+    <input type="hidden" name="operation">
+    <label id="routine-move-date"><span>Date</span><input type="date" name="date" required></label>
+    <div class="form-row">
+      <label><span>Start</span><input type="time" name="start" required></label>
+      <label><span>End</span><input type="time" name="end" required></label>
+    </div>
+    <label><span>Room number or name</span><input name="place" type="text" placeholder="R235 or AML"></label>
+    <label><span>Teachers</span><input name="teacher" type="text" placeholder="Name / name"></label>
     <output id="routine-dialog-error" aria-live="polite"></output>
     <div class="planner-actions">
       <button type="submit">Save change</button>
       <button type="button" id="routine-dialog-close" class="planner-button">Close</button>
-      <button type="button" id="routine-remove-series" class="planner-button">Remove from routine</button>
     </div>
   </form>
 </dialog>
@@ -3156,12 +3181,6 @@ Y = A &amp; B &amp; X</textarea></label>
       </div>
     </section>
   </div>
-  <section class="card" id="cal-google-card" aria-labelledby="cal-google-heading" hidden>
-    <h3 id="cal-google-heading">Google Calendar</h3>
-    <p class="cgpa-hint">Add this semester’s routine, assessments and deadlines to your primary Google Calendar.</p>
-    <button type="button" id="cal-google-import" disabled>Add to Google Calendar</button>
-    <p class="cgpa-hint" id="cal-google-status" role="status"></p>
-  </section>
   <h3 class="settings-subheading" id="settings-ai">AI for study help</h3>
   <section class="card" id="ai-connector" aria-labelledby="ai-heading">
     <h3 id="ai-heading">AI</h3>
@@ -3237,6 +3256,7 @@ Y = A &amp; B &amp; X</textarea></label>
 </main>
 
 <script src="scripts/planner-blood.js"></script>
+<script src="scripts/planner-view.js"></script>
 <script src="scripts/bsd-store.js"></script>
 <script src="scripts/handbooks-manifest.js"></script>
 <script src="scripts/planner-tools.js"></script>

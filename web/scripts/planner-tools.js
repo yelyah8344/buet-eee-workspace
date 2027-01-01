@@ -13,6 +13,9 @@
   }
 
   const core = window.PlannerBlood;
+  const view = window.PlannerView;
+  const ptAsk = (part, data) => view.ask("plannerTools", { part, ...data });
+  const ptMsg = key => ptAsk("message", { key });
   const shiftDate = (date, days) => core.records(core.shift_day, { date, days });
   const weekStart = date => core.records(core.shift_day, { date, week: true });
 
@@ -49,7 +52,7 @@
       return true;
     } catch {
       const status = byId("status");
-      if (status) status.textContent = "Could not save planner changes.";
+      if (status) status.textContent = ptMsg("saveError");
       return false;
     }
   }
@@ -100,33 +103,10 @@
       fields && { ...fields, sem, id, originalDate: date });
   }
 
-  function discardOccurrences(sem, ids) {
-    upsert("changes", { sem, ids }, null, true);
-  }
-
-  function setOptions(select, options, placeholder) {
-    const previous = select.value;
-    const entries = options.map(([value, label]) => new Option(label, value));
-    if (placeholder) entries.unshift(new Option(placeholder, ""));
-    select.replaceChildren(...entries);
-    if ([...select.options].some(option => option.value === previous)) select.value = previous;
-  }
-
-  function action(label, handler) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "planner-button";
-    button.textContent = label;
-    button.addEventListener("click", handler);
-    return button;
-  }
-
-  function item(label, ...controls) {
-    const li = document.createElement("li");
-    const text = document.createElement("span");
-    text.textContent = label;
-    li.append(text, ...controls);
-    return li;
+  function discardOccurrences(sem, ids, items) {
+    if (!items) return upsert("changes", { sem, ids }, null, true);
+    // A routine edit writes both lists together, so only prepare the retained rows here.
+    return core.records(core.retain_indices, { field: "changes", items, sem, ids })?.map(i => items[i]);
   }
 
   const eventKey = event => event.slotKey || event.id;
@@ -185,8 +165,7 @@
     const today = dateString(now);
     const next = nextClass(snapshot, now);
     byId("today-date").textContent = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-    byId("today-next").textContent = next ? next.course + " · " + (next.date === today ? "Today" : dateLabel(next.date)) +
-      " at " + next.start + (next.place ? " · " + next.place : "") : "No upcoming classes";
+    byId("today-next").textContent = view.ask("nextClass", { next, today });
     window.PlannerDashboard?.render(snapshot, today, pendingEvents(snapshot));
   }
 
@@ -201,29 +180,29 @@
     const within = date => date >= start && date <= end;
     const list = byId("routine-changes");
     const changes = state.changes.filter(x => x.sem === snapshot.sem && (within(x.originalDate) || within(x.date)))
-      .sort((a, b) => a.originalDate.localeCompare(b.originalDate));
-    list.replaceChildren();
-    for (const change of changes) {
-      const base = snapshot.routine.find(x => x.id === change.id);
-      if (!base || !changeFits(base, change)) continue;
-      const label = base.course + " · " + dateLabel(change.originalDate) + " " + base.start +
-        (change.cancelled ? " cancelled" : " → " + dateLabel(change.date) + " " + change.start +
-          (change.place ? " · " + change.place : ""));
-      list.append(item(label, action("Restore original", () => {
-        if (saveOccurrence(snapshot.sem, base.id, change.originalDate, null)) {
-          document.dispatchEvent(new Event("planner:routine-changed"));
-        }
-      })));
-    }
-    byId("routine-changes-wrap").hidden = !list.children.length;
+      .sort((a, b) => a.originalDate.localeCompare(b.originalDate))
+      .map(change => {
+        const base = snapshot.routine.find(x => x.id === change.id);
+        if (!base || !changeFits(base, change)) return null;
+        return { id: base.id, course: base.course, originalDate: change.originalDate, baseStart: base.start,
+          cancelled: !!change.cancelled, date: change.date, start: change.start, place: change.place || "" };
+      }).filter(Boolean);
+    const drawn = ptAsk("changes", { changes });
+    view.draw(list, drawn.items, ([op, id, origDate]) => {
+      if (op === "restore" && saveOccurrence(snapshot.sem, id, origDate, null)) {
+        document.dispatchEvent(new Event("planner:routine-changed"));
+      }
+    });
+    byId("routine-changes-wrap").hidden = drawn.hidden;
   }
 
   function fillGradeInputs(snapshot) {
     const course = byId("grade-course").value;
     const config = state.grades.find(x => x.sem === snapshot.sem && x.course === course);
     const slots = snapshot.courses.find(c => c.code === course);
-    byId("grade-best").value = config?.bestCt || 0;
-    byId("grade-settings").hidden = !slots?.ctCount;
+    const drawn = ptAsk("gradeInputs", { bestCt: config?.bestCt || 0, ctCount: slots?.ctCount || 0 });
+    byId("grade-best").value = drawn.bestCt;
+    byId("grade-settings").hidden = drawn.hideSettings;
   }
 
   function courseMarkSummary(course, marks, bestCt) {
@@ -250,70 +229,63 @@
     });
   }
 
-  // BUET letter cut-offs (percent) used as CT pace presets. Term finals are never shown,
-  // so this only says what CT average keeps a course on pace for a grade.
-  const ctLevels = [["A+", 80], ["A", 75], ["A-", 70], ["B+", 65], ["B", 60], ["B-", 55], ["C+", 50], ["C", 45], ["D", 40]];
-
   // Score each remaining CT needs (same fraction on each) for the best-N CT average to reach target.
   // scores: fractions 0..1 of graded CTs; target: percent. Average is over the N counted CTs.
   function ctTargetPlan(scores, ctCount, bestCt, target, remainingTotal) {
     return window.PlannerBlood.ask("ct_pace", "scores", { scores, ctCount, bestCt, target, remainingTotal });
   }
 
+  function formatPlan(plan, fmt) {
+    if (!plan || !fmt) return undefined;
+    return {
+      target: fmt(plan.target),
+      best: plan.best !== undefined ? fmt(plan.best) : "",
+      needMarks: plan.needMarks !== undefined ? fmt(plan.needMarks) : "",
+      total: plan.total !== undefined ? fmt(plan.total) : "",
+      needPct: plan.needPct !== undefined ? fmt(Math.ceil(plan.needPct)) : "",
+    };
+  }
+
   function ctTargetText(plan, fmt) {
-    if (!plan) return "";
-    const counted = "best " + plan.counted + " CT average of " + fmt(plan.target) + "%";
-    if (plan.status === "secured") return plan.remaining
-      ? "Already on pace: the " + counted + " holds even with 0 on the remaining CTs."
-      : "Reached: your " + counted + " is in.";
-    if (plan.status === "missed") return "All CTs are graded; your best " + plan.counted + " average is " + fmt(plan.best) + "%.";
-    if (plan.status === "out-of-reach") return "Out of reach: full marks on the remaining CTs gives " + fmt(plan.best) + "%.";
-    return "Need " + fmt(plan.needMarks) + " / " + fmt(plan.total) + " (" + fmt(Math.ceil(plan.needPct)) + "%) on each of the " +
-      plan.remaining + " remaining CT" + (plan.remaining === 1 ? "" : "s") + " for a " + counted + ".";
+    return ptAsk("ctTargetText", { plan, formatted: formatPlan(plan, fmt) });
   }
 
   function renderCtTarget(snapshot, course, marks, grade) {
     const box = byId("ct-target");
     if (!box) return;
-    box.hidden = !course?.ctCount;
-    if (box.hidden) return;
-    const plan = window.PlannerBlood.ask("ct_pace", "course", {
+    const plan = course?.ctCount ? window.PlannerBlood.ask("ct_pace", "course", {
       marks, course: course.code, ctCount: course.ctCount, bestCt: grade?.bestCt, target: grade?.ctTarget,
-    });
-    if (!plan) return;
-    const target = plan.target;
-    const select = byId("ct-target-level");
-    setOptions(select, ctLevels.map(([letter, pct]) => [String(pct), letter + " pace · " + pct + "%"]));
-    if (!ctLevels.some(([, pct]) => pct === target)) {
-      select.append(new Option("Custom · " + target + "%", String(target)));
-    }
-    select.value = String(target);
+    }) : null;
     const fmt = n => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const drawn = ptAsk("ctTarget", { ctCount: course?.ctCount || 0, plan, formatted: formatPlan(plan, fmt) });
+    box.hidden = drawn.hidden;
+    if (drawn.hidden || drawn.skip) return;
+    const select = byId("ct-target-level");
+    view.replace(select, drawn.options, () => {});
+    select.value = drawn.value;
     const out = byId("ct-target-result");
-    out.dataset.status = plan?.status || "";
-    out.textContent = ctTargetText(plan, fmt);
+    out.dataset.status = drawn.status;
+    out.textContent = drawn.text;
   }
 
   function renderGrades(snapshot) {
-    setOptions(byId("grade-course"), snapshot.courses.map(c => [c.code, c.code + " · " + c.name]));
-    const course = snapshot.courses.find(c => c.code === byId("grade-course").value);
+    const select = byId("grade-course");
+    const courses = ptAsk("gradeCourses", { courses: snapshot.courses, previous: select.value });
+    view.replace(select, courses.options, () => {});
+    select.value = courses.value;
+    const course = snapshot.courses.find(c => c.code === select.value);
     if (!course) return;
     const grade = state.grades.find(x => x.sem === snapshot.sem && x.course === course.code);
     const marks = snapshot.marks.filter(x => x.course === course.code);
     const result = courseMarkSummary(course, marks, grade?.bestCt);
     const fmt = n => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
-    const quantity = (count, singular, plural) => count + " " + (count === 1 ? singular : plural);
-    const list = byId("grade-summary");
-    const rows = [
-      item("Recorded total · " + fmt(result.earned) + " / " + fmt(result.total)),
-      item(quantity(result.ungradedCt, "ungraded class test", "ungraded class tests") + " · " +
-           quantity(result.ungradedLab, "ungraded lab test", "ungraded lab tests"))
-    ];
-    if (grade?.bestCt) rows.push(item(
-      "Adjusted recorded total · " + fmt(result.adjustedEarned) + " / " + fmt(result.adjustedTotal) +
-      " · " + quantity(result.countedCt, "CT counted", "CTs counted")));
-    for (const mark of marks) rows.push(item(mark.title + " · " + fmt(mark.earned) + " / " + fmt(mark.total)));
-    list.replaceChildren(...rows);
+    const formatted = {
+      earned: fmt(result.earned), total: fmt(result.total),
+      adjustedEarned: fmt(result.adjustedEarned), adjustedTotal: fmt(result.adjustedTotal),
+    };
+    const markFormatted = marks.map(m => ({ earned: fmt(m.earned), total: fmt(m.total) }));
+    const rows = ptAsk("gradeSummary", { result, bestCt: grade?.bestCt || 0, marks, formatted, markFormatted });
+    view.draw(byId("grade-summary"), rows, () => {});
     renderCtTarget(snapshot, course, marks, grade);
   }
 
@@ -325,7 +297,7 @@
 
   async function sendReminder(body) {
     const invoke = window.__TAURI__?.core?.invoke;
-    if (!invoke) throw new Error("Windows notifications require the installed app.");
+    if (!invoke) throw new Error(ptMsg("noDesktopNotify"));
     await invoke("show_planner_reminder", { body: body.slice(0, 300) });
   }
 
@@ -391,7 +363,7 @@
         try { BSDStore.setItem(sentKey, JSON.stringify(delivered)); }
         catch { /* Deduplicate in memory if desktop storage is full. */ }
       }).catch(error => {
-        byId("reminder-feedback").textContent = window.PLANNER_WEB ? String(error?.message || error) : "Windows could not show a reminder.";
+        byId("reminder-feedback").textContent = window.PLANNER_WEB ? String(error?.message || error) : ptMsg("reminderFailed");
       }).finally(() => pending.delete(reminder.id));
     }
   }
@@ -435,10 +407,10 @@
     byId("reminder-test").addEventListener("click", async () => {
       const feedback = byId("reminder-feedback");
       try {
-        await sendReminder(window.PLANNER_WEB ? "Browser reminders are ready." : "Windows reminders are ready.");
-        feedback.textContent = "Test notification sent.";
+        await sendReminder(ptMsg(window.PLANNER_WEB ? "testReadyWeb" : "testReadyDesktop"));
+        feedback.textContent = ptMsg("testSent");
       } catch (error) {
-        feedback.textContent = window.PLANNER_WEB ? String(error?.message || error) : "Windows could not show a test notification.";
+        feedback.textContent = window.PLANNER_WEB ? String(error?.message || error) : ptMsg("testFailed");
       }
     });
     const tick = () => {

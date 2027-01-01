@@ -1,0 +1,200 @@
+namespace planner
+
+fn ep_count(n: u64, noun: str) -> str { "$n $noun${if n == 1 { "" } else { "s" }}" }
+fn ep_press(label: str, op: str) -> str { press("planner-button", label, [op.clone()].to_vec()) }
+fn ep_questions() -> str { boxed("ol", "tf-list", none_yet()) }
+fn ep_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "mistakeFull" => "Could not save the question. The mistake notebook can hold up to $PRACTICE_MISTAKES entries.",
+        "saved" => "Question saved to the mistake notebook.",
+        "limit" => "A practice set can contain up to $PRACTICE_ITEMS questions.",
+        "duration" => "Enter a duration from 1 to $MOCK_MINUTES minutes.",
+        "delete" => "Delete the practice set \"${read_text(root, "name")}\"?",
+        "deleteFailed" => "Could not remove the set.",
+        "noteFailed" => "Could not save the mistake entry.",
+        "updated" => "Mistake notebook updated.",
+        "forget" => "Remove this question and note from the mistake notebook?",
+        "forgetFailed" => "Could not remove the mistake entry.",
+        "setsFull" => "Remove a saved set before creating another.",
+        "setFailed" => "Could not save the set. Check its name and selected questions.",
+        "setSaved" => "Practice set saved.",
+        "clock" => {
+            let n = amount_at(root, "seconds").to_i32()
+            "${n / 60}:${two_digits(n % 60)}"
+        },
+        _ => ""
+    }
+}
+
+fn ep_controls(root: std.json.Value) -> str {
+    let picked = true_flag(root, "picked")
+    let saved = true_flag(root, "saved")
+    let attrs = [attr("class", "planner-button"), attr("type", "button")].to_vec()
+    let select = attrs.clone()
+    select.push(attr("aria-pressed", "$picked"))
+    attrs.push(flag("disabled", saved))
+    trees([tree("button", select, [quoted(if picked { "Deselect question" } else { "Select question" })].to_vec()),
+        tree("button", attrs, [quoted(if saved { "Saved to mistakes" } else { "Save to mistakes" })].to_vec())].to_vec())
+}
+
+fn ep_tabs(root: std.json.Value) -> str {
+    let revision = read_text(root, "revision")
+    let tab = read_text(root, "tab")
+    let pane = match tab { "my-revision" => revision.clone(), "analytics" => "bank", _ => tab.clone() }
+    let review = pane == "sets" || pane == "mistakes" || pane == "revision"
+    let count = amount_at(root, "count").to_u64()
+    let panels = Vec.new<bool>()
+    for id in value_list(root, "panels") { panels.push(id.as_str() != .Some(pane.clone())) }
+    let tabs = none_yet()
+    for id in value_list(root, "tabs") {
+        let name = id.as_str() ?? ""
+        tabs.push(if name == "analytics" { "null" } else { quoted("${if name == "my-revision" { review } else { name == pane }}") })
+    }
+    let props = [attr("turned", if true_flag(root, "clicked") { "is-turned" } else { "" }), attr("pane", pane), attr("revision", if review { pane.clone() } else { revision }), flag("hideRevision", !review),
+        flag("collapse", pane != "bank" || (tab == "bank" && true_flag(root, "clicked"))),
+        flag("skip", tab == "analytics" && read_text(root, "current") == "bank"),
+        attr("picked", "${ep_count(count, "question")} selected"), flag("hideSave", count == 0 || (pane != "bank" && pane != "ct")),
+        "\"panels\":${std.json.encode(panels)}", "\"tabs\":${trees(tabs)}"].to_vec()
+    "\u{7b}${std.text.join(props, ",")}\u{7d}"
+}
+
+fn ep_empty(msg: str) -> str {
+    boxed("li", "tp-empty", [worded("p", "", msg), ep_press("Open the question bank", "bank")].to_vec())
+}
+
+fn ep_sets(root: std.json.Value) -> str {
+    let sets = value_list(root, "sets")
+    let running = true_flag(root, "running")
+    let list = none_yet()
+    let detail = none_yet()
+    let selected = -1i64
+    let questions = false
+    for i in 0..sets.len() {
+        let s = sets[i].clone()
+        let (name, id) = (read_text(s, "name"), read_text(s, "id"))
+        let n = amount_at(s, "count").to_u64()
+        let on = id == read_text(root, "active")
+        let open = tree("button", [attr("class", "planner-button"), attr("type", "button"), if on { attr("aria-current", "true") } else { "" },
+            does("click", ["open", id].to_vec())].to_vec(), [quoted(name)].to_vec())
+        list.push(boxed("li", "exam-set-row", [open, worded("span", "cgpa-hint", ep_count(n, "question"))].to_vec()))
+        if !on || running { continue }
+        selected = i.to_i64()
+        detail.push(boxed("div", "exam-attempt-header", [worded("h3", "", name), ep_press("Delete set", "delete")].to_vec()))
+        if !true_flag(root, "loaded") {
+            detail.push(tree("p", [attr("class", "cgpa-hint"), attr("role", "status")].to_vec(), none_yet()))
+            continue
+        }
+        let available = amount_at(root, "available").to_u64()
+        if n > available { detail.push(worded("p", "cgpa-hint", "${n - available} questions are unavailable in this edition of the bank.")) }
+        if available == 0 { continue }
+        questions = true
+        let minutes = tree("input", [attr("class", ""), attr("type", "number"), attr("min", "1"), attr("max", "$MOCK_MINUTES"),
+            attr("step", "1"), attr("value", value_at(root, "minutes").as_str() ?? "30"), flag("required", true)].to_vec(), none_yet())
+        let label = boxed("label", "", [worded("span", "", "Mock duration (minutes)"), minutes].to_vec())
+        detail.push(boxed("form", "planner-actions exam-timer-form", [label,
+            tree("button", [attr("class", ""), attr("type", "submit")].to_vec(), [quoted("Start timed mock")].to_vec())].to_vec()))
+        detail.push(worded("p", "cgpa-hint", "Mock responses stay in this app session."))
+        detail.push(ep_questions())
+    }
+    if list.is_empty() { list.push(ep_empty("Select questions in the bank to save a practice set.")) }
+    let fact = if sets.is_empty() { "No practice sets yet" } else { ep_count(sets.len(), "practice set") }
+    let fields = [attr("fact", fact), flag("hideSets", running), flag("hideAttempt", !running), flag("questions", questions),
+        "\"selected\":$selected", "\"list\":${trees(list)}", "\"detail\":${trees(detail)}"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn ep_move(label: str, index: i64, disabled: bool) -> str {
+    tree("button", [attr("type", "button"), attr("class", "planner-button"), flag("disabled", disabled),
+        does("click", ["move", "$index"].to_vec())].to_vec(), [quoted(label)].to_vec())
+}
+
+fn ep_mock(root: std.json.Value) -> str {
+    let index = amount_at(root, "index").to_i64()
+    let count = amount_at(root, "count").to_i64()
+    let answers = value_at(root, "answers")
+    let kids = [worded("h3", "", read_text(root, "title"))].to_vec()
+    let details = none_yet()
+    let finished = true_flag(root, "finished")
+    if finished {
+        let prefix = if true_flag(root, "expired") { "Time is up." } else { "Mock finished." }
+        let n = amount_at(root, "answered").to_i64()
+        kids.push(worded("p", "cgpa-hint", "$prefix $n of $count questions answered. Compare your work with the answers where available."))
+        kids.push(ep_press("Return to saved sets", "return"))
+        kids.push(ep_questions())
+        for i in 0i64..count {
+            let answer = value_at(answers, "$i").as_str() ?? "No response entered."
+            details.push(boxed("details", "", [worded("summary", "", "Your work"), worded("p", "exam-answer-text", answer)].to_vec()))
+        }
+    } else {
+        let timer = tree("p", [attr("class", "exam-countdown"), attr("id", "exam-countdown"), attr("role", "timer"),
+            attr("aria-label", "Time remaining"), attr("aria-live", "off")].to_vec(), none_yet())
+        kids.push(boxed("div", "exam-attempt-header", [worded("p", "", "Question ${index + 1} of $count"), timer].to_vec()))
+        kids.push(ep_questions())
+        let input = tree("textarea", [attr("class", ""), attr("maxlength", "4000"), attr("rows", "5"), attr("value", read_text(answers, "$index")),
+            does("input", ["answer"].to_vec())].to_vec(), none_yet())
+        kids.push(boxed("label", "exam-work-label", [worded("span", "", "Your work"), input].to_vec()))
+        let opts = none_yet()
+        for i in 0i64..count { opts.push(tree("option", [attr("value", "$i")].to_vec(), [quoted("${i + 1}")].to_vec())) }
+        let nav = tree("select", [attr("class", ""), attr("aria-label", "Jump to question"), attr("value", "$index"), does("change", ["jump"].to_vec())].to_vec(), opts)
+        kids.push(boxed("div", "planner-actions", [ep_move("Previous question", index - 1, index == 0), nav,
+            ep_move("Next question", index + 1, index == count - 1), ep_press("Finish mock", "finish")].to_vec()))
+    }
+    "\u{7b}\"view\":${trees(kids)},\"review\":$finished,\"details\":${trees(details)}\u{7d}"
+}
+fn ep_summary(item: std.json.Value) -> str {
+    let exam = read_text(item, "exam")
+    "${read_text(item, "course")} · ${if exam.is_empty() { "Archived question" } else { exam }}${if true_flag(item, "reviewed") { " · reviewed" } else { "" }}"
+}
+
+fn ep_toggle(item: std.json.Value) -> str { if true_flag(item, "reviewed") { "Mark to revisit" } else { "Mark reviewed" } }
+
+fn ep_mistakes(root: std.json.Value) -> str {
+    let items = value_list(root, "items")
+    let filter = read_text(root, "filter")
+    let left = 0u64
+    let indices = Vec.new<u64>()
+    let list = none_yet()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let reviewed = true_flag(item, "reviewed")
+        if !reviewed { left += 1 }
+        if !filter.is_empty() && reviewed != (filter == "reviewed") { continue }
+        indices.push(i)
+        let summary = worded("summary", "", ep_summary(item))
+        list.push(boxed("li", "card", [boxed("details", "", [summary].to_vec())].to_vec()))
+    }
+    if items.is_empty() { list.push(ep_empty("Press Save to mistakes on any question and it waits here with your note.")) }
+    else if indices.is_empty() { list.push(worded("li", "cgpa-hint", "No mistakes in this view.")) }
+    let fact = if items.is_empty() { "No mistakes saved yet" } else if left == 0 { "Every mistake reviewed" } else { "${ep_count(left, "question")} to revisit" }
+    let wait = boxed("li", "cgpa-hint", none_yet())
+    let fields = [attr("fact", fact), flag("hideFilter", items.is_empty()), flag("refresh", !filter.is_empty()),
+        "\"indices\":${std.json.encode(indices)}", "\"list\":${trees(list)}", "\"wait\":$wait"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn ep_note(root: std.json.Value) -> str {
+    let item = value_at(root, "item")
+    let question = if true_flag(item, "available") { ep_questions() }
+        else { worded("p", "", if true_flag(item, "missing") { "This question has not loaded. Your note is below." } else { "This question is unavailable in this edition of the bank." }) }
+    let note = tree("textarea", [attr("class", ""), attr("rows", "3"), attr("maxlength", "2000"), attr("value", read_text(root, "note"))].to_vec(), none_yet())
+    let label = boxed("label", "exam-work-label", [worded("span", "", "What to review"), note].to_vec())
+    let actions = boxed("div", "planner-actions", [ep_press("Save review note", "save"), ep_press(ep_toggle(item), "toggle"), ep_press("Remove mistake", "forget")].to_vec())
+    let kids = [worded("summary", "", ep_summary(item)), question, label, actions].to_vec()
+    "\u{7b}\"view\":${trees(kids)},${attr("summary", ep_summary(item))},${attr("toggle", ep_toggle(item))}\u{7d}"
+}
+
+fn ep_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "tabs" => ep_tabs(root),
+        "waiting" => {
+            let state = read_text(root, "state")
+            "\u{7b}${flag("only", state == "loading")},${flag("prepend", !state.is_empty())}\u{7d}"
+        },
+        "controls" => ep_controls(root),
+        "sets" => ep_sets(root),
+        "mock" => ep_mock(root),
+        "mistakes" => ep_mistakes(root),
+        "note" => ep_note(root),
+        _ => quoted(ep_message(root))
+    }
+}

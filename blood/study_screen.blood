@@ -1,0 +1,257 @@
+namespace planner
+
+// Study screen: term/course pickers, route strip and list, topic stage card, and course map SVG.
+
+fn sty_status_label(status: str) -> str {
+    match status { "ready" => "Done", "review" => "Revise again", _ => "" }
+}
+
+fn sty_short_title(s: str) -> str {
+    if units_in(s) <= 22 { return s.clone() }
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let size: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+        let step: u64 = if b >= 240 { 2 } else { 1 }
+        if units + step > 21 { break }
+        units += step
+        i += size
+    }
+    "${s[0..i]}…"
+}
+
+fn sty_option(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn sty_action(label: str, hint: str, action: str, btn_class: str, wrap_class: str) -> str {
+    let wrap = if wrap_class.is_empty() { "study-action" } else { "study-action $wrap_class" }
+    boxed("div", wrap, [press(btn_class, label, [action.clone()].to_vec()), worded("span", "cgpa-hint study-action-hint", hint)].to_vec())
+}
+
+fn sty_counts_text(root: std.json.Value) -> str {
+    let c = value_at(root, "counts")
+    "Whole term: ${amount_at(c, "ready").to_i64()} of ${amount_at(c, "total").to_i64()} topics done, ${amount_at(c, "review").to_i64()} to revise again, ${amount_at(c, "open").to_i64()} not started."
+}
+
+fn sty_message(root: std.json.Value) -> str {
+    let code = read_text(root, "code")
+    match read_text(root, "key") {
+        "counts" => sty_counts_text(root),
+        "added" => "Added ${std.text.join(text_items(root, "saved"), ", ")}. Handbooks on this device: ${std.text.join(text_items(root, "all"), ", ")}.",
+        "badName" => "Name each file by its course code, like EEE205.pdf, then add it again.",
+        "opening" => "Opening the $code handbook…",
+        "noHandbookWeb" => "This course has no handbook on the site yet.",
+        "noHandbookDesktop" => "No handbook found for $code. Add the course PDF with Add handbook PDFs or set this term's study folder.",
+        "openFailed" => "Could not open the handbook: ${read_text(root, "error")}",
+        "excerptNoText" => "This section is mostly page images and tables, so the tutor gets no handbook text. Describe the figure or table you are working from.",
+        "excerptNoPdfWeb" => "This course has no handbook on the site yet, so the tutor teaches without it.",
+        "excerptNoPdfDesktop" => "Add the course PDF with Add handbook PDFs or set this term's study folder so the tutor can read it.",
+        "excerptMissing" => "The section heading was not found in the handbook text.",
+        "saveSessionError" => "Could not save the tutor session.",
+        "saveNotesError" => "Could not save study notes.",
+        "saveProgressError" => "Could not save study progress.",
+        "folderSaved" => "Folder saved for ${read_text(root, "termLabel")}.",
+        "clearNotesConfirm" => "Delete the saved notes for $code ${read_text(root, "section")}?",
+        "handbookTitle" => {
+            let base = dotted([code, read_text(root, "title")].to_vec())
+            let section = read_text(root, "section")
+            if section.is_empty() { base } else { "$base · $section ${read_text(root, "topicTitle")}" }
+        },
+        _ => ""
+    }
+}
+
+fn sty_notes(saved: std.json.Value) -> str {
+    let claims = value_list(saved, "claims")
+    let confusions = text_items(saved, "confusions")
+    let kids = [worded("summary", "", "Your notes (${claims.len()})")].to_vec()
+    if !claims.is_empty() {
+        let items = none_yet()
+        for c in claims { items.push(tree("li", none_yet(), [quoted(read_text(c, "text"))].to_vec())) }
+        kids.push(tree("ul", none_yet(), items))
+    }
+    if !confusions.is_empty() {
+        kids.push(worded("p", "study-label", "Still unclear"))
+        let items = none_yet()
+        for c in confusions { items.push(tree("li", none_yet(), [quoted(c)].to_vec())) }
+        kids.push(boxed("ul", "study-confusions", items))
+    }
+    kids.push(press("planner-button", "Clear notes", ["clearNotes"].to_vec()))
+    boxed("details", "study-notes", kids)
+}
+
+fn sty_stage(root: std.json.Value, course: std.json.Value) -> str {
+    let code = read_text(course, "code")
+    let topic = value_at(root, "topic")
+    let next = value_at(root, "next")
+    let section = read_text(topic, "section")
+    let title = read_text(topic, "title")
+    let status = read_text(topic, "status")
+    let has_lesson = true_flag(topic, "hasLesson")
+    let has_next = is_record(next)
+    let is_next = has_next && read_text(next, "section") == section
+    let lead = if !is_next { "" } else if status == "review" { "Revise: " } else if has_lesson { "Carry on: " } else { "Next: " }
+    let kids = [worded("h3", "page-fact", "$lead$title"), worded("p", "study-goal", "$section. ${read_text(topic, "goal")}")].to_vec()
+
+    let saved = value_at(root, "notes")
+    if !value_list(saved, "claims").is_empty() || !text_items(saved, "confusions").is_empty() {
+        kids.push(sty_notes(saved))
+    }
+
+    let q_count = amount_at(root, "qCount").to_i64()
+    let course_q = amount_at(root, "courseQCount").to_i64()
+    let shown_q = if q_count > 0 { q_count } else { course_q }
+    let past_label = if q_count > 0 { "Past questions" } else { "All $code questions" }
+    let past_hint = if shown_q > 0 { "$shown_q real question${if shown_q == 1 { "" } else { "s" }}. No AI needed." } else { "Real past questions. No AI needed." }
+
+    let actions = none_yet()
+    if has_lesson {
+        actions.push(sty_action("Resume", "Continue your saved lesson.", "resume", "planner-button page-main", "study-action-resume"))
+    }
+    actions.push(sty_action("Read", "Handbook pages. No AI needed.", "read", "planner-button", ""))
+    actions.push(sty_action("Teach me", "A lesson with the AI tutor.", "teach", if has_lesson { "planner-button" } else { "planner-button page-main" }, ""))
+    actions.push(sty_action(past_label, past_hint, "past", "planner-button", ""))
+    actions.push(sty_action("Ask", "Ask anything about this topic.", "ask", "planner-button", ""))
+    kids.push(boxed("div", "planner-actions study-actions", actions))
+
+    let marks = none_yet()
+    for pair in [["", "Not started"], ["ready", "Done"], ["review", "Revise again"]] {
+        let val = pair[0].clone()
+        marks.push(tree("button", [attr("type", "button"), attr("class", "study-set"), attr("data-key", "mark-$val"),
+            attr("aria-pressed", "${val == status}"), does("click", ["mark", val].to_vec())].to_vec(), [quoted(pair[1])].to_vec()))
+    }
+    kids.push(tree("div", [attr("class", "study-marks"), attr("role", "group"), attr("aria-label", "Status of $code $section")].to_vec(), marks))
+
+    if has_next && !is_next {
+        let ns = read_text(next, "section")
+        kids.push(press("study-onward", "Next: $ns ${read_text(next, "title")}", ["topic", ns].to_vec()))
+    }
+    if !has_next {
+        kids.push(worded("p", "page-note", "Every topic in $code is done."))
+    }
+    boxed("div", if status.is_empty() { "study-topic" } else { "study-topic is-$status" }, kids)
+}
+
+fn sty_map(root: std.json.Value, course: std.json.Value) -> str {
+    let code = read_text(course, "code")
+    let topics = value_list(root, "topics")
+    let layout = course_map(topics)
+    let width = number_words(amount_at(layout, "width"))
+    let height = number_words(amount_at(layout, "height"))
+    let marker = tree("marker", [attr("id", "study-arrow"), attr("viewBox", "0 0 10 10"), attr("refX", "9"), attr("refY", "5"),
+        attr("markerWidth", "7"), attr("markerHeight", "7"), attr("orient", "auto-start-reverse")].to_vec(),
+        [tree("path", [attr("d", "M0 0L10 5L0 10z"), attr("class", "study-map-arrowhead")].to_vec(), none_yet())].to_vec())
+    let svg_kids = [tree("defs", none_yet(), [marker].to_vec())].to_vec()
+    for e in value_list(layout, "edges") {
+        svg_kids.push(tree("path", [attr("d", read_text(e, "d")), attr("class", "study-map-edge"), attr("marker-end", "url(#study-arrow)")].to_vec(), none_yet()))
+    }
+    let places = value_list(layout, "nodes")
+    for i in 0..topics.len() {
+        let t = topics[i].clone()
+        let node = places[i].clone()
+        let x = amount_at(node, "x")
+        let y = amount_at(node, "y")
+        let section = read_text(t, "section")
+        let title = read_text(t, "title")
+        let raw_status = read_text(t, "status")
+        let status = if raw_status.is_empty() { "open" } else { raw_status.clone() }
+        let status_label = sty_status_label(raw_status)
+        let saved = amount_at(t, "saved").to_i64()
+        let saved_label = if saved > 0 { ", $saved notes" } else { "" }
+        let saved_meta = if saved > 0 { "  · $saved notes" } else { "" }
+        let events = "\"do\":\u{7b}\"click\":[\"topic\",${quoted(section)}],\"keydown\":[\"mapKey\",${quoted(section)}]\u{7d}"
+        let g_kids = [
+            tree("title", none_yet(), [quoted("$section $title")].to_vec()),
+            tree("rect", [attr("x", number_words(x)), attr("y", number_words(y)), attr("width", "150"), attr("height", "46"), attr("rx", "9")].to_vec(), none_yet()),
+            tree("text", [attr("x", number_words(x + 9.0)), attr("y", number_words(y + 18.0)), attr("class", "study-map-num")].to_vec(), [quoted("$section$saved_meta")].to_vec()),
+            tree("text", [attr("x", number_words(x + 9.0)), attr("y", number_words(y + 35.0))].to_vec(), [quoted(sty_short_title(title))].to_vec())].to_vec()
+        let outside = text_items(t, "outside")
+        if !outside.is_empty() {
+            g_kids.push(tree("text", [attr("x", number_words(x + 2.0)), attr("y", number_words(y + 58.0)), attr("class", "study-map-ext")].to_vec(),
+                [quoted("needs ${std.text.join(outside, ", ")}")].to_vec()))
+        }
+        let aria = "$code $section $title, ${if status_label.is_empty() { "Not started" } else { status_label }}$saved_label"
+        svg_kids.push(tree("g", [attr("class", "study-map-node is-$status"), attr("tabindex", "0"), attr("role", "button"), attr("aria-label", aria), events].to_vec(), g_kids))
+    }
+    let svg = tree("svg", [attr("viewBox", "0 0 $width $height"), attr("width", width), attr("height", height), attr("role", "img"), attr("aria-label", "$code section map")].to_vec(), svg_kids)
+    let legend = worded("p", "cgpa-hint study-map-legend", "Arrows point from a prerequisite to the section that builds on it. Press a section to open it below.")
+    trees([svg, legend].to_vec())
+}
+
+fn sty_render(root: std.json.Value) -> str {
+    let term_opts = none_yet()
+    for t in value_list(root, "terms") { term_opts.push(sty_option(read_text(t, "value"), read_text(t, "label"))) }
+    let course_opts = none_yet()
+    for c in value_list(root, "courses") {
+        let code = read_text(c, "code")
+        course_opts.push(sty_option(code, "$code · ${read_text(c, "title")}"))
+    }
+    let course = value_at(root, "course")
+    if !is_record(course) {
+        let stage = [worded("h3", "page-fact", "No topics for ${read_text(root, "termLabel")} yet"),
+            worded("p", "page-note", "Handbooks, topics and past questions are not ready for this term. Lessons on anything you type still work, and so do Notes and your files. To study another term, pick it above.")].to_vec()
+        let fields = [
+            "\"termOptions\":${trees(term_opts)}", "\"courseOptions\":${trees(course_opts)}",
+            flag("hideCourseControls", true), flag("hideMap", true),
+            attr("counts", ""), attr("routeHeading", ""),
+            "\"stage\":${trees(stage)}", "\"strip\":[]", "\"topics\":[]", "\"map\":[]"
+        ].to_vec()
+        return "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+    }
+    let code = read_text(course, "code")
+    let current = read_text(value_at(root, "topic"), "section")
+    let topics = value_list(root, "topics")
+    let done: u64 = 0
+    let strip = none_yet()
+    let list = none_yet()
+    for t in topics {
+        let raw_status = read_text(t, "status")
+        if raw_status == "ready" { done += 1 }
+        let status = if raw_status.is_empty() { "open" } else { raw_status.clone() }
+        let section = read_text(t, "section")
+        let on = section == current
+        strip.push(boxed("i", "is-$status${if on { " is-current" } else { "" }}", none_yet()))
+        let pick_attrs = [attr("type", "button"), attr("class", "study-pick-topic is-$status"), attr("data-key", "topic-$section"),
+            if on { attr("aria-current", "true") } else { "" }, does("click", ["topic", section.clone()].to_vec())].to_vec()
+        let pick = tree("button", pick_attrs, [
+            worded("span", "study-num", section),
+            worded("span", "study-name", read_text(t, "title")),
+            worded("span", "study-state", sty_status_label(raw_status))].to_vec())
+        list.push(tree("li", [attr("data-section", section)].to_vec(), [pick].to_vec()))
+    }
+    let map_open = true_flag(root, "mapOpen")
+    let map_view = if map_open { sty_map(root, course) } else { "[]" }
+    let fields = [
+        "\"termOptions\":${trees(term_opts)}", "\"courseOptions\":${trees(course_opts)}",
+        flag("hideCourseControls", false), flag("hideMap", !map_open),
+        attr("counts", sty_counts_text(root)),
+        attr("routeHeading", "$done of ${topics.len()} done in $code"),
+        "\"stage\":${trees([sty_stage(root, course)].to_vec())}",
+        "\"strip\":${trees(strip)}",
+        "\"topics\":${trees(list)}",
+        "\"map\":$map_view"
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn sty_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "page" => sty_render(root),
+        "map" => {
+            let course = value_at(root, "course")
+            let open = true_flag(root, "mapOpen") && is_record(course)
+            "\u{7b}${flag("hideMap", !open)},\"map\":${if open { sty_map(root, course) } else { "[]" }}\u{7d}"
+        },
+        "mapToggle" => {
+            let open = true_flag(root, "mapOpen")
+            "\u{7b}${attr("text", if open { "Hide map" } else { "Show map" })},${attr("expanded", "$open")}\u{7d}"
+        },
+        "handbookButton" => tree("button", [attr("type", "button"), attr("class", "planner-button"),
+            attr("id", "study-handbooks"), attr("title", "Pick handbook PDFs named by course, like EEE205.pdf. They stay on this device.")].to_vec(),
+            [quoted("Add handbook PDFs")].to_vec()),
+        "counts" => quoted(sty_counts_text(root)),
+        _ => quoted(sty_message(root))
+    }
+}

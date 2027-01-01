@@ -1,0 +1,71 @@
+namespace planner
+
+// The chart is an accessible tab list, and each tab selects the matching
+// grade table. Compute all its bars and the target from one grade snapshot.
+fn cg_results(root: std.json.Value) -> str {
+    let terms = value_list(root, "terms")
+    let preview = true_flag(root, "preview")
+    let shown = read_text(root, "shown")
+    let target = amount_at(root, "target")
+    let totals = Vec.new<f64>()
+    let credits_by_term = Vec.new<f64>()
+    let summaries = none_yet()
+    for term in terms {
+        let sem = read_text(term, "sem")
+        let counters = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let rows = none_yet()
+        let registered = 0.0
+        for course in value_list(term, "courses") {
+            let code = read_text(course, "code")
+            let grade = read_text(course, "grade")
+            let credit = cg_credits(true_flag(course, "theory"), code == "EEE 400")
+            registered += credit
+            let index: i32 = -1
+            for i in 0..15 { if grade_label(i.to_i32()) == grade { index = i.to_i32(); break } }
+            cg_record_grade(mut counters, index, credit)
+            if !preview && (shown.is_empty() || shown == sem) {
+                rows.push(er_object([attr("code", code), attr("name", read_text(course, "name")), attr("grade", grade),
+                    er_field("credits", number_words(credit))].to_vec()))
+            }
+        }
+        credits_by_term.push(registered)
+        for i in [2u64, 3, 1, 4] { totals.push(counters[i]) }
+        let summary = [attr("sem", sem), attr("label", read_text(term, "label")), er_field("rows", trees(rows)),
+            er_field("earned", number_words(counters[1])), er_field("graded", number_words(counters[4])),
+            er_field("courses", number_words(counters[5])), er_field("failed", number_words(counters[6]))].to_vec()
+        if counters[2] > 0.0 {
+            let gpa = cg_average(counters[3], counters[2])
+            summary.push(er_field("raw", number_words(gpa)))
+            summary.push(er_field("gpa", number_words(cg_display_gpa(gpa))))
+        }
+        summaries.push(er_object(summary))
+    }
+    let all = [0.0f64, 0.0, 0.0, 0.0, 0.0]
+    cg_overall_results(totals, mut all)
+    let stats = [er_field("earned", number_words(all[2])), er_field("terms", number_words(all[3])), er_field("lastIndex", number_words(all[4]))].to_vec()
+    let plan = none_yet()
+    if all[0] > 0.0 {
+        let gpa = cg_average(all[1], all[0])
+        stats.push(er_field("raw", number_words(gpa)))
+        stats.push(er_field("cgpa", number_words(cg_display_gpa(gpa))))
+        plan.push(er_field("cgpa", number_words(cg_display_gpa(gpa))))
+    }
+    let next = (all[4] + 1.0).to_u64()
+    if target_in_range(target) && next < terms.len() {
+        let n = credits_by_term[next]
+        let need = cg_needed(target, all[1], all[0], n)
+        let best_gpa = cg_best(all[1], all[0], n)
+        let status = match cg_reachability(need) { 0 => "any-pass", 1 => "reachable", _ => "out-of-reach" }
+        plan.push(attr("nextSem", read_text(terms[next], "sem")))
+        plan.push(attr("label", read_text(terms[next], "label")))
+        plan.push(attr("status", status))
+        plan.push(er_field("nextCredits", number_words(n)))
+        plan.push(er_field("needed", number_json(cg_display_gpa(need))))
+        plan.push(er_field("best", number_json(cg_display_gpa(best_gpa))))
+        plan.push(er_field("target", number_words(cg_display_gpa(target))))
+    }
+    let args = [er_field("all", er_object(stats)), er_field("terms", trees(summaries)),
+        er_field("plan", if target_in_range(target) { er_object(plan) } else { "null" })].to_vec()
+    for k in ["shown", "target", "preview", "minimum", "points", "grades"] { args.push(er_field(k, value_at(root, k).encode())) }
+    cg_page(er_parse(er_object(args)))
+}

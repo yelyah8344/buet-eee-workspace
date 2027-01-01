@@ -1,6 +1,9 @@
 (function () {
   "use strict";
   const byId = id => document.getElementById("assistant-" + id);
+  const { ask, draw } = window.PlannerView;
+  const page = (part, data) => ask("assistant", { part, ...data });
+  const msg = (key, data) => page("message", { key, ...data });
   const invoke = window.__TAURI__?.core?.invoke;
   const web = window.PLANNER_WEB === true;
   const input = byId("prompt");
@@ -26,91 +29,92 @@
     byId("feedback").classList.toggle("assistant-error", error);
   }
 
-  function linkButton(text, run) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "assistant-link";
-    button.textContent = text;
-    button.disabled = pending;
-    button.addEventListener("click", run);
-    return button;
-  }
-
-  function entry(key, message) {
-    const box = document.createElement("article");
-    box.className = "assistant-message is-" + message.role;
-    if (message.study) box.append(window.LearnUI.md(message.content));
-    else {
-      const text = document.createElement("p");
-      text.textContent = message.content;
-      box.append(text);
-    }
-    if (message.equation || message.citations) window.StudyAI.appendSources(box, message);
-    if (message.options && pendingOffline.get(key)?.options === message.options) {
-      const choices = document.createElement("div");
-      choices.className = "assistant-options";
-      for (const option of message.options) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "planner-button";
-        button.textContent = option.label;
-        button.addEventListener("click", () => {
-          if (pending || key !== threadKey() || pendingOffline.get(key)?.options !== message.options) return;
-          pendingOffline.delete(key);
-          notice("");
-          try {
-            saveFocus(key, option);
-            plannerReply(key, snapshot(), option.label, option);
-          } catch (error) { notice(error.message || String(error), true); }
-          render();
-          showLatest();
-        });
-        choices.append(button);
-      }
-      box.append(choices);
-    }
-    if (message.from) {
-      const foot = document.createElement("p");
-      foot.className = "assistant-from";
-      foot.append(message.from);
-      const undo = undoByThread.get(key);
-      if (undo?.message === message) foot.append(linkButton("Undo", () => undoChange(key, undo)));
-      if (message.retry) foot.append(linkButton("Not what you meant? Ask the study helper", () => {
-        const question = message.retry;
-        delete message.retry;
-        pendingOffline.delete(key);
-        void askStudy(question);
-      }));
-      box.append(foot);
-    }
-    return box;
-  }
-
   function renderAbout() {
     const bar = byId("about");
     if (!bar) return;
-    bar.hidden = !aboutContext;
+    const view = page("about", { about: aboutContext });
+    bar.hidden = view.hideAbout;
     const label = byId("about-text");
-    if (label) label.textContent = aboutContext ? "About: " + aboutContext : "";
+    if (label) label.textContent = view.aboutText;
   }
 
   function render(extra) {
     const key = threadKey();
     const asking = extra || (waiting?.key === key && !waiting.attachment ? { role: "user", content: waiting.question } : null);
     const messages = asking ? [...thread(), asking] : thread();
-    transcript.replaceChildren(...messages.map(message => entry(key, message)));
-    transcript.hidden = !messages.length;
-    byId("examples").hidden = messages.length > 0 || !!file;
-    byId("add").disabled = pending || !!file;
-    byId("remove").disabled = pending;
-    byId("pages").disabled = pending || file?.type !== "application/pdf";
-    byId("equation").disabled = byId("verify").disabled = pending;
-    byId("stop").hidden = !pending;
-    if (byId("engine")) byId("engine").disabled = pending;
-    byId("send").disabled = pending || !snapshot;
-    byId("clear").hidden = !messages.length && !file;
-    byId("clear").disabled = pending;
-    renderAbout();
+    const undo = undoByThread.get(key);
+    const activeOptions = pendingOffline.get(key)?.options;
+    const view = page("render", {
+      messages: messages.map(message => ({
+        role: message.role,
+        content: message.content || "",
+        study: Boolean(message.study),
+        options: message.options && activeOptions === message.options ? message.options.map(o => ({ label: o.label })) : null,
+        from: message.from || "",
+        canUndo: Boolean(message.from && undo?.message === message),
+        hasRetry: Boolean(message.from && message.retry),
+      })),
+      pending,
+      hasFile: !!file,
+      isPdf: file?.type === "application/pdf",
+      hasSnapshot: !!snapshot,
+      about: aboutContext,
+    });
+    transcript.replaceChildren();
+    draw(transcript, view.messages, ([action, i, j]) => {
+      const message = messages[Number(i)];
+      if (!message) return;
+      if (action === "dates" || action === "routine") {
+        if (action === "dates") window.PlannerNav.termDates();
+        else window.PlannerNav.go("routine");
+      } else if (action === "option") {
+        const option = message.options?.[Number(j)];
+        if (!option || pending || key !== threadKey() || pendingOffline.get(key)?.options !== message.options) return;
+        pendingOffline.delete(key);
+        notice("");
+        try {
+          saveFocus(key, option);
+          plannerReply(key, snapshot(), option.label, option);
+        } catch (error) { notice(error.message || String(error), true); }
+        render();
+        showLatest();
+      } else if (action === "undo") {
+        const currentUndo = undoByThread.get(key);
+        if (currentUndo?.message === message) undoChange(key, currentUndo);
+      } else if (action === "retry") {
+        const question = message.retry;
+        if (!question) return;
+        delete message.retry;
+        pendingOffline.delete(key);
+        void askStudy(question);
+      }
+    });
+    messages.forEach((message, i) => {
+      const box = transcript.children[i];
+      if (!box) return;
+      if (message.study) box.prepend(window.LearnUI.md(message.content));
+      if (message.equation || message.citations) {
+        const trailing = [...box.children].slice(1);
+        for (const node of trailing) node.remove();
+        window.StudyAI.appendSources(box, message);
+        box.append(...trailing);
+      }
+    });
+    transcript.hidden = view.hideTranscript;
+    byId("examples").hidden = view.hideExamples;
+    byId("add").disabled = view.disableAdd;
+    byId("remove").disabled = view.disableRemove;
+    byId("pages").disabled = view.disablePages;
+    byId("equation").disabled = byId("verify").disabled = view.disablePhoto;
+    byId("stop").hidden = view.hideStop;
+    if (byId("engine")) byId("engine").disabled = view.disableEngine;
+    byId("send").disabled = view.disableSend;
+    byId("clear").hidden = view.hideClear;
+    byId("clear").disabled = view.disableClear;
+    const bar = byId("about");
+    if (bar) bar.hidden = view.hideAbout;
+    const label = byId("about-text");
+    if (label) label.textContent = view.aboutText;
   }
 
   function showLatest() {
@@ -127,7 +131,7 @@
       focusByThread.delete(key);
       pendingOffline.delete(key);
       undoByThread.delete(key);
-      undo.message.from = "Undone. Your planner is back to how it was.";
+      undo.message.from = msg("undone");
       notice("");
       render();
     } catch (error) {
@@ -143,17 +147,17 @@
   window.AssistantEdits = {
     delete_record(draft, action) {
       const at = draft[action.field].findIndex(record => JSON.stringify(record) === action.record);
-      if (at < 0) throw new Error("That record has changed. Ask again to delete it.");
+      if (at < 0) throw new Error(msg("changedRecord"));
       const [record] = draft[action.field].splice(at, 1);
       if (action.field === "assignments") {
         const core = window.PlannerBlood;
         const links = core.records(core.assignment_change, {
           target: record, args: { op: "remove" }, events: draft.events, marks: draft.marks,
         });
-        if (!links) throw new Error("Could not read the saved records.");
+        if (!links) throw new Error(msg("readError"));
         Object.assign(draft, links);
       }
-      return "Deleted \u00b7 " + window.AssistantNLU.recordText(action.field, record);
+      return msg("deletedPrefix", { text: window.AssistantNLU.recordText(action.field, record) });
     },
   };
 
@@ -214,16 +218,16 @@
       saveFocus(key, option);
       return option;
     }
-    if (previous?.model && turn.na) return {answer: "Okay, nothing was changed."};
+    if (previous?.model && turn.na) return {answer: msg("nothingChanged")};
     const earlier = previous?.confirm ? null : previous;
     if (turn.stop) {
-      return {answer: "Okay, nothing was changed."};
+      return {answer: msg("nothingChanged")};
     }
     const tuitionNames = window.TuitionIntent?.propose(text);
     if (tuitionNames && window.TuitionBatch) {
-      const options = [{ tuitionNames, label: "Add " + tuitionNames.join(", ") }];
+      const options = [{ tuitionNames, label: msg("addPrefix", { text: tuitionNames.join(", ") }) }];
       pendingOffline.set(key,{ model:true, confirm:true, options });
-      return { confirm:true, options, answer:"Create " + tuitionNames.length + " tuition record(s) with amount 0 and a 12-day cycle? You can edit these defaults later." };
+      return { confirm:true, options, answer: msg("confirmTuition", { count: tuitionNames.length }) };
     }
     let { request } = turn;
     const { unsafe, independent } = turn;
@@ -253,7 +257,7 @@
     if (model && result?.actions?.length) {
       const options = [{...result, label: changeLabel(result, current)}];
       pendingOffline.set(key, {model, confirm: true, options});
-      return {confirm: true, options, answer: "Did you mean this? Nothing has been changed yet."};
+      return {confirm: true, options, answer: msg("confirmMean")};
     }
     if (model && result?.options) {
       for (const option of result.options) option.label = changeLabel(option, current);
@@ -261,7 +265,7 @@
     if (result?.ask && !result.final) pendingOffline.set(key, {text: request, model, options: result.options, destination: result.destination,
       turns: earlier && request.startsWith(earlier.text + " ") ? earlier.turns + 1 : 1});
     if (result) saveFocus(key, result);
-    return result || {unclear: true, answer: "I couldn’t work out what to do with that. " + nlu.HELP};
+    return result || {unclear: true, answer: msg("unclearPrefix", { help: nlu.HELP })};
   }
 
   // Answers from the planner on this device. Returns false when the text is a study question.
@@ -287,15 +291,15 @@
       const reminded = result.actions?.find(action => action.type === "add_reminder");
       const notes = [...(result.notes || [])];
       if (reminded) {
-        notes.push("It shows on your Dashboard. When it is done, type: delete reminder " + reminded.title);
-        if (!window.PlannerTools.getBackup().reminders.assignments) notes.push("To get a notification too, turn on Assignment deadlines under reminders at the bottom of the Dashboard.");
+        notes.push(msg("reminderTip", { title: reminded.title }));
+        if (!window.PlannerTools.getBackup().reminders.assignments) notes.push(msg("reminderNotifTip"));
       }
       reply.content = readable([...update.receipt, ...notes].join("\n"));
-      reply.from = "Saved in your planner on this device.";
+      reply.from = msg("savedLocal");
       if (update.undo) undoByThread.set(key, { message: reply, run: update.undo });
     } else {
-      reply.content = readable(result.ask ? result.ask + " No changes were saved." : result.answer);
-      reply.from = result.ask || result.unclear || result.confirm ? "Nothing was sent anywhere." : "From your planner, on this device.";
+      reply.content = readable(result.ask ? msg("noChangesSaved", { text: result.ask }) : result.answer);
+      reply.from = msg(result.ask || result.unclear || result.confirm ? "nothingSent" : "fromPlanner");
       reply.options = result.options;
       if (!result.confirm) reply.retry = question;
     }
@@ -303,11 +307,7 @@
     return true;
   }
 
-  const STUDY_PROMPT = "You help a university electrical engineering student study. Explain clearly for a beginner and keep it short. " +
-    "State every uncertainty and assumption openly. When checking work, find the first wrong or unsupported step, explain why and correct it. " +
-    "Label any practice questions as made by AI, not past questions. " +
-    "Use LaTeX for equations. You cannot see or change the student's planner. If they ask about their own classes, marks or deadlines, " +
-    "tell them to type it plainly, for example: when is my next class?";
+  const STUDY_PROMPT = window.PlannerBlood.ask("screen_tool", "fixed", { name: "studyPrompt" });
 
   // The student's own connected AI first, then the website's shared one when it is switched on.
   async function studyHelper() {
@@ -315,7 +315,7 @@
     const local = mode !== "connected" && window.LocalChat ? {
       name:"SmolLM2", local:true, ask(messages,job) {
         job.controller = new AbortController();
-        notice("Running SmolLM2 on this device…");
+        notice(msg("runningLocal"));
         return window.LocalChat.reply(messages,job.controller.signal);
       }
     } : null;
@@ -330,7 +330,7 @@
             timer = setTimeout(() => { late = true; window.LearnUI.cancel(ticket); }, 90000);
           } });
         } catch (error) {
-          throw late ? new Error("That took too long. Press Ask to try again.") : error;
+          throw late ? new Error(msg("tooLong")) : error;
         } finally {
           clearTimeout(timer);
         }
@@ -340,8 +340,8 @@
     if (!account || !(await account.webAssistant().catch(() => null))?.available) return local;
     return { name: "Gemini", shared: true, async ask(messages) {
       const result = await account.webAssistant({ messages, context: { today: window.PlannerTools.dateString(new Date()) } })
-        .catch(error => { throw new Error(error.status === 429 ? "Today\u2019s free questions are used up. Try again tomorrow." : "The study helper is not answering right now. Try again soon."); });
-      if (typeof result?.reply !== "string" || !result.reply.trim()) throw new Error("The study helper is not answering right now. Try again soon.");
+        .catch(error => { throw new Error(msg(error.status === 429 ? "quota" : "unavailable")); });
+      if (typeof result?.reply !== "string" || !result.reply.trim()) throw new Error(msg("unavailable"));
       return result.reply;
     } };
   }
@@ -353,11 +353,11 @@
         const pendingWait = waiting?.key === threadKey() ? waiting : null;
         waiting = null;
         if (pendingWait) void askStudy(pendingWait.question, pendingWait.about, pendingWait.attachment);
-        else { notice("Connected. You can ask study questions now."); render(); }
+        else { notice(msg("connected")); render(); }
       },
       onLater() {
         if (waiting && !waiting.attachment) remember(waiting.key, { role: "user", content: waiting.question, localOnly: true },
-          { role: "assistant", content: "No problem. Classes, marks and deadlines still work without it.", from: "Nothing was sent anywhere.", localOnly: true });
+          { role: "assistant", content: msg("onLater"), from: msg("nothingSent"), localOnly: true });
         waiting = null;
         notice("");
         render();
@@ -374,15 +374,13 @@
     const job = active = { stopped: false };
     const next = { role: "user", content: question };
     if (attachment) {
-      const pages = attachment.first === attachment.last ? "Page " + attachment.first : "Pages " + attachment.first + " to " + attachment.last;
-      const label = attachment.mode === "textbook" ? pages
-        : attachment.mode === "verify" ? "Check my working" : "Read the equation";
+      const label = msg("attachLabel", { mode: attachment.mode, first: attachment.first, last: attachment.last });
       next.content = [attachment.file.name, label, question].filter(Boolean).join("\n");
       next.localOnly = true;
     }
     pending = true;
     waiting = null;
-    notice("Working on it\u2026");
+    notice(msg("working"));
     render(next);
     showLatest();
     let helper;
@@ -406,7 +404,7 @@
         if (job.stopped) return;
         remember(key, next, { role: "assistant", content: result.answer, study: true, localOnly: true,
           equation: attachment.mode === "equation", citations: result.citations,
-          from: "Answered by " + helper.name + " over the internet. It can be wrong." });
+          from: msg("answeredBy", { name: helper.name }) });
         notice("");
         return;
       }
@@ -419,21 +417,22 @@
       if (helper.local) {
         const flags = { localOnly:true, localChat:true };
         remember(key, { ...next, ...flags }, { role:"assistant", content:answer, ...flags,
-          from:"SmolLM2 on this device. Check important details." });
+          from: msg("answeredLocal") });
         notice("");
         return;
       }
       const shared = helper.shared === true;
-      remember(key, { ...next, shared }, { role: "assistant", content: practice.test(question) ? "Made by AI, not past questions.\n\n" + answer : answer, study: true, shared,
-        from: "Answered by " + helper.name + " over the internet. It can be wrong." });
+      remember(key, { ...next, shared }, { role: "assistant", content: practice.test(question) ? msg("aiPracticePrefix") + answer : answer, study: true, shared,
+        from: msg("answeredBy", { name: helper.name }) });
       notice("");
     } catch (error) {
       const message = error?.message || String(error);
       if (job.stopped) return;
       if (helper?.gemini && /API[ _]key|HTTP 40[13]/i.test(message)) {
+        const errText = msg("badKey");
         waiting = { key, question, about, attachment };
-        needConnect = { error: "Google did not accept that key. Copy it again and paste the whole key." };
-        notice("Google did not accept that key. Copy it again and paste the whole key.", true);
+        needConnect = { error: errText };
+        notice(errText, true);
       } else {
         if (!attachment && !input.value) input.value = question;
         notice(message, true);
@@ -451,10 +450,11 @@
 
   let dictation;
   function listening(active) {
-    byId("mic-label").textContent = active ? "Stop" : "Speak";
-    byId("mic").setAttribute("aria-pressed", String(active));
-    if (active) notice("Listening...");
-    else if (byId("feedback").textContent === "Listening...") notice("");
+    const view = page("mic", { active });
+    byId("mic-label").textContent = view.label;
+    byId("mic").setAttribute("aria-pressed", view.pressed);
+    if (active) notice(view.status);
+    else if (byId("feedback").textContent === msg("listening")) notice("");
   }
 
   function abortDictation() {
@@ -505,18 +505,18 @@
     file = selected;
     waiting = null;
     const pdf = file?.type === "application/pdf";
+    const view = page("attachment", { hasFile: !!file, name: file?.name || "", isPdf: pdf });
     byId("file").value = "";
-    byId("attachment").hidden = !file;
-    byId("filename").textContent = file?.name || "";
-    byId("pages").hidden = !pdf;
-    byId("photo").hidden = !file || pdf;
+    byId("attachment").hidden = view.hideAttachment;
+    byId("filename").textContent = view.filename;
+    byId("pages").hidden = view.hidePages;
+    byId("photo").hidden = view.hidePhoto;
     byId("first").value = "1";
     byId("last").value = "";
     byId("equation").checked = true;
     byId("verify").checked = false;
-    input.required = !file || pdf;
-    input.placeholder = !file ? "Type here, the way you would text a friend" :
-      pdf ? "Ask about these pages" : "Add the problem or a note (optional)";
+    input.required = view.inputRequired;
+    input.placeholder = view.placeholder;
     if (!pending) render();
   }
 
@@ -541,7 +541,7 @@
     // A shared web reply may still arrive. Ignore it without blocking the next question.
     active = null;
     pending = false;
-    notice("Stopped.");
+    notice(msg("stopped"));
     render();
   }
   byId("stop").addEventListener("click", stopRequest);
@@ -558,7 +558,7 @@
         const mode = file.type === "application/pdf" ? "textbook" : byId("verify").checked ? "verify" : "equation";
         const attachment = { file, mode, first, last: Number(byId("last").value || first) };
         window.StudyAI.validate(attachment);
-        if (mode === "textbook" && !question) throw new Error("Ask a question about these pages.");
+        if (mode === "textbook" && !question) throw new Error(msg("askAboutPages"));
         void askStudy(question, "", attachment);
         return;
       }
@@ -573,30 +573,24 @@
   }
 
   function showExamples() {
-    const course = snapshot?.().courses.find(c => !/laboratory|sessional/i.test(c.name))?.code || "EEE 205";
-    const mark = "I got 17/20 in " + course + " CT 1";
-    byId("examples").replaceChildren(...["When is my next class?", mark, "Explain how a transformer works",
-      "Check my solution", "Make 3 practice questions on ..."].map(text => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "planner-button";
-      button.textContent = text;
-      button.addEventListener("click", () => {
-        abortDictation();
-        if (solution.test(text) || practice.test(text)) {
-          input.value = solution.test(text) ? "Check my solution.\nProblem: " : "Make 3 practice questions on ";
-          input.focus();
-          notice(solution.test(text) ? "Add the problem and your working." : "Add a topic.");
-          return;
-        }
-        input.value = text;
-        // Asking is harmless; the mark is made up, so the student changes it before it is saved.
-        if (text !== mark) { send(); return; }
+    const course = snapshot?.().courses.find(c => !/laboratory|sessional/i.test(c.name))?.code || "";
+    const view = page("examples", { course });
+    draw(byId("examples"), view.buttons, ([action, idx]) => {
+      if (action !== "example") return;
+      const text = view.texts[Number(idx)];
+      abortDictation();
+      if (solution.test(text) || practice.test(text)) {
+        input.value = msg(solution.test(text) ? "exampleCheckPrompt" : "examplePracticePrompt");
         input.focus();
-        notice("Change it to your own course and mark, then press Ask.");
-      });
-      return button;
-    }));
+        notice(msg(solution.test(text) ? "exampleWorking" : "exampleTopic"));
+        return;
+      }
+      input.value = text;
+      // Asking is harmless; the mark is made up, so the student changes it before it is saved.
+      if (text !== view.mark) { send(); return; }
+      input.focus();
+      notice(msg("exampleMark"));
+    });
   }
 
   byId("form").addEventListener("submit", event => { event.preventDefault(); send(); });

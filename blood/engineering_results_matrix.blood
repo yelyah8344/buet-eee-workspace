@@ -1,0 +1,102 @@
+namespace planner
+
+fn er_fraction(x: f64) -> str {
+    if x == std.f64.floor(x) { number_words(x) } else { simple_fraction(x) ?? er_fmt(x) }
+}
+
+fn er_matrix_numbers(v: std.json.Value) -> str {
+    if v.as_f64() is .Some(x) { return quoted(er_fraction(x)) }
+    let rows = none_yet()
+    for item in list_items(v) { rows.push(er_matrix_numbers(item)) }
+    trees(rows)
+}
+
+fn er_columns(v: std.json.Value) -> str {
+    let rows = list_items(v)
+    let cols = none_yet()
+    if !rows.is_empty() {
+        for j in 0..list_items(rows[0]).len() {
+            let col = none_yet()
+            for row in rows { col.push(er_matrix_numbers(er_at(row, j))) }
+            cols.push(trees(col))
+        }
+    }
+    trees(cols)
+}
+
+fn er_walk(mut page: ErPage, steps: Vec<std.json.Value>) {
+    let formatted = none_yet()
+    for step in steps {
+        formatted.push(er_object([attr("text", read_text(step, "text")), er_field("rows", er_matrix_numbers(value_at(step, "rows"))),
+            er_field("width", value_at(step, "width").encode()), er_field("changed", value_at(step, "changed").encode())].to_vec()))
+    }
+    page.steps = trees(formatted)
+    let first = er_parse(eng_steps(er_parse(er_object([er_field("steps", page.steps)].to_vec()))))
+    let kids = none_yet()
+    for item in value_list(first, "view") { kids.push(item.encode()) }
+    page.view.push(tree("details", [attr("class", "matrix-steps"), flag("open", true)].to_vec(), kids))
+}
+
+fn er_show_matrix(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let op = read_text(fields, "operation")
+    let other = ""
+    for key in ["vectorB", "matrixB", "matrixPower", "coefficients"] {
+        if has(fields, key) { other = read_text(fields, key); break }
+    }
+    let params = er_parse(er_object([attr("a", read_text(fields, "matrixA")), attr("b", other)].to_vec()))
+    let out = er_parse(er_matrix_model(op, params)?)
+    er_walk(mut page, value_list(out, "walkthrough"))
+    let kind = read_text(out, "kind")
+    let data = none_yet()
+    if out is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            let v = values[i].clone()
+            if k == "walkthrough" || k == "values" || k == "groups" || (kind == "eigenvalues" && k == "value") { continue }
+            if k == "basis" { data.push(er_field("basisCols", er_columns(v))); continue }
+            if k == "angle" || (k == "residualSize" && kind == "characteristic") { data.push(attr(k, er_cell(v))); continue }
+            let formatted = match k {
+                "rows" | "columns" | "value" | "p" | "l" | "u" | "q" | "r" | "d" | "inverse" | "residual" | "det" | "minors" | "signed" | "determinants" | "symmetric" | "x" | "residualSize" | "projection" | "dot" | "length" | "other" | "distance" => true,
+                "orthogonal" => kind == "qr",
+                _ => false
+            }
+            data.push(er_field(k, if formatted { er_matrix_numbers(v) } else { v.encode() }))
+        }
+    }
+    if kind == "scalar" { data.push(flag("isZero", amount_at(out, "value") == 0.0)) }
+    if kind == "reduction" {
+        let basis = none_yet()
+        let rows = value_list(out, "rows")
+        for i in 0..value_list(out, "pivots").len() { basis.push(er_matrix_numbers(rows[i])) }
+        data.push(er_field("basisRows", trees(basis)))
+    }
+    if kind == "diagonal" {
+        let groups = none_yet()
+        for g in value_list(out, "groups") {
+            groups.push(er_object([attr("lambda", er_fraction(amount_at(g, "lambda"))), er_field("count", value_at(g, "count").encode()),
+                er_field("basisCols", er_columns(value_at(g, "basis")))].to_vec()))
+        }
+        data.push(er_field("groups", trees(groups)))
+    }
+    if kind == "quadratic" {
+        let vals = value_list(out, "values")
+        let low = vals[0].as_f64() ?? 0.0
+        let high = low
+        for v in vals { low = std.f64.min(low, v.as_f64() ?? 0.0); high = std.f64.max(high, v.as_f64() ?? 0.0) }
+        data.push(attr("min", er_fraction(low)))
+        data.push(attr("max", er_fraction(high)))
+        data.push(er_field("zero", number_words(vals.len().to_f64() - amount_at(out, "pos") - amount_at(out, "neg"))))
+    }
+    if kind == "eigenvalues" {
+        let vals = none_yet()
+        for z in value_list(out, "value") {
+            let (re, im) = (amount_at(z, "re"), amount_at(z, "im"))
+            vals.push(er_object([attr("text", if im == 0.0 { er_fraction(re) } else { er_complex_text(re, im) }),
+                attr("mag", er_fmt(std.f64.hypot(re, im)))].to_vec()))
+        }
+        data.push(er_field("value", trees(vals)))
+    }
+    let answer = eng_matrix_result(er_parse(er_object([attr("operation", op), er_field("out", er_object(data))].to_vec())))
+    for item in value_list(er_parse(answer), "view") { page.view.push(item.encode()) }
+    ""
+}

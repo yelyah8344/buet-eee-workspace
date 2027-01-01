@@ -299,8 +299,11 @@ fn fir_filter(params: std.json.Value) -> FirDesign fails { ExportProblem } {
 
 fn signal_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    match read_text(root, "op") {
+    er_signal_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_signal_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
+    match op {
         "convolve" => std.json.encode(convolution(params)?),
         "sampling" => std.json.encode(sampled(params)?),
         _ => std.json.encode(fir_filter(params)?)

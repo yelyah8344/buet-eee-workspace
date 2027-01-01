@@ -1,0 +1,118 @@
+namespace planner
+
+// Keep hidden entries through resizes. Only visible entries enter the model.
+fn er_entry(s: str) -> str {
+    if trim_wide(s).is_empty() { return "0" }
+    let n = constant_value(s, "Entry") catch { _ => return swap(s, r"[\s,;]+", "", "_") }
+    number_words(n)
+}
+
+fn er_block(raw: str, paste: bool) -> Vec<Vec<str>> {
+    let rows = Vec.new<Vec<str>>()
+    let lines = if paste { raw.replace("\r\n", "\n").replace(";", "\n") } else { raw.clone() }
+    for line in lines.split("\n") {
+        let row = none_yet()
+        if paste && line.contains("\t") {
+            for cell in line.split("\t") { row.push(trim_wide(cell)) }
+        } else {
+            let clean = swap(trim_wide(line), if paste { r"[\s,]+" } else { r"\s+" }, "", " ")
+            for cell in clean.split(" ") { row.push(cell.clone()) }
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+fn er_grid(root: std.json.Value) -> str {
+    let cells = Vec.new<Vec<str>>()
+    let rows = amount_at(root, "rows")
+    let cols = amount_at(root, "cols")
+    let max_r = amount_at(root, "maxRows")
+    let max_c = amount_at(root, "maxCols")
+    let square = true_flag(root, "lockSquare")
+    let overflow = false
+    if has(root, "initial") {
+        cells = er_block(trim_wide(read_text(root, "initial")), false)
+    } else {
+        for line in value_list(root, "cells") {
+            let row = none_yet()
+            for v in list_items(line) { row.push(er_words(v)) }
+            cells.push(row)
+        }
+    }
+    if has(root, "initial") || true_flag(root, "load") {
+        rows = cells.len().to_f64()
+        if !cells.is_empty() { cols = cells[0].len().to_f64() }
+    }
+    let side = read_text(root, "side")
+    let delta = amount_at(root, "delta")
+    if side == "rows" || square { rows += delta }
+    if side == "cols" || square { cols += delta }
+    if has(root, "paste") {
+        let i = amount_at(root, "i").to_u64()
+        let j = amount_at(root, "j").to_u64()
+        let raw = trim_wide(read_text(root, "paste"))
+        if !like(raw, r"[\s,;]") { return "null" }
+        let block = er_block(raw, true)
+        let wide: u64 = 0
+        for line in block { if line.len() > wide { wide = line.len() } }
+        let need_r = (i + block.len()).to_f64()
+        let need_c = (j + wide).to_f64()
+        if !true_flag(root, "lockRows") { rows = std.f64.min(max_r, std.f64.max(rows, need_r)) }
+        if !true_flag(root, "lockCols") { cols = std.f64.min(max_c, std.f64.max(cols, need_c)) }
+        if square { rows = std.f64.max(rows, cols); cols = rows }
+        overflow = need_r > rows || need_c > cols
+        for y in 0..block.len() {
+            if i + y >= rows.to_u64() { break }
+            while cells.len() <= i + y { cells.push(none_yet()) }
+            for x in 0..block[y].len() {
+                if j + x >= cols.to_u64() { break }
+                while cells[i + y].len() <= j + x { cells[i + y].push("") }
+                cells[i + y][j + x] = block[y][x].clone()
+            }
+        }
+    }
+    let r = std.f64.min(max_r, std.f64.max(1.0, rows)).to_u64()
+    let c = std.f64.min(max_c, std.f64.max(1.0, cols)).to_u64()
+    let lines = none_yet()
+    for y in 0..r {
+        let line = none_yet()
+        for x in 0..c {
+            line.push(if y < cells.len() && x < cells[y].len() { er_entry(cells[y][x]) } else { "0" })
+        }
+        lines.push(std.text.join(line, " "))
+    }
+    let size = ["\"rows\":$r", "\"cols\":$c", er_field("cells", std.json.encode(cells))].to_vec()
+    let answer = size.clone()
+    answer.push(attr("source", std.text.join(lines, "\n")))
+    if !true_flag(root, "typing") {
+        size.push(flag("overflow", overflow))
+        for key in ["name", "maxRows", "maxCols", "lockRows", "lockCols", "lockSquare"] { size.push(er_field(key, value_at(root, key).encode())) }
+        answer.push(er_field("view", eng_matrix_grid(er_parse(er_object(size)))))
+    }
+    er_object(answer)
+}
+
+fn er_state_fit(root: std.json.Value) -> str {
+    let a = amount_at(root, "aRows").to_u64()
+    let b = amount_at(root, "bCols").to_u64()
+    let c = amount_at(root, "cRows").to_u64()
+    er_object(["\"matrixA\":[$a,$a,false,false,true]", "\"matrixB\":[$a,$b,true,false,false]",
+        "\"matrixC\":[$c,$a,false,true,false]", "\"matrixD\":[$c,$b,true,true,false]"].to_vec())
+}
+
+fn er_example(key: str) -> str {
+    match key {
+        "network" => trees([quoted("system"), "[[3,-1],[-1,4]]", "[[5],[10]]",
+            quoted("Two meshes share 1 Ω, with separate 2 Ω and 3 Ω resistors. Solve for clockwise currents with 5 V and 10 V sources.")].to_vec()),
+        "scan" => trees([quoted("least"), "[[1,1,0,0],[0,0,1,1],[1,0,1,0],[0,1,0,1],[1,0,0,1]]", "[[3],[7],[4],[6],[5]]",
+            quoted("Reconstruct four pixels in row order from two row sums, two column sums and the main diagonal sum.")].to_vec()),
+        "free" => trees([quoted("system"), "[[1,2,1],[2,4,2],[0,1,1]]", "[[4],[8],[2]]",
+            quoted("One equation repeats another. Look for the free variable in the reduced system.")].to_vec()),
+        "cayley" => trees([quoted("cayley"), "[[2,1,0],[1,2,0],[0,0,4]]", "null",
+            quoted("Use the cubic characteristic equation to express the inverse as a quadratic in A.")].to_vec()),
+        "fit" => trees([quoted("least"), "[[1,0],[1,1],[1,2],[1,3]]", "[[1],[2],[2],[4]]",
+            quoted("Fit a straight line. The first coefficient is the intercept and the second is the slope.")].to_vec()),
+        _ => "null"
+    }
+}

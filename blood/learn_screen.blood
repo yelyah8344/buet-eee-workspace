@@ -1,0 +1,924 @@
+namespace planner
+
+// Study tutor sessions (learn.js), lesson notes knowledge view (learn-knowledge.js),
+// and drawing pad controls (study-draw.js).
+
+fn lrn_opt(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn lrn_btn(class: str, label: str, action: Vec<str>, title: str) -> str {
+    let attrs = [attr("type", "button"), attr("class", class)].to_vec()
+    if !title.is_empty() { attrs.push(attr("title", title)) }
+    if !action.is_empty() { attrs.push(does("click", action)) }
+    tree("button", attrs, [quoted(label)].to_vec())
+}
+
+fn lrn_md_slot(id: str, class: str) -> str {
+    let cls = if class.is_empty() { "learn-md" } else { "learn-md $class" }
+    tree("div", [attr("class", cls), attr("data-md-slot", id)].to_vec(), none_yet())
+}
+
+fn lrn_provider_label(p: str) -> str {
+    match p {
+        "chatgpt" => "ChatGPT",
+        "claude" => "Claude",
+        "openai" => "OpenAI key",
+        "anthropic" => "Anthropic key",
+        "gemini" => "Gemini key",
+        "openrouter" => "OpenRouter key",
+        _ => ""
+    }
+}
+
+fn lrn_model_label(id: str) -> str {
+    if id.is_empty() { return "connect one first" }
+    match text_place(id, ":", 0) {
+        .Some(at) => {
+            let p = id[0..at].clone()
+            let rest = after_text(id, at + 1)
+            let lbl = lrn_provider_label(p)
+            if !lbl.is_empty() && !rest.is_empty() { "$rest ($lbl)" } else { "$id (Ollama Cloud)" }
+        },
+        .None => "$id (Ollama Cloud)"
+    }
+}
+
+fn lrn_model_select(value: str, allow_empty: str, options: Vec<std.json.Value>, id: str, extra_attr: str) -> str {
+    let attrs = [attr("class", "learn-model"), attr("aria-label", "Model")].to_vec()
+    if !id.is_empty() { attrs.push(attr("id", id)) }
+    if !extra_attr.is_empty() { attrs.push(extra_attr.clone()) }
+    let opts = none_yet()
+    let listed = value.is_empty()
+    if !allow_empty.is_empty() { opts.push(lrn_opt("", allow_empty)) }
+    for o in options {
+        let v = read_text(o, "value")
+        if v == value { listed = true }
+        let l = read_text(o, "label")
+        opts.push(lrn_opt(v.clone(), if l.is_empty() { lrn_model_label(v) } else { l }))
+    }
+    // A saved choice that is no longer offered still shows.
+    if !listed { opts.push(lrn_opt(value.clone(), lrn_model_label(value.clone()))) }
+    attrs.push(attr("value", value))
+    tree("select", attrs, opts)
+}
+
+fn lrn_plural(n: u64, one: str, many: str) -> str {
+    if n == 1 { "$n $one" } else { "$n $many" }
+}
+
+fn lrn_msg(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    let title = read_text(root, "title")
+    let label = read_text(root, "label")
+    match read_text(root, "key") {
+        "modelLabel" => lrn_model_label(read_text(root, "id")),
+        "modelPrompt" => {
+            let p = read_text(root, "provider")
+            if p == "cloud:" { "Model id for Ollama Cloud, for example gpt-oss:120b" }
+            else { "Model id for ${lrn_provider_label(p[0..p.len() - 1].clone())}" }
+        },
+        "deleteLessonConfirm" => "Delete the lesson $title? This can't be undone.",
+        "deleteSessionConfirm" => "Delete the session $title?",
+        "renamePrompt" => "Session name",
+        "folderPrompt" => "Folder for this session (empty for none)",
+        "drawToggle" => if true_flag(root, "hidden") { "Draw" } else { "Hide drawing" },
+        "findCount" => {
+            let q = read_text(root, "query")
+            if q.is_empty() { "" } else { lrn_plural(amount_at(root, "count").to_u64(), "message", "messages") }
+        },
+        "goalLabel" => if read_text(root, "kind") == "practice" { "What do you want to practise?" } else { "What do you want to understand?" },
+        "pickOptionFirst" => "Pick an option first.",
+        "writeAnswerFirst" => "Write an answer or your thinking first.",
+        "noAnswerTurn" => "The tutor works in the installed Windows planner or on the planner website.",
+        "noModel" => "Open Settings and connect an AI tutor for Study first.",
+        "webKeyOnly" => "On the website the tutor works with Gemini, OpenAI, Anthropic or OpenRouter keys. Pick one in Study settings.",
+        "badJson" => "The AI didn't give a usable answer. Try again, or choose another AI in Settings.",
+        "emptyReply" => "The AI's answer was empty. Try again, or choose another AI in Settings.",
+        "stopped" => "Stopped. Retry to ask again.",
+        "fileTooLarge" => "$name is over 25 MB.",
+        "notTextFile" => "$name is not a text file.",
+        "badImage" => "$name could not be read as an image.",
+        "drawingDiagram" => "Drawing a diagram…",
+        "badDiagram" => "The model's diagram was not a usable SVG. Try again or use a stronger model.",
+        "buildingDemo" => "Building an interactive demo…",
+        "badDemo" => "The model's demo had no plottable curve. Try again.",
+        "needOneAnswer" => "Answer at least one question before saving notes.",
+        "extracting" => "Picking out the main points…",
+        "savedNotesTitle" => "Save to Notes: $title",
+        "savedNotesCount" => {
+            let n = amount_at(root, "count").to_u64()
+            "Saved $n note${if n == 1 { "" } else { "s" }} to Notes."
+        },
+        "cliInstalling" => "Installing $label's program. A window shows the progress…",
+        "cliSignin" => "Opening $label sign-in…",
+        "cliInstalled" => "$label's program is installed. Now press Sign in.",
+        "cliFinishSignin" => "Finish signing in in the window that opened, close it, then press Check again.",
+        "keySaved" => "$label key saved.",
+        "keyRemoved" => "$label key removed.",
+        "promptSaved" => "Prompt saved.",
+        "tutorLine" => {
+            if !true_flag(root, "hasTutor") { "No AI connected yet." }
+            else {
+                let raw_name = read_text(root, "name")
+                let shown = if raw_name == "Gemini" { "Google" } else { raw_name }
+                let bad = if true_flag(root, "badKey") { " Google did not accept the key just now." } else { "" }
+                "$shown answers your lessons and study questions.$bad"
+            }
+        },
+        _ => ""
+    }
+}
+
+fn lrn_sidebar(root: std.json.Value) -> str {
+    let folders = value_list(root, "folders")
+    if folders.is_empty() {
+        let msg = if true_flag(root, "filtered") { "No lessons match." } else { "No lessons yet. Press New lesson, or Teach me on a topic." }
+        return trees([worded("p", "cgpa-hint", msg)].to_vec())
+    }
+    let out = none_yet()
+    for f in folders {
+        let items = value_list(f, "items")
+        let lis = none_yet()
+        for s in items {
+            let id = read_text(s, "id")
+            let kind = read_text(s, "kind")
+            let kind_word = if kind == "practice" { "Practice" } else { "Teach" }
+            let btn_cls = "learn-session-link${if true_flag(s, "current") { " is-current" } else { "" }}"
+            let kids = [
+                worded("span", "learn-kind is-$kind", if kind == "practice" { "P" } else { "T" }),
+                quoted(read_text(s, "title"))
+            ].to_vec()
+            if true_flag(s, "busy") { kids.push(worded("span", "learn-busy-dot", "●")) }
+            let attrs = [
+                attr("type", "button"),
+                attr("class", btn_cls),
+                attr("data-session-id", id.clone()),
+                attr("title", "$kind_word · updated ${read_text(s, "updated")}"),
+                does("click", ["open", id].to_vec())
+            ].to_vec()
+            lis.push(tree("li", none_yet(), [tree("button", attrs, kids)].to_vec()))
+        }
+        out.push(tree("details", [attr("class", "learn-folder"), flag("open", true)].to_vec(), [
+            worded("summary", "", "${read_text(f, "name")} (${items.len()})"),
+            tree("ul", none_yet(), lis)
+        ].to_vec()))
+    }
+    trees(out)
+}
+
+fn lrn_lesson_menu() -> str {
+    let open_btn = tree("button", [attr("type", "button"), attr("class", "learn-menu-item"), attr("role", "menuitem"), does("click", ["open"].to_vec())].to_vec(), [quoted("Open")].to_vec())
+    let del_btn = tree("button", [attr("type", "button"), attr("class", "learn-menu-item is-danger"), attr("role", "menuitem"), does("click", ["delete"].to_vec())].to_vec(), [quoted("Delete lesson")].to_vec())
+    tree("div", [attr("class", "learn-menu"), attr("role", "menu")].to_vec(), [open_btn, del_btn].to_vec())
+}
+
+fn lrn_empty(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_u64()
+    let fact = if count == 0 { "No lessons yet." } else { "${lrn_plural(count, "lesson", "lessons")} saved." }
+    let kids = [worded("p", "page-fact", fact)].to_vec()
+    let latest = value_at(root, "latest")
+    if is_record(latest) {
+        kids.push(lrn_btn("planner-button page-main", "Carry on: ${read_text(latest, "title")}", ["open", read_text(latest, "id")].to_vec(), ""))
+    }
+    kids.push(worded("p", "page-note", "Teach me asks what you already know, then explains step by step. Practice gives you problems and shows the solution at the end."))
+    trees([boxed("div", "learn-empty", kids)].to_vec())
+}
+
+fn lrn_new_form(root: std.json.Value) -> str {
+    let chosen = read_text(root, "kind")
+    let kind = if chosen == "practice" { "practice" } else { "teach" }
+    let seg_kids = none_yet()
+    for pair in [["teach", "Teach me"], ["practice", "Practice"]] {
+        let v = pair[0].clone()
+        let cls = "learn-seg-btn${if v == kind { " is-on" } else { "" }}"
+        seg_kids.push(tree("button", [attr("type", "button"), attr("class", cls), attr("data-v", v.clone()), does("click", ["kind", v].to_vec())].to_vec(), [quoted(pair[1])].to_vec()))
+    }
+    let goal_label = if kind == "teach" { "What do you want to understand?" } else { "What do you want to practise?" }
+    let goal_input = tree("textarea", [attr("rows", "3"), attr("maxlength", "2000"), flag("required", true),
+        attr("placeholder", "e.g. why a synchronous motor's power factor changes with field current"),
+        attr("value", read_text(root, "goal")), does("input", ["goal"].to_vec())].to_vec(), none_yet())
+    let mat_input = tree("textarea", [attr("rows", "4"), attr("maxlength", "8000"),
+        attr("value", read_text(root, "material")), does("input", ["material"].to_vec())].to_vec(), none_yet())
+    let dl_opts = none_yet()
+    for f in text_items(root, "folders") { dl_opts.push(tree("option", [attr("value", f)].to_vec(), none_yet())) }
+    let folder_input = tree("input", [attr("maxlength", "60"), attr("list", "learn-folders"),
+        attr("value", read_text(root, "folder")), does("input", ["folder"].to_vec())].to_vec(), none_yet())
+    let datalist = tree("datalist", [attr("id", "learn-folders")].to_vec(), dl_opts)
+    let model_sel = lrn_model_select(read_text(root, "model"), "Default: ${lrn_model_label(read_text(root, "fallback"))}", value_list(root, "modelOptions"), "", attr("data-model-role", "new"))
+    let submit = tree("button", [attr("type", "submit")].to_vec(), [quoted("Start")].to_vec())
+    trees([tree("form", [attr("class", "card learn-new")].to_vec(), [
+        worded("h3", "", "New session"),
+        boxed("div", "learn-seg", seg_kids),
+        boxed("label", "", [worded("span", "", goal_label), goal_input].to_vec()),
+        boxed("label", "", [worded("span", "", "Anything to work from? (optional): paste notes or a problem"), mat_input].to_vec()),
+        boxed("div", "learn-row", [
+            boxed("label", "", [worded("span", "", "Folder"), folder_input, datalist].to_vec()),
+            boxed("label", "", [worded("span", "", "AI"), model_sel].to_vec())
+        ].to_vec()),
+        submit
+    ].to_vec())].to_vec())
+}
+
+fn lrn_head(s: std.json.Value, root: std.json.Value) -> str {
+    let title = tree("h3", [attr("class", "learn-title"), attr("title", "Click to rename"), attr("tabindex", "0"),
+        "\"do\":\u{7b}\"click\":[\"rename\"],\"keydown\":[\"renameKey\"]\u{7d}"].to_vec(), [quoted(read_text(s, "title"))].to_vec())
+    let tools = [lrn_model_select(read_text(s, "model"), "Default: ${lrn_model_label(read_text(root, "fallback"))}", value_list(root, "modelOptions"), "", attr("data-model-role", "session"))].to_vec()
+    if true_flag(root, "hasTopicTarget") {
+        tools.push(lrn_btn("planner-button", "Give me problems", ["topicPractice"].to_vec(), "Start AI practice problems for this topic"))
+    }
+    tools.push(lrn_btn("planner-button", "Folder", ["folder"].to_vec(), ""))
+    tools.push(lrn_btn("planner-button", "Find", ["find"].to_vec(), "Find in this session (Ctrl+F)"))
+    tools.push(lrn_btn("planner-button", "Save to my notes", ["extract"].to_vec(), "Save the main points of this lesson to Notes"))
+    tools.push(lrn_btn("planner-button", "Create a notes page", ["notebook"].to_vec(), "Create a notes page linked to this lesson"))
+    tools.push(lrn_btn("planner-button", "Export", ["export"].to_vec(), "Save this lesson as a text file"))
+    tools.push(lrn_btn("planner-button", "Delete", ["delete"].to_vec(), ""))
+    boxed("div", "learn-head", [title, boxed("div", "planner-actions learn-tools", tools)].to_vec())
+}
+
+fn lrn_wrap_two_lines(label: str) -> (str, str) {
+    let l1 = ""
+    let l2 = ""
+    for wd in label.split(" ") {
+        let next = if l1.is_empty() { wd.clone() } else { "$l1 $wd" }
+        if units_in(next) <= 24 && l2.is_empty() { l1 = next }
+        else { l2 = if l2.is_empty() { wd.clone() } else { "$l2 $wd" } }
+    }
+    if units_in(l2) > 24 {
+        let units: u64 = 0
+        let i: u64 = 0
+        while i < l2.len() {
+            let b = l2.byte(i)
+            let size: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+            let step: u64 = if b >= 240 { 2 } else { 1 }
+            if units + step > 23 { break }
+            units += step
+            i += size
+        }
+        l2 = "${l2[0..i]}…"
+    }
+    (l1, l2)
+}
+
+fn lrn_plan_map(s: std.json.Value, layout: std.json.Value) -> str {
+    let plan = value_list(s, "plan")
+    let step = read_text(s, "step")
+    let step_label = step.clone()
+    for p in plan { if read_text(p, "id") == step { step_label = read_text(p, "label"); break } }
+    let sum_text = if step.is_empty() { "Plan" } else { "Plan · now on $step_label" }
+    let kids = [worded("summary", "", sum_text)].to_vec()
+    let sp_slot = read_text(s, "startPointSlot")
+    if !sp_slot.is_empty() { kids.push(lrn_md_slot(sp_slot, "cgpa-hint")) }
+    let cols = amount_at(layout, "cols")
+    let rows = amount_at(layout, "rows")
+    let nw = 170.0
+    let nh = 52.0
+    let gx = 40.0
+    let gy = 14.0
+    let pad = 12.0
+    let w = pad * 2.0 + cols * nw + (cols - 1.0) * gx
+    let h = pad * 2.0 + rows * nh + (rows - 1.0) * gy
+    let pos = value_at(layout, "pos")
+    let marker = tree("marker", [attr("id", "learn-arrow"), attr("viewBox", "0 0 10 10"), attr("refX", "9"), attr("refY", "5"),
+        attr("markerWidth", "7"), attr("markerHeight", "7"), attr("orient", "auto")].to_vec(),
+        [tree("path", [attr("d", "M0 0L10 5L0 10z"), attr("class", "study-map-arrowhead")].to_vec(), none_yet())].to_vec())
+    let svg_kids = [tree("defs", none_yet(), [marker].to_vec())].to_vec()
+    for p in plan {
+        let pid = read_text(p, "id")
+        let bpos = value_at(pos, pid)
+        let bx = pad + amount_at(bpos, "col") * (nw + gx)
+        let by = pad + amount_at(bpos, "row") * (nh + gy)
+        for need in text_items(p, "needs") {
+            let apos = value_at(pos, need)
+            let ax = pad + amount_at(apos, "col") * (nw + gx)
+            let ay = pad + amount_at(apos, "row") * (nh + gy)
+            let d = "M${number_words(ax + nw)} ${number_words(ay + nh / 2.0)}C${number_words(ax + nw + 20.0)} ${number_words(ay + nh / 2.0)} ${number_words(bx - 20.0)} ${number_words(by + nh / 2.0)} ${number_words(bx - 2.0)} ${number_words(by + nh / 2.0)}"
+            svg_kids.push(tree("path", [attr("d", d), attr("class", "study-map-edge"), attr("marker-end", "url(#learn-arrow)")].to_vec(), none_yet()))
+        }
+    }
+    let visited = text_items(s, "visited")
+    for p in plan {
+        let pid = read_text(p, "id")
+        let plabel = read_text(p, "label")
+        let ppos = value_at(pos, pid)
+        let x = pad + amount_at(ppos, "col") * (nw + gx)
+        let y = pad + amount_at(ppos, "row") * (nh + gy)
+        let was_visited = false
+        for v in visited { if v == pid { was_visited = true; break } }
+        let st = if pid == step { "is-current" } else if was_visited { "is-ready" } else { "is-open" }
+        let (l1, l2) = lrn_wrap_two_lines(plabel)
+        let g_kids = [
+            tree("title", none_yet(), [quoted(plabel)].to_vec()),
+            tree("rect", [attr("x", number_words(x)), attr("y", number_words(y)), attr("width", "170"), attr("height", "52"), attr("rx", "9")].to_vec(), none_yet()),
+            tree("text", [attr("x", number_words(x + 8.0)), attr("y", number_words(y + 20.0))].to_vec(), [quoted(l1)].to_vec())
+        ].to_vec()
+        if !l2.is_empty() {
+            g_kids.push(tree("text", [attr("x", number_words(x + 8.0)), attr("y", number_words(y + 38.0))].to_vec(), [quoted(l2)].to_vec()))
+        }
+        svg_kids.push(tree("g", [attr("class", "study-map-node learn-plan-node $st")].to_vec(), g_kids))
+    }
+    let svg = tree("svg", [attr("viewBox", "0 0 ${number_words(w)} ${number_words(h)}"), attr("width", number_words(w)), attr("height", number_words(h)), attr("role", "img"), attr("aria-label", "Lesson plan")].to_vec(), svg_kids)
+    kids.push(boxed("div", "learn-plan-scroll", [svg].to_vec()))
+    tree("details", [attr("class", "learn-plan"), flag("open", true)].to_vec(), kids)
+}
+
+fn lrn_practice_bar(s: std.json.Value) -> str {
+    let solved = amount_at(s, "solved").to_u64()
+    let partial = amount_at(s, "partial").to_u64()
+    let unsolved = amount_at(s, "unsolved").to_u64()
+    let count = amount_at(s, "problemCount").to_u64()
+    let kids = [
+        worded("span", "pill study-pill", "Problems $count"),
+        worded("span", "pill study-pill is-ready", "Solved $solved"),
+        worded("span", "pill study-pill", "Partly $partial"),
+        worded("span", "pill study-pill is-review", "Not yet $unsolved")
+    ].to_vec()
+    if true_flag(s, "hasProblem") {
+        if true_flag(s, "problemOpen") {
+            kids.push(lrn_btn("planner-button", "Show solution", ["showSolution"].to_vec(), ""))
+        } else {
+            kids.push(lrn_btn("planner-button", "Next problem", ["nextProblem"].to_vec(), "Pose the next problem"))
+        }
+    }
+    boxed("div", "learn-practice-bar", kids)
+}
+
+fn lrn_answered(card: std.json.Value) -> str {
+    let kids = none_yet()
+    let qtype = read_text(card, "type")
+    if qtype == "choice" {
+        let lis = none_yet()
+        for o in value_list(card, "options") {
+            let cls = "${if true_flag(o, "correct") { "is-correct" } else { "" }}${if true_flag(o, "picked") { " is-picked" } else { "" }}"
+            lis.push(tree("li", [if cls.is_empty() { "" } else { attr("class", cls) }].to_vec(), [lrn_md_slot(read_text(o, "slot"), "")].to_vec()))
+        }
+        kids.push(boxed("ul", "learn-options is-done", lis))
+    } else {
+        let resp = read_text(card, "responseSlot")
+        if !resp.is_empty() {
+            kids.push(worded("p", "learn-label", "Your answer"))
+            kids.push(lrn_md_slot(resp, ""))
+        }
+    }
+    let ans = read_text(card, "answerSlot")
+    if !ans.is_empty() {
+        kids.push(worded("p", "learn-label", "Reference answer"))
+        kids.push(lrn_md_slot(ans, ""))
+    }
+    let exp = read_text(card, "explanationSlot")
+    if !exp.is_empty() {
+        kids.push(worded("p", "learn-label", "Explanation"))
+        kids.push(lrn_md_slot(exp, ""))
+    }
+    let meta = text_items(card, "meta")
+    if !meta.is_empty() { kids.push(worded("p", "cgpa-hint", std.text.join(meta, " · "))) }
+    let think = read_text(card, "thinkingSlot")
+    if !think.is_empty() {
+        kids.push(worded("p", "learn-label", "Your thinking"))
+        kids.push(lrn_md_slot(think, ""))
+    }
+    boxed("div", "learn-answered", kids)
+}
+
+fn lrn_outcome_label(o: str) -> str {
+    match o { "solved" => "Solved", "partial" => "Partly solved", "unsolved" => "Not solved yet", _ => "" }
+}
+
+fn lrn_message(m: std.json.Value) -> str {
+    let role = read_text(m, "role")
+    let index = read_text(m, "index")
+    if role == "user" {
+        let kids = [worded("strong", "", "You"), lrn_md_slot(read_text(m, "textSlot"), "")].to_vec()
+        for f in value_list(m, "files") {
+            let prefix = if true_flag(f, "image") { "Image: " } else { "File: " }
+            kids.push(worded("span", "pill learn-file", "$prefix${read_text(f, "name")}"))
+        }
+        if true_flag(m, "drawing") { kids.push(worded("span", "pill learn-file", "Drawing attached")) }
+        return tree("article", [attr("class", "learn-msg is-user"), attr("data-index", index)].to_vec(), kids)
+    }
+    let kids = [worded("strong", "", "Tutor")].to_vec()
+    let ms = read_text(m, "messageSlot")
+    if !ms.is_empty() { kids.push(lrn_md_slot(ms, "")) }
+    let prob = value_at(m, "problem")
+    if is_record(prob) {
+        let num = read_text(prob, "number")
+        kids.push(boxed("div", "learn-problem", [worded("p", "learn-label", "Problem $num"), lrn_md_slot(read_text(prob, "slot"), "")].to_vec()))
+    }
+    let hint_slot = read_text(m, "hintSlot")
+    if !hint_slot.is_empty() {
+        kids.push(boxed("div", "learn-hint", [worded("p", "learn-label", "Hint"), lrn_md_slot(hint_slot, "")].to_vec()))
+    }
+    let conc = value_at(m, "conclude")
+    if is_record(conc) {
+        let outcome = read_text(conc, "outcome")
+        let ck = [worded("p", "learn-label", lrn_outcome_label(outcome)), lrn_md_slot(read_text(conc, "slot"), "")].to_vec()
+        let rev = read_text(conc, "revealedSlot")
+        if !rev.is_empty() {
+            ck.push(tree("details", [attr("class", "learn-solution"), flag("open", true)].to_vec(), [worded("summary", "", "Solution"), lrn_md_slot(rev, "")].to_vec()))
+        }
+        kids.push(boxed("div", "learn-conclude is-$outcome", ck))
+    }
+    let qp = read_text(m, "questionPromptSlot")
+    if !qp.is_empty() { kids.push(lrn_md_slot(qp, "learn-q-prompt")) }
+    let ans = value_at(m, "answered")
+    if is_record(ans) { kids.push(lrn_answered(ans)) }
+    let pd = read_text(m, "probeDoneSlot")
+    if !pd.is_empty() { kids.push(lrn_md_slot(pd, "cgpa-hint")) }
+    for v in value_list(m, "visuals") {
+        let fk = none_yet()
+        let svg_slot = read_text(v, "svgSlot")
+        if !svg_slot.is_empty() { fk.push(tree("div", [attr("data-svg-slot", svg_slot)].to_vec(), none_yet())) }
+        else { fk.push(worded("p", "cgpa-hint", "The diagram could not be shown safely.")) }
+        let cap = read_text(v, "caption")
+        if !cap.is_empty() { fk.push(worded("figcaption", "", cap)) }
+        kids.push(boxed("figure", "learn-visual", fk))
+    }
+    for demo_id in text_items(m, "demoSlots") {
+        kids.push(tree("div", [attr("data-demo-slot", demo_id)].to_vec(), none_yet()))
+    }
+    let side_count = amount_at(m, "sideCount").to_u64()
+    let side_label = if side_count > 0 { "Side questions ($side_count)" } else { "Ask" }
+    kids.push(boxed("div", "learn-msg-tools", [
+        lrn_btn("learn-mini", side_label, ["side", index.clone()].to_vec(), "Ask a side question about this step"),
+        lrn_btn("learn-mini", "Diagram", ["diagram", index.clone()].to_vec(), "Draw a diagram for this message"),
+        lrn_btn("learn-mini", "Demo", ["demo", index.clone()].to_vec(), "Build an interactive plot for this message")
+    ].to_vec()))
+    tree("article", [attr("class", "learn-msg is-assistant"), attr("data-index", index)].to_vec(), kids)
+}
+
+fn lrn_dock(dock: std.json.Value) -> str {
+    let qtype = read_text(dock, "type")
+    let lbl = match qtype { "choice" => "Choose an answer", "recall" => "Answer from memory", _ => "Your answer" }
+    let kids = [worded("p", "learn-label", lbl), lrn_md_slot(read_text(dock, "promptSlot"), "learn-q-prompt")].to_vec()
+    if qtype == "choice" {
+        let opts = none_yet()
+        for o in value_list(dock, "options") {
+            let idx = read_text(o, "index")
+            let cls = "learn-option${if true_flag(o, "picked") { " is-picked" } else { "" }}"
+            opts.push(tree("button", [attr("type", "button"), attr("class", cls), attr("data-index", idx.clone()), does("click", ["pickOption", idx].to_vec())].to_vec(), [
+                worded("span", "learn-key", read_text(o, "key")),
+                lrn_md_slot(read_text(o, "slot"), "")
+            ].to_vec()))
+        }
+        kids.push(boxed("div", "learn-options", opts))
+    } else {
+        let ph = if qtype == "recall" { "Write the answer as you remember it" } else { "Your answer" }
+        kids.push(tree("textarea", [attr("class", "learn-response"), attr("rows", "3"), attr("maxlength", "4000"), attr("placeholder", ph)].to_vec(), none_yet()))
+    }
+    let conf_kids = [worded("span", "learn-label", "Confidence")].to_vec()
+    let conf_labels = text_items(dock, "confidenceLabels")
+    let picked_conf = amount_at(dock, "confidence").to_i64()
+    for i in 0..conf_labels.len() {
+        let cls = "learn-seg-btn${if i.to_i64() == picked_conf { " is-on" } else { "" }}"
+        conf_kids.push(lrn_btn(cls, conf_labels[i].clone(), ["pickConfidence", "$i"].to_vec(), ""))
+    }
+    kids.push(boxed("div", "learn-confidence", conf_kids))
+    kids.push(tree("textarea", [attr("class", "learn-thinking"), attr("rows", "2"), attr("maxlength", "4000"),
+        attr("placeholder", "Thinking: your reasoning, what you're unsure of, your reaction (optional)"), attr("data-cite", "1")].to_vec(), none_yet()))
+    kids.push(tree("button", [attr("type", "submit")].to_vec(), [quoted("Submit")].to_vec()))
+    tree("form", [attr("class", "card learn-dock")].to_vec(), kids)
+}
+
+fn lrn_chips(root: std.json.Value) -> str {
+    let out = none_yet()
+    let files = value_list(root, "files")
+    for i in 0..files.len() {
+        let f = files[i].clone()
+        let prefix = if true_flag(f, "image") { "Image: " } else { "File: " }
+        out.push(boxed("span", "pill learn-file", [
+            quoted("$prefix${read_text(f, "name")} "),
+            lrn_btn("learn-x", "×", ["removeFile", "$i"].to_vec(), "Remove")
+        ].to_vec()))
+    }
+    trees(out)
+}
+
+fn lrn_composer(root: std.json.Value) -> str {
+    let busy = true_flag(root, "busy")
+    let kind = read_text(value_at(root, "session"), "kind")
+    let ph = if kind == "practice" { "Your working, a question, or 'next problem' (Ctrl+Enter sends)" }
+        else { "Reply, ask, or push back on the plan (Ctrl+Enter sends)" }
+    let ta = tree("textarea", [attr("class", "learn-prompt"), attr("id", "learn-prompt"), attr("rows", "2"), attr("maxlength", "6000"),
+        attr("data-cite", "1"), attr("placeholder", ph)].to_vec(), none_yet())
+    let chips = boxed("div", "learn-chips", none_yet())
+    let file_input = tree("input", [attr("type", "file"), flag("multiple", true), flag("hidden", true),
+        attr("accept", "image/png,image/jpeg,.pdf,.txt,.md,.markdown,.tex,.rst,.org,.adoc,.csv")].to_vec(), none_yet())
+    let actions = [tree("button", [attr("type", "submit"), flag("disabled", busy)].to_vec(), [quoted("Send")].to_vec())].to_vec()
+    if busy { actions.push(lrn_btn("planner-button", "Stop", ["stop"].to_vec(), "Stop the model")) }
+    actions.push(lrn_btn("planner-button", "Attach", ["attach"].to_vec(), "Attach images, PDFs or text files"))
+    if true_flag(root, "hasDrawBox") {
+        let draw_label = if true_flag(root, "drawHidden") { "Draw" } else { "Hide drawing" }
+        actions.push(lrn_btn("planner-button", draw_label, ["drawToggle"].to_vec(), "Draw your working for the tutor to read"))
+    }
+    let kids = [ta, chips, file_input].to_vec()
+    if true_flag(root, "hasDrawBox") { kids.push(tree("div", [attr("data-draw-slot", "1")].to_vec(), none_yet())) }
+    kids.push(boxed("div", "planner-actions", actions))
+    tree("form", [attr("class", "learn-composer")].to_vec(), kids)
+}
+
+fn lrn_session(root: std.json.Value) -> str {
+    let s = value_at(root, "session")
+    let kind = read_text(s, "kind")
+    let phase = read_text(s, "phase")
+    let prefix = if kind == "practice" { "Practice · " } else if phase == "probe" { "Measuring what you know · " } else if true_flag(s, "goalReached") { "Goal reached · " } else { "Teaching · " }
+    let goal = read_text(s, "goal")
+    let nodes = [lrn_head(s, root), worded("p", "cgpa-hint learn-goal", "${prefix}Goal: ${if goal.is_empty() { read_text(s, "title") } else { goal }}")].to_vec()
+    if true_flag(root, "unsaved") {
+        nodes.push(tree("div", [attr("class", "learn-error"), attr("role", "alert")].to_vec(), [
+            worded("p", "", "Your latest lesson changes are not saved and will be lost if you close or reload this page. Free up space by deleting lessons or notes you don't need, or press Export to keep a copy."),
+            lrn_btn("planner-button", "Try saving again", ["retrySave"].to_vec(), "")
+        ].to_vec()))
+    }
+    let find_text = read_text(root, "findText")
+    nodes.push(tree("div", [attr("class", "learn-find"), attr("id", "learn-find"), flag("hidden", find_text.is_empty())].to_vec(), [
+        tree("input", [attr("type", "search"), attr("placeholder", "Find in this session"), attr("value", find_text)].to_vec(), none_yet()),
+        worded("span", "cgpa-hint", "")
+    ].to_vec()))
+    if kind == "teach" && !value_list(s, "plan").is_empty() {
+        nodes.push(lrn_plan_map(s, value_at(root, "planLayout")))
+    }
+    if kind == "practice" {
+        nodes.push(lrn_practice_bar(s))
+    }
+    let log_kids = none_yet()
+    let summary = read_text(s, "summary")
+    if !summary.is_empty() {
+        log_kids.push(boxed("details", "learn-summary", [worded("summary", "", "Earlier part of this session (summarised)"), worded("p", "", summary)].to_vec()))
+    }
+    for m in value_list(root, "messages") { log_kids.push(lrn_message(m)) }
+    if true_flag(root, "busy") { log_kids.push(worded("p", "study-wait", "Thinking…")) }
+    if true_flag(root, "needsAI") {
+        log_kids.push(boxed("div", "learn-error", [worded("p", "", "Connect an AI to start this lesson"), lrn_btn("planner-button", "Connect AI", ["connectAI"].to_vec(), "")].to_vec()))
+    } else {
+        let err = read_text(root, "error")
+        if !err.is_empty() {
+            log_kids.push(boxed("div", "learn-error", [worded("p", "", err), lrn_btn("planner-button", "Retry", ["retry"].to_vec(), "")].to_vec()))
+        }
+    }
+    nodes.push(tree("div", [attr("class", "learn-log"), attr("id", "learn-log"), attr("role", "log")].to_vec(), log_kids))
+    let dock = value_at(root, "dock")
+    if is_record(dock) { nodes.push(lrn_dock(dock)) }
+    nodes.push(lrn_composer(root))
+    trees(nodes)
+}
+
+fn lrn_demo_svg_nodes(root: std.json.Value) -> Vec<str> {
+    let demo = value_at(root, "demo")
+    let plot = value_at(root, "plot")
+    let w = 520.0
+    let h = 260.0
+    let p = 40.0
+    let colors = ["#791f33", "#2b6cb0", "#2f855a"]
+    let nodes = [
+        tree("line", [attr("x1", number_words(p)), attr("y1", number_words(h - p + 10.0)), attr("x2", number_words(w - 10.0)), attr("y2", number_words(h - p + 10.0)), attr("class", "learn-axis")].to_vec(), none_yet()),
+        tree("line", [attr("x1", number_words(p)), attr("y1", "10"), attr("x2", number_words(p)), attr("y2", number_words(h - p + 10.0)), attr("class", "learn-axis")].to_vec(), none_yet()),
+        tree("text", [attr("x", number_words(p - 4.0)), attr("y", "16"), attr("class", "learn-tick"), attr("text-anchor", "end")].to_vec(), [quoted(read_text(plot, "high"))].to_vec()),
+        tree("text", [attr("x", number_words(p - 4.0)), attr("y", number_words(h - p + 10.0)), attr("class", "learn-tick"), attr("text-anchor", "end")].to_vec(), [quoted(read_text(plot, "low"))].to_vec()),
+        tree("text", [attr("x", number_words(p)), attr("y", number_words(h - p + 26.0)), attr("class", "learn-tick")].to_vec(), [quoted(read_text(plot, "left"))].to_vec()),
+        tree("text", [attr("x", number_words(w - 10.0)), attr("y", number_words(h - p + 26.0)), attr("class", "learn-tick"), attr("text-anchor", "end")].to_vec(), [quoted(read_text(plot, "right"))].to_vec()),
+        tree("text", [attr("x", number_words((w + p) / 2.0)), attr("y", number_words(h - 4.0)), attr("class", "learn-tick"), attr("text-anchor", "middle")].to_vec(), [quoted(read_text(demo, "xlabel"))].to_vec()),
+        tree("text", [attr("x", "12"), attr("y", number_words((h - p) / 2.0)), attr("class", "learn-tick"), attr("transform", "rotate(-90 12 ${number_words((h - p) / 2.0)})"), attr("text-anchor", "middle")].to_vec(), [quoted(read_text(demo, "ylabel"))].to_vec())
+    ].to_vec()
+    let zero_v = value_at(plot, "zero")
+    if zero_v.as_f64() is .Some(z) {
+        nodes.push(tree("line", [attr("x1", number_words(p)), attr("y1", number_words(z)), attr("x2", number_words(w - 10.0)), attr("y2", number_words(z)), attr("class", "learn-zero")].to_vec(), none_yet()))
+    }
+    let paths = text_items(plot, "paths")
+    for i in 0..paths.len() {
+        nodes.push(tree("path", [attr("d", paths[i].clone()), attr("fill", "none"), attr("stroke", colors[i % 3].clone()), attr("stroke-width", "2")].to_vec(), none_yet()))
+    }
+    nodes
+}
+
+fn lrn_demo_svg(root: std.json.Value) -> str {
+    trees(lrn_demo_svg_nodes(root))
+}
+
+fn lrn_demo(root: std.json.Value) -> str {
+    let demo = value_at(root, "demo")
+    let title = read_text(demo, "title")
+    let kids = none_yet()
+    if !title.is_empty() { kids.push(worded("figcaption", "", title)) }
+    let aria = if title.is_empty() { "Interactive plot" } else { title }
+    let svg_kids = if is_record(value_at(root, "plot")) { lrn_demo_svg_nodes(root) } else { none_yet() }
+    kids.push(tree("svg", [attr("viewBox", "0 0 520 260"), attr("class", "learn-demo-plot"), attr("role", "img"), attr("aria-label", aria)].to_vec(), svg_kids))
+    let colors = ["#791f33", "#2b6cb0", "#2f855a"]
+    let leg_kids = none_yet()
+    let curves = value_list(demo, "curves")
+    for i in 0..curves.len() {
+        let c = curves[i].clone()
+        let lbl = read_text(c, "label")
+        let shown = if lbl.is_empty() { read_text(c, "expr") } else { lbl }
+        leg_kids.push(tree("span", [attr("style", "color:${colors[i % 3].clone()}")].to_vec(), [quoted("— $shown")].to_vec()))
+    }
+    kids.push(boxed("p", "learn-legend", leg_kids))
+    let sliders = none_yet()
+    for p in value_list(demo, "params") {
+        let val = number_words(amount_at(p, "value"))
+        let name = read_text(p, "name")
+        sliders.push(tree("label", none_yet(), [
+            worded("span", "", read_text(p, "label")),
+            tree("input", [attr("type", "range"), attr("min", number_words(amount_at(p, "min"))), attr("max", number_words(amount_at(p, "max"))),
+                attr("step", number_words(amount_at(p, "step"))), attr("value", val.clone()), attr("data-param", name)].to_vec(), none_yet()),
+            tree("output", none_yet(), [quoted(val)].to_vec())
+        ].to_vec()))
+    }
+    kids.push(boxed("div", "learn-sliders", sliders))
+    boxed("figure", "learn-demo", kids)
+}
+
+fn lrn_side(root: std.json.Value) -> str {
+    let items = none_yet()
+    for x in value_list(root, "messages") {
+        let kids = none_yet()
+        let q = read_text(x, "quote")
+        if !q.is_empty() { kids.push(worded("blockquote", "", q)) }
+        kids.push(lrn_md_slot(read_text(x, "slot"), ""))
+        items.push(boxed("div", "learn-side-msg is-${read_text(x, "role")}", kids))
+    }
+    let aq = read_text(root, "quote")
+    if !aq.is_empty() { items.push(worded("blockquote", "learn-side-quote", aq)) }
+    if true_flag(root, "busy") { items.push(worded("p", "study-wait", "Thinking…")) }
+    if items.is_empty() {
+        items.push(worded("p", "cgpa-hint", "Ask anything about this step. The answer stays here and doesn't move the lesson on; the tutor sees it on your next reply."))
+    }
+    trees(items)
+}
+
+fn lrn_settings(root: std.json.Value) -> str {
+    let st = value_at(root, "settings")
+    let fallback = read_text(root, "fallback")
+    let opts = value_list(root, "modelOptions")
+    let roles_row = none_yet()
+    for triple in [["main", "Tutor", "Default: ${lrn_model_label(fallback)}"], ["cheap", "Notes helper", "Same as Tutor"], ["vision", "Reads your pictures and drawings", "Same as Tutor"]] {
+        let key = triple[0].clone()
+        roles_row.push(boxed("label", "", [
+            worded("span", "", triple[1].clone()),
+            lrn_model_select(read_text(st, key.clone()), triple[2].clone(), opts.clone(), "", attr("data-setting-model", key))
+        ].to_vec()))
+    }
+    let effort_opts = [
+        lrn_opt("low", "Quick answers"),
+        lrn_opt("medium", "Balanced"),
+        lrn_opt("high", "Careful (slower)")
+    ].to_vec()
+    roles_row.push(boxed("label", "", [
+        worded("span", "", "How carefully it thinks"),
+        tree("select", [attr("value", read_text(st, "effort")), does("change", ["effort"].to_vec())].to_vec(), effort_opts)
+    ].to_vec()))
+    let shuffle = boxed("label", "learn-check", [
+        tree("input", [attr("type", "checkbox"), flag("checked", true_flag(st, "shuffle")), does("change", ["shuffle"].to_vec())].to_vec(), none_yet()),
+        quoted(" Mix up the order of answer choices")
+    ].to_vec())
+    let roles = tree("div", [attr("class", "learn-advanced-part"), attr("id", "learn-set-models")].to_vec(), [
+        worded("h4", "", "Choose your tutor"),
+        worded("p", "cgpa-hint", "Pick which AI teaches you. Only the ones you connected show up here. What you type in a lesson is sent to that AI."),
+        boxed("div", "learn-row", roles_row),
+        shuffle
+    ].to_vec())
+
+    let link_kids = [
+        worded("h4", "", "ChatGPT or Claude"),
+        worded("p", "cgpa-hint", "Already pay for one of them? Press Install, then Sign in, and log in with your usual account in the browser. The planner never sees your password.")
+    ].to_vec()
+    for cli in value_list(root, "clis") {
+        let p = read_text(cli, "provider")
+        let label = read_text(cli, "label")
+        let installed = true_flag(cli, "installed")
+        let signed_in = true_flag(cli, "signedIn")
+        let hint = if signed_in { "Connected." } else if installed { "Almost there: press Sign in." } else { "For people with ${read_text(cli, "plan")}." }
+        let action = if installed { "signin" } else { "install" }
+        let btn_text = if !installed { "Install" } else if signed_in { "Sign in again" } else { "Sign in" }
+        link_kids.push(boxed("div", "learn-key-row", [
+            worded("span", "learn-key-name", "$label${if signed_in { " ✓" } else { "" }}"),
+            worded("span", "cgpa-hint", hint),
+            lrn_btn("planner-button", btn_text, ["cli", p, action].to_vec(), "")
+        ].to_vec()))
+    }
+    link_kids.push(lrn_btn("planner-button", "Check again", ["refresh"].to_vec(), ""))
+    let links = tree("div", [attr("class", "learn-advanced-part"), attr("id", "learn-set-connect"), flag("hidden", true_flag(root, "isWeb"))].to_vec(), link_kids)
+
+    let key_kids = [
+        worded("h4", "", "Other AI keys"),
+        worded("p", "cgpa-hint", "Only if you already have one of these. A key works like a password, so keep it private.")
+    ].to_vec()
+    for k in value_list(root, "keys") {
+        let p = read_text(k, "provider")
+        let label = read_text(k, "label")
+        let saved = true_flag(k, "saved")
+        let row_kids = [
+            worded("span", "learn-key-name", "$label${if saved { " ✓" } else { "" }}"),
+            tree("input", [attr("type", "password"), attr("autocomplete", "off"), attr("maxlength", "400"),
+                attr("placeholder", if saved { "Saved (type to replace)" } else { "Paste key" }),
+                attr("aria-label", "$label API key")].to_vec(), none_yet()),
+            tree("button", [attr("type", "submit")].to_vec(), [quoted("Save")].to_vec())
+        ].to_vec()
+        if saved { row_kids.push(lrn_btn("planner-button", "Remove", ["removeKey", p.clone(), label].to_vec(), "")) }
+        key_kids.push(tree("form", [attr("class", "learn-key-row"), attr("data-key-provider", p)].to_vec(), row_kids))
+    }
+    let keys = boxed("div", "learn-advanced-part", key_kids)
+
+    let adv_kids = [worded("summary", "", "Other ways"), links, keys, roles].to_vec()
+    if !true_flag(root, "isWeb") {
+        adv_kids.push(boxed("p", "cgpa-hint", [
+            quoted("Ollama Cloud: run ollama signin, then pick Ollama Cloud in a model list. It may need credits on "),
+            tree("span", [attr("data-help-link", "ollama")].to_vec(), none_yet()),
+            quoted(".")
+        ].to_vec()))
+    }
+    adv_kids.push(worded("h4", "", "Tutor instructions"))
+    adv_kids.push(worded("p", "cgpa-hint", "These tell the tutor how to behave. Edit them if you like; Reset brings back the original."))
+    for pr in value_list(root, "prompts") {
+        let pk = read_text(pr, "key")
+        let label = read_text(pr, "label")
+        let edited = if true_flag(pr, "edited") { " (edited)" } else { "" }
+        adv_kids.push(boxed("details", "learn-prompt-edit", [
+            worded("summary", "", "$label$edited"),
+            tree("textarea", [attr("rows", "6"), attr("maxlength", "6000"), attr("data-prompt-key", pk.clone()), attr("value", read_text(pr, "value"))].to_vec(), none_yet()),
+            boxed("div", "planner-actions", [
+                lrn_btn("planner-button", "Save", ["savePrompt", pk.clone()].to_vec(), ""),
+                lrn_btn("planner-button", "Reset", ["resetPrompt", pk].to_vec(), "")
+            ].to_vec())
+        ].to_vec()))
+    }
+    adv_kids.push(worded("h4", "", "Lesson shortcuts"))
+    adv_kids.push(worded("p", "cgpa-hint", "Ctrl+Enter sends · 1–6 pick an option in a question · Ctrl+F searches a lesson · Esc closes the side panel · ${if true_flag(root, "isWeb") { "On a Windows PC, Win+H types what you say." } else { "Windows voice typing (Win+H) works in every text box." }}"))
+    trees([tree("details", [attr("class", "card planner-panel learn-advanced"), attr("id", "learn-set-advanced"), flag("open", true_flag(root, "open"))].to_vec(), adv_kids)].to_vec())
+}
+
+// ── learn-knowledge.js ──
+
+fn lrk_source_label(kind: str, title: str) -> str {
+    let prefix = match kind { "session" => "Lesson", "notes" => "Notes", "section" => "Topic notes", _ => "" }
+    "$prefix: $title"
+}
+
+fn lrk_msg(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    let title = read_text(root, "title")
+    match read_text(root, "key") {
+        "reviewHint" => if amount_at(root, "count").to_u64() > 0 { "One note per line. Edit, delete or add lines as you like." } else { "Nothing was found. Add your own lines if you like." },
+        "reviewSaveError" => "These notes could not be saved. Your storage may be full. Copy them somewhere safe, or free up space and save again.",
+        "badExt" => "$name: only .txt .md .tex .pdf .rst .org .adoc files can be imported.",
+        "fileTooLarge" => "$name is over 25 MB.",
+        "reading" => "Reading $name…",
+        "notTextFile" => "$name is not a text file.",
+        "noReadableText" => "$name has no readable text (scanned PDFs need OCR first).",
+        "readingPart" => "Reading notes from $name (${amount_at(root, "index").to_u64()} of ${amount_at(root, "total").to_u64()})…",
+        "partError" => "$name part ${amount_at(root, "index").to_u64()}: ${read_text(root, "error")}",
+        "importTitle" => "Import $name",
+        "imported" => {
+            let n = amount_at(root, "count").to_u64()
+            "Imported $n ${if n == 1 { "note" } else { "notes" }} from $name."
+        },
+        "editNotePrompt" => "Edit note",
+        "deleteNoteConfirm" => "Delete this note?",
+        "folderPrompt" => "Folder for $title",
+        "deleteSourceConfirm" => "Delete $title and the notes that came only from it?",
+        "countBadge" => "(${amount_at(root, "count").to_u64()})",
+        "countLine" => {
+            let n = amount_at(root, "count").to_u64()
+            if n == 0 { "No notes yet." } else { "$n ${if n == 1 { "note" } else { "notes" }} saved." }
+        },
+        _ => ""
+    }
+}
+
+fn lrk_prop_row(p: std.json.Value) -> str {
+    let id = read_text(p, "id")
+    let cls = "learn-prop${if true_flag(p, "focus") { " is-focus" } else { "" }}"
+    let kids = [
+        tree("input", [attr("type", "checkbox"), flag("checked", true_flag(p, "picked")), attr("aria-label", "Pick note"), does("change", ["pick", id.clone()].to_vec())].to_vec(), none_yet()),
+        lrn_md_slot(read_text(p, "slot"), "learn-prop-text")
+    ].to_vec()
+    for ch in text_items(p, "chains") {
+        kids.push(worded("p", "learn-chain", "because $ch"))
+    }
+    kids.push(boxed("span", "learn-prop-tools", [
+        lrn_btn("learn-mini", "Edit", ["editProp", id.clone()].to_vec(), ""),
+        lrn_btn("learn-mini", "Delete", ["deleteProp", id].to_vec(), "")
+    ].to_vec()))
+    tree("li", [attr("class", cls), attr("data-prop", read_text(p, "id"))].to_vec(), kids)
+}
+
+fn lrk_list(root: std.json.Value) -> str {
+    let folders = value_list(root, "folders")
+    if folders.is_empty() {
+        let msg = if true_flag(root, "hasProps") { "No notes match." } else { "Press Save to my notes in a lesson, or add notes from a file." }
+        return trees([worded("p", "cgpa-hint", msg)].to_vec())
+    }
+    let out = none_yet()
+    for f in folders {
+        let f_kids = [worded("summary", "", read_text(f, "name"))].to_vec()
+        for s in value_list(f, "sources") {
+            let sid = read_text(s, "id")
+            let props = value_list(s, "props")
+            let sref = read_text(s, "ref")
+            let bar_kids = [lrn_btn("learn-mini", "Pick all", ["pickSource", sid.clone()].to_vec(), "")].to_vec()
+            if read_text(s, "kind") == "session" && sref.starts_with("session:") {
+                bar_kids.push(lrn_btn("learn-mini", "Open lesson", ["openLesson", after_text(sref, 8)].to_vec(), ""))
+            }
+            bar_kids.push(lrn_btn("learn-mini", "Folder", ["folderSource", sid.clone()].to_vec(), ""))
+            bar_kids.push(lrn_btn("learn-mini", "Delete source", ["deleteSource", sid].to_vec(), ""))
+            let s_kids = [
+                worded("summary", "", "${lrk_source_label(read_text(s, "kind"), read_text(s, "title"))} (${props.len()})"),
+                boxed("div", "planner-actions learn-source-tools", bar_kids)
+            ].to_vec()
+            let conf = text_items(s, "confusions")
+            if !conf.is_empty() { s_kids.push(worded("p", "cgpa-hint", "Still unclear: ${std.text.join(conf, "; ")}")) }
+            let prop_lis = none_yet()
+            for p in props { prop_lis.push(lrk_prop_row(p)) }
+            s_kids.push(boxed("ul", "learn-props", prop_lis))
+            f_kids.push(tree("details", [attr("class", "learn-source"), flag("open", true_flag(s, "open"))].to_vec(), s_kids))
+        }
+        out.push(tree("details", [attr("class", "learn-folder"), flag("open", true)].to_vec(), f_kids))
+    }
+    trees(out)
+}
+
+fn lrk_graph(root: std.json.Value) -> str {
+    let nodes = value_list(root, "nodes")
+    if nodes.is_empty() { return trees([worded("p", "cgpa-hint", "Nothing to draw yet.")].to_vec()) }
+    let w = number_words(amount_at(root, "width"))
+    let h = number_words(amount_at(root, "height"))
+    let marker = tree("marker", [attr("id", "kg-arrow"), attr("viewBox", "0 0 10 10"), attr("refX", "14"), attr("refY", "5"),
+        attr("markerWidth", "6"), attr("markerHeight", "6"), attr("orient", "auto")].to_vec(),
+        [tree("path", [attr("d", "M0 0L10 5L0 10z"), attr("class", "study-map-arrowhead")].to_vec(), none_yet())].to_vec())
+    let svg_kids = [tree("defs", none_yet(), [marker].to_vec())].to_vec()
+    for e in value_list(root, "edges") {
+        svg_kids.push(tree("line", [attr("x1", number_words(amount_at(e, "x1"))), attr("y1", number_words(amount_at(e, "y1"))),
+            attr("x2", number_words(amount_at(e, "x2"))), attr("y2", number_words(amount_at(e, "y2"))),
+            attr("class", "study-map-edge"), attr("marker-end", "url(#kg-arrow)")].to_vec(), none_yet()))
+    }
+    for n in nodes {
+        let id = read_text(n, "id")
+        let picked = true_flag(n, "picked")
+        let hue = amount_at(n, "hue").to_u64() % 6
+        let cls = "learn-node hue-$hue${if picked { " is-picked" } else { "" }}"
+        let events = "\"do\":\u{7b}\"click\":[\"node\",${quoted(id)}],\"keydown\":[\"nodeKey\",${quoted(id)}]\u{7d}"
+        svg_kids.push(tree("circle", [attr("cx", number_words(amount_at(n, "x"))), attr("cy", number_words(amount_at(n, "y"))),
+            attr("r", if picked { "8" } else { "6" }), attr("class", cls), attr("tabindex", "0"), events].to_vec(),
+            [tree("title", none_yet(), [quoted(read_text(n, "text"))].to_vec())].to_vec()))
+    }
+    let svg = tree("svg", [attr("viewBox", "0 0 $w $h"), attr("class", "learn-graph"), attr("role", "img"), attr("aria-label", "Notes graph")].to_vec(), svg_kids)
+    let detail = boxed("ul", "learn-props learn-graph-detail", [worded("li", "cgpa-hint", "Click a dot to read the note. Arrows show which idea leads to which.")].to_vec())
+    trees([boxed("div", "learn-graph-wrap", [svg].to_vec()), detail].to_vec())
+}
+
+fn lrk_pick_bar(root: std.json.Value) -> str {
+    let n = amount_at(root, "count").to_u64()
+    if n == 0 { return "[]" }
+    trees([
+        worded("span", "", "$n picked"),
+        lrn_btn("planner-button", "Teach me these", ["teach"].to_vec(), ""),
+        lrn_btn("planner-button", "Practise these", ["practice"].to_vec(), ""),
+        lrn_btn("planner-button", "Clear", ["clear"].to_vec(), "")
+    ].to_vec())
+}
+
+// ── study-draw.js ──
+
+fn drw_btn(label: str, name: str, pressed: str, disabled: bool) -> str {
+    let attrs = [attr("type", "button"), attr("class", "planner-button"), attr("data-draw", name.clone()), does("click", [name.clone()].to_vec())].to_vec()
+    if !pressed.is_empty() { attrs.push(attr("aria-pressed", pressed)) }
+    if disabled { attrs.push(flag("disabled", true)) }
+    tree("button", attrs, [quoted(label)].to_vec())
+}
+
+fn drw_bar(root: std.json.Value) -> str {
+    let tool = read_text(root, "tool")
+    let grid_label = tree("label", none_yet(), [
+        tree("input", [attr("type", "checkbox"), flag("checked", true_flag(root, "grid")), does("change", ["grid"].to_vec())].to_vec(), none_yet()),
+        quoted(" Grid")
+    ].to_vec())
+    boxed("div", "planner-actions study-draw-bar", [
+        drw_btn("Pen", "pen", "${tool == "pen"}", false),
+        drw_btn("Eraser", "eraser", "${tool == "eraser"}", false),
+        drw_btn("Undo", "undo", "", !true_flag(root, "canUndo")),
+        drw_btn("Clear", "clear", "", !true_flag(root, "canClear")),
+        grid_label
+    ].to_vec())
+}
+
+fn lrn_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "sidebar" => lrn_sidebar(root),
+        "lessonMenu" => lrn_lesson_menu(),
+        "empty" => lrn_empty(root),
+        "newForm" => lrn_new_form(root),
+        "session" => lrn_session(root),
+        "chips" => lrn_chips(root),
+        "demo" => lrn_demo(root),
+        "demoSvg" => lrn_demo_svg(root),
+        "side" => lrn_side(root),
+        "settings" => lrn_settings(root),
+        "knowledgeList" => lrk_list(root),
+        "knowledgeGraph" => lrk_graph(root),
+        "knowledgeProp" => trees([lrk_prop_row(value_at(root, "prop"))].to_vec()),
+        "knowledgePick" => lrk_pick_bar(root),
+        "knowledgeMessage" => quoted(lrk_msg(root)),
+        "drawBar" => drw_bar(root),
+        "drawCanvas" => tree("canvas", [attr("class", "study-draw-canvas"), attr("role", "img"), attr("aria-label", read_text(root, "label"))].to_vec(), none_yet()),
+        _ => quoted(lrn_msg(root))
+    }
+}

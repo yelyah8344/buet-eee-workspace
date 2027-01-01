@@ -1,0 +1,266 @@
+namespace planner
+
+// Revision cards screen: deck list, daily SM-2 review stage, deck detail, and printable formula sheet.
+
+fn rc_interval(days: i64) -> str {
+    if days <= 0 { "10 min" } else if days == 1 { "1 day" } else { "$days days" }
+}
+
+fn rc_plural(n: i64, one: str, many: str) -> str {
+    "$n ${if n == 1 { one } else { many }}"
+}
+
+fn rc_option(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn rc_options(root: std.json.Value) -> str {
+    let opts = none_yet()
+    let blank = value_at(root, "blank")
+    if blank.as_str() is .Some(label) { opts.push(rc_option("", label)) }
+    for entry in value_list(root, "entries") {
+        opts.push(rc_option(read_text(entry, "value"), read_text(entry, "label")))
+    }
+    "\u{7b}\"options\":${trees(opts)}\u{7d}"
+}
+
+fn rc_mode(root: std.json.Value) -> str {
+    let mode = read_text(root, "mode")
+    let tabs = Vec.new<str>()
+    for t in value_list(root, "tabs") {
+        tabs.push(quoted("${(t.as_str() ?? "") == mode}"))
+    }
+    "\u{7b}${flag("hideWorkspace", mode != "workspace")},${flag("hideFormulas", mode != "formulas")},\"tabs\":${trees(tabs)}\u{7d}"
+}
+
+fn rc_message(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_i64()
+    match read_text(root, "key") {
+        "saveError" => "Could not save revision cards to storage.",
+        "deleteDeckConfirm" => "Delete deck \"${read_text(root, "name")}\" and its $count cards?",
+        "deckDeleted" => "Deck deleted.",
+        "deckUpdated" => "Deck updated.",
+        "deckCreated" => "Deck created.",
+        "deckRequired" => "Select or create a deck first.",
+        "cardDeleted" => "Flashcard deleted.",
+        "cardUpdated" => "Flashcard updated.",
+        "cardAdded" => "Flashcard added.",
+        "deleteCardConfirm" => "Delete this flashcard?",
+        "imported" => {
+            let added = amount_at(root, "added").to_i64()
+            let skipped = amount_at(root, "skipped").to_i64()
+            "Imported ${rc_plural(added, "card", "cards")}${if skipped > 0 { " ($skipped duplicate skipped)." } else { "." }}"
+        },
+        "scopeDeckRequired" => "Select a deck first or switch scope to All decks.",
+        "limitInvalid" => "Daily new card limit must be an integer from 0 to ${amount_at(root, "max").to_i64()}.",
+        "noQueue" => "No due or new cards are available in this queue right now.",
+        "deckSubmit" => if true_flag(root, "editing") { "Save deck" } else { "Create deck" },
+        "cardSubmit" => if true_flag(root, "editing") { "Save card" } else { "Add card" },
+        "revealLabel" => if true_flag(root, "revealed") { "Show question" } else { "Show answer" },
+        _ => ""
+    }
+}
+
+fn rc_decks(root: std.json.Value) -> str {
+    let decks = value_list(root, "decks")
+    let selected = read_text(root, "selectedDeckId")
+    let has_any = true_flag(root, "hasAny")
+    let rows = none_yet()
+    for d in decks {
+        let id = read_text(d, "id")
+        let on = id == selected
+        let total = amount_at(d, "total").to_i64()
+        let due = amount_at(d, "due").to_i64()
+        let pct = amount_at(d, "masteryPct").to_i64()
+        let open_attrs = [attr("type", "button"), attr("class", "dashboard-link"),
+            if on { attr("aria-current", "true") } else { "" }, does("click", ["open", id.clone()].to_vec())].to_vec()
+        let title_box = tree("div", none_yet(), [
+            tree("button", open_attrs, [quoted(read_text(d, "name"))].to_vec()),
+            worded("div", "course-assess-sub", "${read_text(d, "semLabel")} · ${read_text(d, "course")}")].to_vec())
+        let badges = boxed("div", "course-assess-badges", [
+            worded("span", "badge badge-assignment", rc_plural(total, "card", "cards")),
+            worded("span", "badge badge-ct", "$due due"),
+            worded("span", if pct >= 80 && total > 0 { "study-pill is-ready" } else { "study-pill" }, "$pct% mastered")].to_vec())
+        let actions = boxed("div", "planner-actions", [
+            press("planner-button", "Edit", ["edit", id.clone()].to_vec()),
+            press("planner-button", "Delete", ["delete", id.clone()].to_vec())].to_vec())
+        rows.push(tree("li", [attr("class", "card rev-deck-row"), if on { attr("aria-current", "true") } else { "" }].to_vec(),
+            [boxed("div", "course-assess-head", [title_box, badges].to_vec()), actions].to_vec()))
+    }
+    if rows.is_empty() {
+        rows.push(worded("li", "cgpa-hint", if has_any { "No decks match this filter." } else { "Make a deck for a course, then add a card for each thing you want to remember." }))
+    }
+    "\u{7b}${flag("openAdd", !has_any && decks.is_empty())},\"list\":${trees(rows)}\u{7d}"
+}
+
+fn rc_review_fact(root: std.json.Value) -> str {
+    if true_flag(root, "active") {
+        let left = amount_at(root, "left").to_i64()
+        return if left > 0 { "${rc_plural(left, "card", "cards")} left" } else { "Done for now" }
+    }
+    let ready = amount_at(root, "ready").to_i64()
+    if ready > 0 { "${rc_plural(ready, "card", "cards")} ready to review" }
+    else if true_flag(root, "hasCards") { "Nothing due right now" }
+    else { "No revision cards yet" }
+}
+
+fn rc_face(side: str, content: str, body_class: str, topic: str, tags: Vec<str>, hidden: bool) -> str {
+    let kids = [worded("p", "tf-exam", if topic.is_empty() { "General" } else { topic }),
+        worded("div", body_class, content)].to_vec()
+    if !tags.is_empty() {
+        kids.push(worded("p", "rev-tags", "Tags: ${std.text.join(tags, ", ")}"))
+    }
+    tree("div", [attr("class", "rev-face $side"), flag("inert", hidden), attr("aria-hidden", "$hidden")].to_vec(), kids)
+}
+
+fn rc_review(root: std.json.Value) -> str {
+    let fact = rc_review_fact(root)
+    if !true_flag(root, "active") {
+        return "\u{7b}${attr("fact", fact)},${flag("hideHow", false)},${flag("hideStage", true)},${flag("hideSetup", false)},\"stage\":[]\u{7d}"
+    }
+    if true_flag(root, "complete") {
+        let reviewed = amount_at(root, "reviewed").to_i64()
+        let done = boxed("div", "tf-item", [
+            tree("h4", none_yet(), [quoted("Daily review complete")].to_vec()),
+            worded("p", "cgpa-hint", "Reviewed ${rc_plural(reviewed, "card", "cards")} in this session."),
+            press("planner-button", "Done", ["end"].to_vec())].to_vec())
+        return "\u{7b}${attr("fact", fact)},${flag("hideHow", true)},${flag("hideStage", false)},${flag("hideSetup", true)},\"stage\":${trees([done].to_vec())}\u{7d}"
+    }
+    let index = amount_at(root, "index").to_i64()
+    let total = amount_at(root, "total").to_i64()
+    let deck_course = read_text(root, "deckCourse")
+    let deck_suffix = if deck_course.is_empty() { "" } else { " · $deck_course - ${read_text(root, "deckName")}" }
+    let header = boxed("div", "exam-attempt-header", [
+        tree("p", none_yet(), [quoted("Card ${index + 1} of $total$deck_suffix")].to_vec()),
+        press("planner-button", "End review", ["end"].to_vec())].to_vec())
+
+    let stack_kids = none_yet()
+    let under_count = total - index - 1
+    if under_count > 5 { under_count = 5 }
+    let u = under_count
+    while u > 0 {
+        stack_kids.push(tree("span", [attr("class", "rev-under"), attr("style", "--n:$u")].to_vec(), none_yet()))
+        u -= 1
+    }
+    let card = value_at(root, "card")
+    let revealed = true_flag(root, "revealed")
+    let topic = read_text(card, "topic")
+    let tags = text_items(card, "tags")
+    let card_node = tree("div", [attr("class", if revealed { "rev-card is-flat is-back" } else { "rev-card is-flat" }),
+        does("click", ["flip"].to_vec())].to_vec(), [
+        rc_face("rev-front", read_text(card, "front"), "tf-q", topic, tags, revealed),
+        rc_face("rev-back", read_text(card, "back"), "tf-a", topic, tags, !revealed)].to_vec())
+    stack_kids.push(card_node)
+    let stack = boxed("div", "rev-stack", stack_kids)
+
+    let reveal_btn = press("planner-button tf-reveal", if revealed { "Show question" } else { "Show answer" }, ["flip"].to_vec())
+    let rating_btns = none_yet()
+    let labels = ["Again", "Hard", "Good", "Easy"]
+    let ratings = value_list(root, "ratings")
+    for i in 0..ratings.len() {
+        let r = ratings[i].clone()
+        let code = amount_at(r, "rating").to_i64()
+        let label = if code >= 1 && code <= 4 { labels[(code - 1).to_u64()].clone() } else { "" }
+        rating_btns.push(tree("button", [attr("type", "button"), attr("class", "planner-button"),
+            does("click", ["rate", "$code"].to_vec())].to_vec(), [
+            tree("strong", none_yet(), [quoted(label)].to_vec()), quoted(" "),
+            tree("small", none_yet(), [quoted(rc_interval(amount_at(r, "interval").to_i64()))].to_vec())].to_vec()))
+    }
+    let ratings_box = tree("div", [attr("class", if revealed { "planner-actions rev-ratings is-on" } else { "planner-actions rev-ratings" }),
+        attr("role", "group"), attr("aria-label", "How well did you know it?"), flag("inert", !revealed)].to_vec(), rating_btns)
+    let controls = boxed("div", "rev-controls", [reveal_btn, ratings_box].to_vec())
+    "\u{7b}${attr("fact", fact)},${flag("hideHow", true)},${flag("hideStage", false)},${flag("hideSetup", true)},\"stage\":${trees([header, stack, controls].to_vec())}\u{7d}"
+}
+
+fn rc_detail(root: std.json.Value) -> str {
+    let deck = value_at(root, "deck")
+    if !is_record(deck) {
+        return "\u{7b}${flag("hideEmpty", false)},${flag("hideDetail", true)},\"title\":\"\",\"meta\":\"\",\"mastery\":[],\"cards\":[]\u{7d}"
+    }
+    let avg_ease = value_at(deck, "avgEase")
+    let ease_part = if avg_ease.as_f64() is .Some(e) { " · Avg ease ${cg_fixed(e)}" } else { "" }
+    let meta = "${read_text(deck, "semLabel")} · ${read_text(deck, "course")} · ${amount_at(deck, "total").to_i64()} cards · ${amount_at(deck, "due").to_i64()} due · ${amount_at(deck, "mastered").to_i64()} mastered (${amount_at(deck, "masteryPct").to_i64()}%)$ease_part"
+
+    let mastery_rows = none_yet()
+    for t in value_list(root, "topics") {
+        let name = read_text(t, "topic")
+        let pct = amount_at(t, "masteryPct").to_i64()
+        let copy = boxed("div", "dashboard-course-copy", [
+            tree("strong", none_yet(), [quoted(name)].to_vec()),
+            tree("small", none_yet(), [quoted("${amount_at(t, "mastered").to_i64()} / ${amount_at(t, "total").to_i64()} mastered ($pct%) · ${amount_at(t, "due").to_i64()} due")].to_vec())].to_vec())
+        let bar = tree("progress", [attr("max", "100"), attr("value", "$pct"), attr("aria-label", "$name mastery")].to_vec(), none_yet())
+        mastery_rows.push(boxed("li", "dashboard-course", [copy, bar].to_vec()))
+    }
+    if mastery_rows.is_empty() { mastery_rows.push(worded("li", "cgpa-hint", "Add flashcards to track topic mastery.")) }
+
+    let card_rows = none_yet()
+    let cards = value_list(root, "cards")
+    for i in 0..cards.len() {
+        let c = cards[i].clone()
+        let id = read_text(c, "id")
+        let topic = read_text(c, "topic")
+        let tags = text_items(c, "tags")
+        let tag_part = if tags.is_empty() { "" } else { " · [${std.text.join(tags, ", ")}]" }
+        let sm2 = value_at(c, "sm2")
+        let sm2_label = if is_record(sm2) {
+            "Interval: ${rc_interval(amount_at(sm2, "interval").to_i64())} · Ease: ${cg_fixed(amount_at(sm2, "ease"))} · Reps: ${amount_at(sm2, "reps").to_i64()}"
+        } else { "New" }
+        let head = "Card ${i + 1} · ${if topic.is_empty() { "General" } else { topic }}$tag_part · $sm2_label"
+        let actions = boxed("div", "planner-actions tf-question-actions", [
+            press("planner-button", "Edit", ["editCard", id.clone()].to_vec()),
+            press("planner-button", "Delete", ["deleteCard", id.clone()].to_vec())].to_vec())
+        card_rows.push(boxed("li", "tf-item", [
+            worded("p", "tf-exam", head),
+            worded("div", "tf-q", read_text(c, "front")),
+            worded("div", "tf-a", read_text(c, "back")),
+            actions].to_vec()))
+    }
+    if card_rows.is_empty() {
+        let query = read_text(root, "query")
+        card_rows.push(worded("li", "cgpa-hint", if !query.trim().is_empty() { "No cards match this search." } else { "No cards in this deck yet." }))
+    }
+    let fields = [
+        flag("hideEmpty", true), flag("hideDetail", false),
+        attr("title", read_text(deck, "name")), attr("meta", meta),
+        "\"mastery\":${trees(mastery_rows)}", "\"cards\":${trees(card_rows)}"
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn rc_formulas(root: std.json.Value) -> str {
+    let total = amount_at(root, "total").to_i64()
+    let summary = dotted([rc_plural(total, "formula", "formulas"), read_text(root, "semLabel"), read_text(root, "course")].to_vec())
+    let kids = [tree("h3", none_yet(), [quoted("Formula sheet")].to_vec()), worded("p", "cgpa-hint", summary)].to_vec()
+    let groups = value_list(root, "groups")
+    if groups.is_empty() {
+        kids.push(worded("p", "cgpa-hint", "No cards tagged \"formula\" match these filters. Tick \"Tag as formula\" when adding or importing cards."))
+        return "\u{7b}\"sheet\":${trees(kids)}\u{7d}"
+    }
+    for g in groups {
+        let list = none_yet()
+        for c in value_list(g, "cards") {
+            let topic = read_text(c, "topic")
+            list.push(boxed("li", "tf-item", [
+                worded("p", "tf-exam", if topic.is_empty() { "General" } else { topic }),
+                worded("div", "tf-q", read_text(c, "front")),
+                worded("div", "tf-a", read_text(c, "back"))].to_vec()))
+        }
+        kids.push(boxed("section", "rev-formula-group", [
+            tree("h4", none_yet(), [quoted("${read_text(g, "course")} - ${read_text(g, "deckName")} (${read_text(g, "semLabel")})")].to_vec()),
+            boxed("ol", "tf-list rev-formula-grid", list)].to_vec()))
+    }
+    "\u{7b}\"sheet\":${trees(kids)}\u{7d}"
+}
+
+fn rc_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "options" => rc_options(root),
+        "mode" => rc_mode(root),
+        "decks" => rc_decks(root),
+        "reviewFact" => quoted(rc_review_fact(root)),
+        "review" => rc_review(root),
+        "detail" => rc_detail(root),
+        "formulas" => rc_formulas(root),
+        _ => quoted(rc_message(root))
+    }
+}

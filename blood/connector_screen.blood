@@ -1,0 +1,168 @@
+namespace planner
+
+// AI connector (ai-connector.js), app updater (planner-updater.js), and Google Calendar import (google-calendar-import.js).
+
+fn aic_btn(label: str, action: Vec<str>) -> str {
+    press("planner-button", label, action)
+}
+
+fn aic_row(text: str, buttons: Vec<str>) -> str {
+    let kids = [tree("p", none_yet(), [quoted(text)].to_vec())].to_vec()
+    for b in buttons { kids.push(b.clone()) }
+    boxed("div", "ai-row", kids)
+}
+
+fn aic_box(root: std.json.Value) -> str {
+    let rows = none_yet()
+    for ch in value_list(root, "asking") {
+        let id = read_text(ch, "id")
+        rows.push(aic_row(
+            "${read_text(ch, "app")} wants to delete ${read_text(ch, "receipt")}.",
+            [aic_btn("Delete", ["confirm", id.clone()].to_vec()), aic_btn("Keep", ["keep", id].to_vec())].to_vec()
+        ))
+    }
+    let news = value_list(root, "news")
+    if !news.is_empty() {
+        let undo_ids = Vec.new<str>()
+        for entry in news {
+            if true_flag(entry, "undoable") { undo_ids.push(read_text(entry, "id")) }
+        }
+        let n = news.len()
+        let u = undo_ids.len()
+        let text = if n == 1 {
+            let e = news[0].clone()
+            let err = read_text(e, "error")
+            if !err.is_empty() { "Couldn't add ${read_text(e, "receipt")}. $err" }
+            else { "${read_text(e, "app")}: ${read_text(e, "receipt")}" }
+        } else {
+            let failed = n - u
+            let rest = if failed > 0 { " $failed couldn't be added. See Settings." } else { "" }
+            "${read_text(news[0], "app")} made $u ${if u == 1 { "change." } else { "changes." }}$rest"
+        }
+        let btns = none_yet()
+        if !undo_ids.is_empty() {
+            btns.push(aic_btn("Undo", ["undoNews"].to_vec()))
+        }
+        btns.push(aic_btn("Close", ["closeNews"].to_vec()))
+        rows.push(aic_row(text, btns))
+    }
+    let problem = read_text(root, "problem")
+    if !problem.is_empty() {
+        rows.push(aic_row(problem, [aic_btn("Close", ["closeProblem"].to_vec())].to_vec()))
+    }
+    trees(rows)
+}
+
+fn aic_history(root: std.json.Value) -> str {
+    let rows = none_yet()
+    for entry in value_list(root, "entries") {
+        let err = read_text(entry, "error")
+        let receipt = read_text(entry, "receipt")
+        let body = if !err.is_empty() { "couldn't add $receipt. $err" }
+            else if true_flag(entry, "kept") { "kept $receipt" }
+            else { receipt }
+        let suffix = if true_flag(entry, "undone") { " (undone)" } else { "" }
+        let btns = none_yet()
+        if true_flag(entry, "undoable") && !true_flag(entry, "undone") {
+            btns.push(aic_btn("Undo", ["undo", read_text(entry, "id")].to_vec()))
+        }
+        rows.push(aic_row("${read_text(entry, "app")}: $body$suffix", btns))
+    }
+    trees(rows)
+}
+
+fn aic_apps(root: std.json.Value) -> str {
+    let apps = value_list(root, "apps")
+    if apps.is_empty() {
+        return trees([tree("p", none_yet(), [quoted("None yet.")].to_vec())].to_vec())
+    }
+    let rows = none_yet()
+    for app in apps {
+        rows.push(aic_row(read_text(app, "name"), [aic_btn("Disconnect", ["disconnect", read_text(app, "id")].to_vec())].to_vec()))
+    }
+    trees(rows)
+}
+
+fn aic_msg(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "copied" => "Address copied.",
+        "copyManual" => "Select the address and copy it.",
+        "turnOnSync" => "Turn on sync above first.",
+        "cantUndo" => "That change can't be undone.",
+        "switchSem" => "Switch back to the semester where the change was made.",
+        "changedAgain" => "Those records changed again. Review them in Routine or Assessments.",
+        "otherSem" => "It was for another semester.",
+        _ => ""
+    }
+}
+
+// ── planner-updater.js ──
+
+fn upd_msg(root: std.json.Value) -> str {
+    let version = read_text(root, "version")
+    match read_text(root, "key") {
+        "heading" => "Update to version $version",
+        "defaultNotes" => "A new version of BUET EEE Workspace is available.",
+        "status" => "You have ${read_text(root, "current")}. The planner needs this update before you carry on. Your data stays as it is.",
+        "updateNow" => "Update now",
+        "finishFirst" => "Finish my work first (10 minutes)",
+        "tryAgain" => "Try again",
+        "carryOn" => "Carry on for now",
+        "saving" => "Saving your work…",
+        "couldNotSave" => "Could not save ${read_text(root, "names")}. Carry on, save it yourself, then update.",
+        "notSavedYet" => "Your latest changes are not saved yet, so the update has not started.",
+        "downloading" => "Downloading…",
+        "downloadingOf" => "Downloading ${read_text(root, "done")} of ${read_text(root, "total")}",
+        "downloadingSome" => "Downloading ${read_text(root, "done")}",
+        "installing" => "Installing. The planner will restart by itself.",
+        "updateFailed" => "Update failed: ${read_text(root, "error")}. Check your connection and try again.",
+        "checking" => "Checking…",
+        "available" => "Version $version is available.",
+        "latest" => "You have the latest version.",
+        "checkFailed" => "Could not check for updates. Check your connection and try again.",
+        _ => ""
+    }
+}
+
+// ── google-calendar-import.js ──
+
+fn gci_msg(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "checking" => "Checking Google Calendar setup…",
+        "checkFailed" => "Could not check Google Calendar setup. Refresh to try again.",
+        "waiting" => "Direct import is waiting for Google Calendar setup.",
+        "noEvents" => "There are no classes or dated events to add for this semester.",
+        "chooseAccount" => "Choose your Google account and allow Calendar access.",
+        "closed" => "Google sign-in was closed or blocked. Try again.",
+        "permissionRequired" => "Google Calendar permission is required to add events.",
+        "adding" => "Adding ${amount_at(root, "total").to_u64()} calendar entries…",
+        "processed" => "Processed ${amount_at(root, "count").to_u64()} of ${amount_at(root, "total").to_u64()} calendar entries…",
+        "summary" => {
+            let added = amount_at(root, "added").to_u64()
+            let existing = amount_at(root, "existing").to_u64()
+            let failed = amount_at(root, "failed").to_u64()
+            let stopped = read_text(root, "stopped")
+            let msg = "Added $added. Already in Google Calendar: $existing."
+            if failed > 0 { msg = "$msg Could not add $failed." }
+            if !stopped.is_empty() { msg = "$msg $stopped. Try again to finish." }
+            msg
+        },
+        "loadFailed" => "Google sign-in did not load.",
+        "interrupted" => "Connection interrupted",
+        "refused" => "Google Calendar access was refused or expired",
+        "unavailable" => "Google Calendar is temporarily unavailable",
+        _ => ""
+    }
+}
+
+fn con_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "aiBox" => aic_box(root),
+        "aiHistory" => aic_history(root),
+        "aiApps" => aic_apps(root),
+        "aiMessage" => quoted(aic_msg(root)),
+        "updateMessage" => quoted(upd_msg(root)),
+        "gcalMessage" => quoted(gci_msg(root)),
+        _ => "null"
+    }
+}

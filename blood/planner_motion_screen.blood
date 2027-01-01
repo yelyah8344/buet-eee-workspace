@@ -1,0 +1,15 @@
+namespace planner
+
+// Navigation motion pill and status toast visibility decision.
+
+fn mot_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "navPill" => tree("span", [attr("class", "nav-pill"), attr("aria-hidden", "true")].to_vec(), none_yet()),
+        "statusActive" => {
+            let words = read_text(root, "text")
+            let active = !trim_wide(words).is_empty() && words != "Ready"
+            "\u{7b}${flag("active", active)}\u{7d}"
+        },
+        _ => "null"
+    }
+}

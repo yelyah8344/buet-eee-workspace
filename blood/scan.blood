@@ -2,10 +2,36 @@ namespace planner
 
 // Class routine screenshots: finds the timetable grid in the pixels, then reads the OCR words of each cell.
 
-// Sum of the three colour channels, so thresholds below are three times the brightness.
-fn ink_at(px: [u8], w: i64, x: i64, y: i64) -> i64 {
-    let i = ((y * w + x) * 4).to_u64()
-    px[i].to_i64() + px[i + 1].to_i64() + px[i + 2].to_i64()
+// Find a local peak or trough in any colour channel. The input is the
+// disposable WASM copy of the canvas, so alpha can hold the contrast mask.
+// The original RGB remains intact for comparisons with later neighbours.
+fn scan_stroke(px: [u8], at: u64, before: u64, after: u64) -> bool {
+    for channel in 0..3 {
+        let v = px[at + channel].to_i32()
+        let a = v - px[before + channel].to_i32()
+        let b = v - px[after + channel].to_i32()
+        if (a > 24 && b > 24) || (a < -24 && b < -24) { return true }
+    }
+    false
+}
+
+fn contrast_mask(mut px: [u8], w: u64, h: u64) {
+    for y in 0..h {
+        let above = if y < 4 { y + 8 } else { y - 4 }
+        let below = if y + 4 >= h { y - 8 } else { y + 4 }
+        for x in 0..w {
+            let left = if x < 4 { x + 8 } else { x - 4 }
+            let right = if x + 4 >= w { x - 8 } else { x + 4 }
+            let at = (y * w + x) * 4
+            let stroke = scan_stroke(px, at, (above * w + x) * 4, (below * w + x) * 4) ||
+                scan_stroke(px, at, (y * w + left) * 4, (y * w + right) * 4)
+            px[at + 3] = if stroke { 1 } else { 0 }
+        }
+    }
+}
+
+fn scan_ink(px: [u8], w: i64, x: i64, y: i64) -> bool {
+    px[((y * w + x) * 4 + 3).to_u64()] != 0
 }
 
 fn lesser(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
@@ -51,44 +77,51 @@ fn trim_margins(bounds: Vec<i64>) -> Vec<i64> {
     bounds.slice(first, end)
 }
 
-// Counts pixels darker than the limit along one row or column, both ends included.
-fn dark_row(px: [u8], w: i64, y: i64, from: i64, to: i64, limit: i64) -> f64 {
-    let n: i64 = 0
-    for x in from..(to + 1) { if ink_at(px, w, x, y) < limit { n += 1 } }
-    n.to_f64()
-}
-
-fn dark_column(px: [u8], w: i64, x: i64, from: i64, to: i64, limit: i64) -> f64 {
-    let n: i64 = 0
-    for y in from..(to + 1) { if ink_at(px, w, x, y) < limit { n += 1 } }
-    n.to_f64()
-}
-
-fn has_divider(px: [u8], w: i64, border: i64, top: i64, bottom: i64) -> bool {
-    let span = greater(1, bottom - top - 10).to_f64()
-    let dark: i64 = 0
+// Use the same learned border detector for both axes and subgroup dividers.
+fn scan_axis(px: [u8], w: i64, local: bool, horizontal: bool, fixed: i64, from: i64, to: i64) -> bool {
+    let ink: i64 = 0
     let run: i64 = 0
     let longest: i64 = 0
-    for y in (top + 5)..(bottom - 4) {
-        let near = lesser(ink_at(px, w, greater(0, border - 1), y), ink_at(px, w, lesser(w - 1, border + 1), y))
-        if lesser(near, ink_at(px, w, border, y)) < 705 {
-            dark += 1
+    let runs: i64 = 0
+    let first = to
+    let last = from
+    for pos in from..(to + 1) {
+        let dark = if horizontal { scan_ink(px, w, pos, fixed) } else { scan_ink(px, w, fixed, pos) }
+        if dark {
+            if ink == 0 { first = pos }
+            last = pos
+            if run == 0 { runs += 1 }
+            ink += 1
             run += 1
             longest = greater(longest, run)
         } else { run = 0 }
     }
-    dark.to_f64() / span > 0.65 && longest.to_f64() >= span * 0.45
+    // Across a single box, a divider must also bridge the middle of the
+    // cell. Global boundaries can be interrupted by merged boxes.
+    let width = to - from + 1
+    if local && (longest * (if horizontal { 2 } else { 3 }) < width || ink * 4 < width * 3 || (last - first + 1) * 10 < width * 9) { return false }
+    scan_rule(width, ink, longest, runs)
+}
+
+fn has_divider(px: [u8], w: i64, border: i64, top: i64, bottom: i64) -> bool {
+    for x in greater(0, border - 1)..lesser(w, border + 2) {
+        if scan_axis(px, w, true, false, x, top + 5, bottom - 5) { return true }
+    }
+    false
 }
 
 fn has_ink(px: [u8], w: i64, left: i64, top: i64, right: i64, bottom: i64) -> bool {
     let pad_x = lesser(6, (right - left) / 10)
     let pad_y = lesser(4, (bottom - top) / 10)
+    let ref_at = (((top + pad_y) * w + left + pad_x) * 4).to_u64()
     let ink: i64 = 0
     let y = top + pad_y
     while y <= bottom - pad_y {
         let x = left + pad_x
         while x <= right - pad_x {
-            if ink_at(px, w, x, y) < 555 {
+            // Thick glyphs can be wider than the stroke detector's neighbourhood.
+            let at = ((y * w + x) * 4).to_u64()
+            if scan_ink(px, w, x, y) || scan_stroke(px, at, ref_at, ref_at) {
                 ink += 1
                 if ink >= 6 { return true }
             }
@@ -123,9 +156,11 @@ struct ScanGrid {
 }
 
 fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
-    // The outer frame of the image is not part of the table.
+    // A tightly cropped screenshot can have a grid line at the very first
+    // or last pixel. Ignore corner noise along a line, never the line itself.
+    if w < 48 || h < 48 { return .None }
     let marks = Vec.new<i64>()
-    for y in 6..(h - 6) { if dark_row(px, w, y, 6, w - 7, 555) > (w - 12).to_f64() * 0.58 { marks.push(y) } }
+    for y in 0..h { if scan_axis(px, w, false, true, y, 6, w - 7) { marks.push(y) } }
     let across = cluster(marks, 3)
     if across.len() < 2 { return .None }
     let top = across[0]
@@ -133,7 +168,7 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
     if (bottom - top).to_f64() < h.to_f64() * 0.35 { return .None }
 
     marks.clear()
-    for x in 6..(w - 6) { if dark_column(px, w, x, top, bottom, 615) > (bottom - top).to_f64() * 0.55 { marks.push(x) } }
+    for x in 0..w { if scan_axis(px, w, false, false, x, top, bottom) { marks.push(x) } }
     let down = cluster(marks, 3)
     if down.len() < 2 { return .None }
     let left = down[0]
@@ -144,7 +179,7 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
     marks.clear()
     let search_end = lesser(bottom - 40, top + rounded((bottom - top).to_f64() * 0.28))
     for y in (top + 20)..(search_end + 1) {
-        if dark_row(px, w, y, left + 8, right - 8, 660) > (right - left - 16).to_f64() * 0.65 { marks.push(y) }
+        if scan_axis(px, w, false, true, y, left + 8, right - 8) { marks.push(y) }
     }
     if marks.is_empty() { return .None }
     let header = cluster(marks, 3)[0]
@@ -152,7 +187,7 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
     if band < 12 { return .None }
 
     marks.clear()
-    for x in left..(right + 1) { if dark_column(px, w, x, top + 4, header - 4, 714) > band.to_f64() * 0.68 { marks.push(x) } }
+    for x in left..(right + 1) { if scan_axis(px, w, true, false, x, top + 4, header - 4) { marks.push(x) } }
     let cols = trim_margins(cluster(marks, 3))
     if cols.len() < 4 { return .None }
     // Split a period that is wide because a faint border was missed.
@@ -175,7 +210,7 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
     if day_right - day_left < 15 { return .None }
     marks.clear()
     for y in top..(bottom + 1) {
-        if dark_row(px, w, y, day_left, day_right, 714) > (day_right - day_left).to_f64() * 0.7 { marks.push(y) }
+        if scan_axis(px, w, true, true, y, day_left, day_right) { marks.push(y) }
     }
     let edges = [top, header].to_vec()
     for y in cluster(marks, 3) {
@@ -199,13 +234,8 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
             let b = cols[end + 2]
             // Lines inside the box split it between subgroups.
             let splits = Vec.new<i64>()
-            let span = greater(1, b - a - 10).to_f64()
             for y in (row_top + 10)..(row_bottom - 9) {
-                let dark: i64 = 0
-                for x in (a + 5)..(b - 4) {
-                    if lesser(ink_at(px, w, x, y), ink_at(px, w, x, lesser(h - 1, y + 1))) < 705 { dark += 1 }
-                }
-                if dark.to_f64() / span > 0.74 { splits.push(y) }
+                if scan_axis(px, w, true, true, y, a + 5, b - 5) { splits.push(y) }
             }
             let parts = [row_top].to_vec()
             for y in cluster(splits, 3) { parts.push(y) }
@@ -224,8 +254,9 @@ fn find_grid(px: [u8], w: i64, h: i64) -> Option<ScanGrid> {
 }
 
 @export("scan_grid")
-pub fn scan_grid(px: [u8], width: u32, height: u32, mut output: [u8]) -> u32 {
+pub fn scan_grid(mut px: [u8], width: u32, height: u32, mut output: [u8]) -> u32 {
     let sized = width.to_u64() * height.to_u64() * 4 == px.len() && !px.is_empty()
+    if sized && width >= 48 && height >= 48 { contrast_mask(mut px, width.to_u64(), height.to_u64()) }
     let grid: Option<ScanGrid> = if sized { find_grid(px, width.to_i64(), height.to_i64()) } else { .None }
     write_json(std.json.encode(grid), mut output)
 }
@@ -380,7 +411,8 @@ fn guessed_course(text: str, courses: Vec<str>) -> Option<str> {
     .None
 }
 
-fn section_tag(text: str) -> str {
+fn section_tag(raw: str) -> str {
+    let text = raw.replace("{", "(").replace("}", ")")
     for i in 0..text.len() {
         if !starts_word(text, i) || !all_digits(text, i, 3) { continue }
         let at = skip_spaces(text, i + 3)
@@ -472,7 +504,7 @@ fn is_group(s: str) -> bool {
 fn cell_group(words: Vec<CellWord>) -> str {
     for word in words {
         let text = group_text(word.text)
-        if is_group(text) && word.nx < 0.45 && word.ny < 0.48 { return text }
+        if is_group(text) && word.nx < 0.45 { return text }
     }
     ""
 }
@@ -514,6 +546,25 @@ fn cell_room(words: Vec<CellWord>, found: CourseFound, group: str, consultation:
     let out = Vec.new<str>()
     for part in line.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") { if !part.is_empty() { out.push(part.clone()) } }
     std.text.join(out, " ")
+}
+
+// Teachers are printed under the course. Do not infer a teacher from
+// another occurrence of the same course, even on the same day.
+fn teacher_line(words: Vec<CellWord>, footer: bool) -> str {
+    let names = Vec.new<str>()
+    for word in reading_order(words, false) {
+        if !footer && word.cy < 0.64 { continue }
+        let raw = word.text.trim()
+        let upper = upper_text(raw)
+        if is_group(group_text(raw)) || broken_group(upper) || room_number(raw) is .Some(_) { continue }
+        if upper == "ENTIRE" || upper == "CLASS" || upper == "CONSULTATION" || upper == "LAB" { continue }
+        if raw == "/" || raw == "|" { if !names.is_empty() { names.push("/") }; continue }
+        if plain_token(raw).len() < 2 || raw.contains(")") || raw.contains("(") { continue }
+        let numeric = false
+        for i in 0..raw.len() { if digit_byte(raw.byte(i)) { numeric = true } }
+        if !numeric { names.push(raw.replace("/", " / ").trim()) }
+    }
+    std.text.join(names, " ").trim()
 }
 
 fn consultation_room(text: str) -> str {
@@ -573,31 +624,59 @@ fn center_in(word: ScanWord, left: f64, right: f64, top: f64, bottom: f64) -> bo
 }
 
 // The full image is read at twice its size.
-fn period_times(words: Vec<ScanWord>, grid: ScanGrid) -> Vec<PeriodTime> {
-    let times = Vec.new<PeriodTime>()
-    for c in 0..grid.numPeriods {
+struct AxisLabel { day: i64, first: ClockPair, last: ClockPair, count: i32 }
+
+fn axis_label(text: str) -> AxisLabel {
+    let clean = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        clean.push_byte(if digit_byte(b) || b == 58 || b == 46 { b } else { 32 })
+    }
+    let first = ClockPair { hour: 0, minute: 0 }
+    let last = ClockPair { hour: 0, minute: 0 }
+    let count = 0i32
+    for token in (clean.to_str() ?? "").split(" ") {
+        let .Some(time) = header_time(token) else { continue }
+        if time.hour <= 7 { time.hour += 12 }
+        let at = time.hour * 60 + time.minute
+        if count == 0 || at < first.hour * 60 + first.minute { first = time.clone() }
+        if count == 0 || at > last.hour * 60 + last.minute { last = time.clone() }
+        count += 1
+    }
+    AxisLabel { day: read_weekday(text), first, last, count }
+}
+
+// Keep the two OCR readings separate so conflicting clocks cannot form a range.
+fn axis_labels(words: Vec<ScanWord>, crops: Vec<ScanCrop>, grid: ScanGrid, top: bool) -> Vec<AxisLabel> {
+    let labels = Vec.new<AxisLabel>()
+    let n = if top { grid.numPeriods } else { grid.numDayRows }
+    for i in 0..n {
+        let id = if top { "header_$i" } else { "day_$i" }
+        let x = if top { i + 1 } else { 0 }
+        let y = if top { 0 } else { i + 1 }
         let inside = Vec.new<ScanWord>()
         for word in words {
-            if center_in(word, (grid.colBounds[c + 1] - 2).to_f64(), (grid.colBounds[c + 2] + 2).to_f64(), grid.hdrTop.to_f64(), grid.hdrBot.to_f64()) { inside.push(word.clone()) }
+            if center_in(word, grid.colBounds[x].to_f64(), grid.colBounds[x + 1].to_f64(), grid.rowBounds[y].to_f64(), grid.rowBounds[y + 1].to_f64()) { inside.push(word.clone()) }
         }
-        inside.sort_by { a, b => order_number(a.x, b.x) }
-        let clean = std.bytes.Bytes.new()
-        let text = joined(inside)
-        for i in 0..text.len() {
-            let b = text.byte(i)
-            clean.push_byte(if digit_byte(b) || b == 58 || b == 46 { b } else { 32 })
+        let label = axis_label(joined(inside))
+        for crop in crops {
+            if crop.id != id { continue }
+            let local = axis_label(joined(crop.words))
+            if local.count >= 2 || local.count > label.count { label = local.clone() }
+            if local.day >= 0 { label.day = local.day }
+            break
         }
-        let first = ClockPair { hour: 0, minute: 0 }
-        let last = ClockPair { hour: 0, minute: 0 }
-        let count = 0i32
-        for token in (clean.to_str() ?? "").split(" ") {
-            let .Some(time) = header_time(token) else { continue }
-            let at = time.hour * 60 + time.minute
-            if count == 0 || at < first.hour * 60 + first.minute { first = time.clone() }
-            if count == 0 || at > last.hour * 60 + last.minute { last = time.clone() }
-            count += 1
-        }
-        if count == 0 {
+        labels.push(label)
+    }
+    labels
+}
+
+fn period_times(labels: Vec<AxisLabel>) -> Vec<PeriodTime> {
+    let times = Vec.new<PeriodTime>()
+    for c in 0..labels.len() {
+        let first = labels[c].first.clone()
+        let last = labels[c].last.clone()
+        if labels[c].count == 0 {
             let hour = 8 + c.to_i32()
             first = ClockPair { hour: if hour > 12 { hour - 12 } else { hour }, minute: 0 }
             last = ClockPair { hour: first.hour, minute: 50 }
@@ -626,19 +705,11 @@ fn read_weekday(text: str) -> i64 {
     }
 }
 
-fn row_days(words: Vec<ScanWord>, crops: Vec<ScanCrop>, grid: ScanGrid) -> Vec<i64> {
+fn row_days(labels: Vec<AxisLabel>) -> Vec<i64> {
     let days = Vec.new<i64>()
     let known: i64 = -1
-    for r in 0..grid.numDayRows {
-        let day: i64 = -1
-        for crop in crops { if crop.id == "day_$r" { day = read_weekday(joined(crop.words)); break } }
-        if day < 0 {
-            let inside = Vec.new<ScanWord>()
-            for word in words {
-                if center_in(word, grid.colBounds[0].to_f64(), grid.colBounds[1].to_f64(), grid.rowBounds[r + 1].to_f64(), grid.rowBounds[r + 2].to_f64()) { inside.push(word.clone()) }
-            }
-            day = read_weekday(joined(inside))
-        }
+    for r in 0..labels.len() {
+        let day = labels[r].day
         // The first day read fixes the others. The BUET week starts on Saturday.
         if day >= 0 && known < 0 { known = (day - r.to_i64() + 7000) % 7 }
         days.push(day)
@@ -674,6 +745,7 @@ struct ScanEntry {
     start: str
     end: str
     place: str
+    teacher: str
     subgroup: str
     isConsultation: bool
     checked: bool
@@ -701,7 +773,7 @@ fn cell_words(words: Vec<ScanWord>, width: f64, height: f64) -> Vec<CellWord> {
     out
 }
 
-fn read_cell(cell: ScanCell, crop: Vec<CellWord>, crop_h: f64, full: Vec<CellWord>, courses: Vec<str>, day: i64, start: str, end: str) -> Option<ScanEntry> {
+fn read_cell(cell: ScanCell, hint: str, footer: str, crop: Vec<CellWord>, crop_h: f64, full: Vec<CellWord>, courses: Vec<str>, day: i64, start: str, end: str) -> Option<ScanEntry> {
     let found = find_course(if crop.is_empty() { full } else { crop }, courses)
     if found.course.is_empty() && !crop.is_empty() && !full.is_empty() { found = find_course(full, courses) }
     if found.course.is_empty() { return .None }
@@ -709,6 +781,11 @@ fn read_cell(cell: ScanCell, crop: Vec<CellWord>, crop_h: f64, full: Vec<CellWor
     let consultation = mentions_consultation(text)
     let group = cell_group(full)
     if group.is_empty() { group = cell_group(crop) }
+    if group.is_empty() { group = hint.clone() }
+    if found.tag.is_empty() {
+        let alt = find_course(full, courses)
+        if alt.course == found.course { found.tag = alt.tag.clone() }
+    }
     let height = if crop.is_empty() { cell.h.to_f64() } else { crop_h }
     let course_y = if found.y is .Some(y) { y / (if height > 1.0 { height } else { 1.0 }) } else { 0.52 }
 
@@ -720,13 +797,16 @@ fn read_cell(cell: ScanCell, crop: Vec<CellWord>, crop_h: f64, full: Vec<CellWor
         if !other.is_empty() { place = other }
     }
     if place.is_empty() && consultation { place = consultation_room(text) }
+    let teacher = teacher_line(crop, false)
+    if teacher.is_empty() { teacher = teacher_line(full, false) }
+    if footer.contains("/") && !teacher.contains("/") { teacher = footer.clone() }
     let tags = if found.tag.is_empty() { group.clone() } else if group.is_empty() { found.tag.clone() } else { "${found.tag}, $group" }
     if !tags.is_empty() { place = if place.is_empty() { tags } else { "$place ($tags)" } }
     if consultation && !upper_text(place).contains("CONSULTATION") {
         place = if place.is_empty() { "Consultation" } else { "Consultation · $place" }
     }
     .Some(ScanEntry {
-        id: cell.id.clone(), course: found.course, day, start: start.clone(), end: end.clone(), place, subgroup: group,
+        id: cell.id.clone(), course: found.course, day, start: start.clone(), end: end.clone(), place, teacher, subgroup: group,
         isConsultation: consultation, checked: !consultation
     })
 }
@@ -736,15 +816,30 @@ fn read_scan(input: [u8]) -> ScanResult fails { std.json.Bad } {
     let grid = data.grid
     let words = Vec.new<ScanWord>()
     for crop in data.crops { if crop.id == "full" { words = crop.words.clone(); break } }
-    let times = period_times(words, grid)
-    let days = row_days(words, data.crops, grid)
+    let top = axis_labels(words, data.crops, grid, true)
+    let side = axis_labels(words, data.crops, grid, false)
+    let weekdays = 0i32
+    let clocks = 0i32
+    for label in top { if label.day >= 0 { weekdays += 1 } }
+    for label in side { if label.count > 0 { clocks += 1 } }
+    let flipped = weekdays >= 2 && clocks > 0
+    let times = period_times(if flipped { side } else { top })
+    let days = row_days(if flipped { top } else { side })
     let entries = Vec.new<ScanEntry>()
     let groups = Vec.new<str>()
     for cell in grid.cells {
         let crop = Vec.new<CellWord>()
         let crop_h = 0.0
+        let hint = ""
+        let footer = ""
+        let id = cell.id
         for item in data.crops {
-            if item.id == cell.id { crop = cell_words(item.words, item.width, item.height); crop_h = item.height; break }
+            if item.id == "staff_$id" { footer = teacher_line(cell_words(item.words, item.width, item.height), true) }
+            if item.id == "group_$id" || item.id == "wide_$id" {
+                let label = group_text(joined(item.words))
+                if is_group(label) { hint = label }
+            }
+            if item.id == cell.id { crop = cell_words(item.words, item.width, item.height); crop_h = item.height }
         }
         let inside = Vec.new<ScanWord>()
         let x = cell.x.to_f64()
@@ -755,7 +850,10 @@ fn read_scan(input: [u8]) -> ScanResult fails { std.json.Bad } {
             }
         }
         let full = cell_words(inside, cell.w.to_f64(), cell.h.to_f64())
-        let entry = read_cell(cell, crop, crop_h, full, data.courses, days[cell.dayRow], times[cell.colStart].start, times[cell.colEnd].end)
+        let day = if flipped { cell.colStart } else { cell.dayRow }
+        let start = if flipped { cell.dayRow } else { cell.colStart }
+        let end = if flipped { cell.dayRow } else { cell.colEnd }
+        let entry = read_cell(cell, hint, footer, crop, crop_h, full, data.courses, days[day], times[start].start, times[end].end)
         if entry is .Some(found) {
             for group in found.subgroup.split("/") {
                 if !group.is_empty() && !groups.contains(group) { groups.push(group.clone()) }
@@ -764,7 +862,7 @@ fn read_scan(input: [u8]) -> ScanResult fails { std.json.Bad } {
         }
     }
     groups.sort()
-    ScanResult { detectedSemester: found_term(joined(words)), periodCount: grid.numPeriods, dayRowCount: grid.numDayRows, groups, entries }
+    ScanResult { detectedSemester: found_term(joined(words)), periodCount: times.len(), dayRowCount: days.len(), groups, entries }
 }
 
 @export("read_scan")

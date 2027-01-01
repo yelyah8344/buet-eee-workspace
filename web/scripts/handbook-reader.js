@@ -26,60 +26,56 @@
     if (text != null) node.textContent = text;
     return node;
   };
-  const btn = (label, title, onClick) => {
-    const b = el("button", "hbr-btn", label);
-    b.type = "button"; b.title = title; b.setAttribute("aria-label", title);
-    b.addEventListener("click", onClick);
-    return b;
-  };
+  const { ask, draw } = window.PlannerView;
+  const drawn = (part, data) => ask("handbook", { part, ...data });
+  const msg = (key, data) => drawn("message", { key, ...data });
 
   function pageNotes({ annotations, update, notebook }, goTo, pageCount) {
     const details = el("details", "hbr-notes");
-    const summary = el("summary", "", "Page notes and bookmarks");
-    const bookmark = btn("Bookmark page", "Bookmark page", () => save({ bookmark: !annotations[page]?.bookmark }));
-    const label = el("label", "hbr-note-label");
-    const heading = el("span");
-    const input = el("textarea");
-    input.rows = 2;
-    input.maxLength = 2000;
-    label.append(heading, input);
-    const saveButton = btn("Save note", "Save note", () => save({ note: input.value }));
-    const status = el("p", "cgpa-hint");
-    status.setAttribute("role", "status");
-    const entries = el("div", "planner-actions hbr-note-links");
     const drafts = new Map();
-    let page = 0, saving = false;
-    input.addEventListener("input", () => drafts.set(page, input.value));
-    details.append(summary, label, bookmark, saveButton);
-    if (notebook) details.append(btn("Create notebook page", "Create notebook page", () => {
-      if (page && notebook(page, input.value)) close();
-    }));
-    details.append(status, entries);
+    let currentNum = 0, saving = false;
+
+    draw(details, drawn("notesShell", { hasNotebook: !!notebook }), ([action, arg]) => {
+      if (action === "bookmark") void save({ bookmark: !annotations[currentNum]?.bookmark });
+      else if (action === "save") void save({ note: input.value });
+      else if (action === "notebook") { if (currentNum && notebook?.(currentNum, input.value)) close(); }
+      else if (action === "goto") goTo(Number(arg));
+    });
+    const heading = details.querySelector(".hbr-note-label span");
+    const input = details.querySelector("textarea");
+    const bookmark = details.querySelectorAll("button")[0];
+    const saveButton = details.querySelectorAll("button")[1];
+    const status = details.querySelector('[role="status"]');
+    const entries = details.querySelector(".hbr-note-links");
+    input.addEventListener("input", () => drafts.set(currentNum, input.value));
 
     function render() {
-      heading.textContent = "Note for page " + page;
-      input.value = drafts.get(page) ?? annotations[page]?.note ?? "";
-      bookmark.setAttribute("aria-pressed", String(!!annotations[page]?.bookmark));
-      bookmark.textContent = annotations[page]?.bookmark ? "Remove bookmark" : "Bookmark page";
-      bookmark.setAttribute("aria-label", bookmark.textContent);
-      entries.replaceChildren(...Object.keys(annotations).map(Number)
+      const items = Object.keys(annotations).map(Number)
         .filter(n => n >= 1 && n <= pageCount).sort((a, b) => a - b)
-        .map(n => btn("Page " + n + (annotations[n].bookmark ? " · bookmark" : " · note"),
-          "Open annotated page " + n, () => goTo(n))));
+        .map(n => ({ page: n, bookmark: !!annotations[n].bookmark }));
+      const state = drawn("notesState", { page: currentNum, bookmark: !!annotations[currentNum]?.bookmark, items });
+      heading.textContent = state.heading;
+      input.value = drafts.get(currentNum) ?? annotations[currentNum]?.note ?? "";
+      bookmark.setAttribute("aria-pressed", state.pressed);
+      bookmark.textContent = state.bookmarkLabel;
+      bookmark.setAttribute("aria-label", state.bookmarkLabel);
+      draw(entries, state.links, ([action, arg]) => {
+        if (action === "goto") goTo(Number(arg));
+      });
     }
 
     async function save(change) {
-      if (saving || !page) return;
-      const target = page;
+      if (saving || !currentNum) return;
+      const target = currentNum;
       saving = true;
       saveButton.disabled = bookmark.disabled = true;
       try {
         annotations = (await update(target, change)).annotations;
         if ("note" in change && drafts.get(target) === change.note) drafts.delete(target);
-        status.textContent = "Saved on page " + target + ".";
+        status.textContent = msg("saved", { page: target });
         render();
       } catch (error) {
-        status.textContent = error?.message || "Could not save this annotation.";
+        status.textContent = error?.message || msg("saveFailed");
       } finally {
         saving = false;
         saveButton.disabled = bookmark.disabled = false;
@@ -90,8 +86,8 @@
       details,
       isEditing: target => details.contains(target),
       showPage(number) {
-        if (page === number) return;
-        page = number;
+        if (currentNum === number) return;
+        currentNum = number;
         status.textContent = "";
         render();
       },
@@ -128,12 +124,19 @@
     overlay.setAttribute("aria-modal", "true");
     overlay.setAttribute("aria-label", title);
     const bar = el("div", "hbr-bar");
-    const name = el("strong", "hbr-title", title);
-    const pageInput = el("input", "hbr-page");
-    pageInput.type = "number"; pageInput.min = "1"; pageInput.max = String(pdf.numPages); pageInput.value = "1";
-    pageInput.setAttribute("aria-label", "Page");
-    const pageOf = el("span", "hbr-count", "/ " + pdf.numPages);
-    const zoomLabel = el("span", "hbr-zoom");
+    draw(bar, drawn("bar", {
+      title, fileName: fileName || msg("defaultFile"),
+      pages: pdf.numPages, page: 1, zoom: 100, blobUrl: blobUrl || "",
+    }), ([action]) => {
+      if (action === "prev") goTo(currentPage() - 1);
+      else if (action === "next") goTo(currentPage() + 1);
+      else if (action === "zoomOut") setZoom(state.scale / 1.2);
+      else if (action === "zoomIn") setZoom(state.scale * 1.2);
+      else if (action === "fit") setZoom(fitScale(), true);
+      else if (action === "close") close();
+    });
+    const pageInput = bar.querySelector(".hbr-page");
+    const zoomLabel = bar.querySelector(".hbr-zoom");
     const scroller = el("div", "hbr-pages");
     scroller.tabIndex = 0;
 
@@ -150,29 +153,12 @@
       const keep = state.laidOut ? currentPage() : 1;
       state.fit = !!fit;
       state.scale = Math.max(0.3, Math.min(4, scale));
-      zoomLabel.textContent = Math.round(state.scale * 100) + "%";
+      zoomLabel.textContent = msg("zoom", { zoom: Math.round(state.scale * 100) });
       layout();
       state.laidOut = true;
       goTo(keep);
     };
 
-    bar.append(
-      name,
-      el("span", "hbr-spacer"),
-      btn("‹", "Previous page", () => goTo(currentPage() - 1)),
-      pageInput, pageOf,
-      btn("›", "Next page", () => goTo(currentPage() + 1)),
-      btn("−", "Zoom out", () => setZoom(state.scale / 1.2)),
-      zoomLabel,
-      btn("+", "Zoom in", () => setZoom(state.scale * 1.2)),
-      btn("Fit", "Fit to width", () => setZoom(fitScale(), true)),
-    );
-    if (blobUrl) {
-      const download = el("a", "hbr-btn", "Download");
-      download.href = blobUrl; download.download = fileName || "handbook.pdf";
-      bar.append(download);
-    }
-    bar.append(btn("✕", "Close", close));
     const notes = reading && pageNotes(reading, goTo, pdf.numPages);
     if (notes) overlay.append(bar, notes.details, scroller);
     else overlay.append(bar, scroller);
@@ -211,7 +197,7 @@
         const viewport = p.getViewport({ scale: scale * (window.devicePixelRatio || 1) });
         const canvas = el("canvas", "hbr-canvas");
         canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
-        canvas.setAttribute("aria-label", "Page " + n);
+        canvas.setAttribute("aria-label", msg("pageLabel", { page: n }));
         await p.render({ canvas, canvasContext: canvas.getContext("2d"), viewport }).promise;
         if (stale()) return;
         slot.style.height = Math.round(viewport.height / (window.devicePixelRatio || 1)) + "px";

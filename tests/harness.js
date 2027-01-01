@@ -83,6 +83,9 @@ function boot({ storage = {}, scripts, globals = {} } = {}) {
     if (/PlannerBlood/.test(source) && !window.PlannerBlood) {
       vm.runInContext(fs.readFileSync(path.resolve(ROOT, "scripts/planner-blood.js"), "utf8"), context, { filename: "planner-blood.js" });
     }
+    if (/PlannerView/.test(source) && !window.PlannerView) {
+      vm.runInContext(fs.readFileSync(path.resolve(ROOT, "scripts/planner-view.js"), "utf8"), context, { filename: "planner-view.js" });
+    }
     vm.runInContext(source, context, { filename: file });
   }
   return { window, localStorage, snapshot: captured.snapshot, apply: captured.apply };

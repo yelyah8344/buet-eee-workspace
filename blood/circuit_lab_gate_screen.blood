@@ -1,0 +1,43 @@
+namespace planner
+
+// Circuit Lab (PSpice 9.2) sign-in/loading gate.
+
+fn clg_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "invalidBackup" => "Invalid Circuit Lab library or library size limit exceeded.",
+        "startTimeout" => "PSpice 9.2 did not start.",
+        _ => ""
+    }
+}
+
+fn clg_gate(root: std.json.Value) -> str {
+    let known = true_flag(root, "known")
+    let signed_in = true_flag(root, "signedIn")
+    let loaded = true_flag(root, "loaded")
+    let failed = true_flag(root, "failed")
+    if known && !signed_in {
+        let words = "PSpice 9.2 is for BUET EEE students. Sign in with your BUET EEE email to open it."
+        let btn = tree("button", [attr("type", "button"), attr("class", "planner-button"),
+            flag("hidden", false), does("click", ["signin"].to_vec())].to_vec(), [quoted("Sign in")].to_vec())
+        let box = boxed("div", "cl-gate", [tree("p", [attr("role", "status")].to_vec(), [quoted(words)].to_vec()), btn].to_vec())
+        return "\u{7b}${flag("show", true)},${flag("locked", true)},${flag("shouldLoad", false)},\"node\":$box\u{7d}"
+    }
+    if loaded {
+        return "\u{7b}${flag("show", false)},${flag("locked", false)},${flag("shouldLoad", false)}\u{7d}"
+    }
+    let words = if failed { "Could not open PSpice 9.2. Check your connection and try again." } else { "Opening PSpice 9.2…" }
+    let label = if failed { "Try again" } else { "" }
+    let action = if failed { "retry" } else { "" }
+    let btn_attrs = [attr("type", "button"), attr("class", "planner-button"), flag("hidden", !failed)].to_vec()
+    if !action.is_empty() { btn_attrs.push(does("click", [action].to_vec())) }
+    let btn = tree("button", btn_attrs, [quoted(label)].to_vec())
+    let box = boxed("div", "cl-gate", [tree("p", [attr("role", "status")].to_vec(), [quoted(words)].to_vec()), btn].to_vec())
+    "\u{7b}${flag("show", true)},${flag("locked", true)},${flag("shouldLoad", !failed)},\"node\":$box\u{7d}"
+}
+
+fn clg_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "gate" => clg_gate(root),
+        _ => quoted(clg_message(root))
+    }
+}

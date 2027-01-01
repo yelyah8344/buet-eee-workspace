@@ -4,12 +4,14 @@
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const { userAgent = "", brave } = window.navigator || globalThis.navigator || {};
   const edge = /Edg(A|iOS)?\//.test(userAgent);
-  const mode = invoke && window.PLANNER_WEB !== true ? "windows"
-    : Recognition && !brave && !edge ? "browser" : "";
-  const note = mode === "windows" ? "Opens Windows voice typing. Microsoft may process your voice online. Check the words before you press Ask."
-    : mode === "browser" ? "Your browser's maker may process your voice online. Check the words before you press Ask."
-    : userAgent.includes("Edg/") && userAgent.includes("Windows") ? "To speak instead of typing, click the box and press Windows key + H. Microsoft may process your voice online."
-    : "";
+  const screen = (part, data) => window.PlannerView.ask("dictation", { part, ...data });
+  const { mode, note } = screen("setup", {
+    desktop: Boolean(invoke && window.PLANNER_WEB !== true),
+    hasRecognition: Boolean(Recognition),
+    brave: Boolean(brave),
+    edge,
+    windowsEdge: userAgent.includes("Edg/") && userAgent.includes("Windows"),
+  });
 
   function start({ onText, onEnd, onError }) {
     const idle = { stop() {}, abort() {} };
@@ -27,16 +29,8 @@
     }
     function fail(code) {
       if (!active || code === "aborted") return;
-      if (["service-not-allowed", "network", "language-not-supported"].includes(code)) {
-        onError("Speech does not work in this browser right now. Your keyboard's own microphone may work.", true);
-        return;
-      }
-      const messages = {
-        "not-allowed": "Allow the microphone for this site in your browser, then try again.",
-        "audio-capture": "No microphone was found.",
-        "no-speech": "I didn't hear anything. Try again.",
-      };
-      onError(messages[code] || "Dictation stopped. Try again.", false);
+      const reply = screen("error", { code: code || "" });
+      onError(reply.message, reply.hide);
     }
     let recognition;
     try {

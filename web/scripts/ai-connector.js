@@ -8,8 +8,10 @@
   "use strict";
   const LOG = "bsd_ai_log_v1"; // synced, left out of JSON exports
   const core = window.PlannerBlood;
+  const { ask, draw, replace, create } = window.PlannerView;
+  const page = (part, data) => ask("connector", { part, ...data });
+  const msg = (key, data) => page("aiMessage", { key, ...data });
   const ID = /^[\w-]{1,100}$/;
-  const RETRY = "Those records changed again. Review them in Routine or Assessments.";
 
   function readLog() {
     try { const log = JSON.parse(BSDStore.getItem(LOG)); return Array.isArray(log) ? log : []; } catch { return []; }
@@ -18,10 +20,10 @@
 
   function undoEntry(snapshot, id) {
     const log = readLog(), entry = log.find(x => x.id === id);
-    if (!entry?.undo || entry.undone) throw new Error("That change can't be undone.");
-    if (entry.sem !== snapshot.sem) throw new Error("Switch back to the semester where the change was made.");
+    if (!entry?.undo || entry.undone) throw new Error(msg("cantUndo"));
+    if (entry.sem !== snapshot.sem) throw new Error(msg("switchSem"));
     const draft = core.records(core.undo_changes, { draft: snapshot, undo: entry.undo });
-    if (!draft) throw new Error(RETRY);
+    if (!draft) throw new Error(msg("changedAgain"));
     entry.undone = true;
     return { draft, log: logWrite(log), entry };
   }
@@ -40,7 +42,7 @@
     let draft = snapshot;
     if (remote.keep) entry.kept = true;
     else try {
-      if (change.sem !== snapshot.sem) throw new Error("It was for another semester.");
+      if (change.sem !== snapshot.sem) throw new Error(msg("otherSem"));
       const result = window.PlannerActions.apply(snapshot, snapshot.changes, change.actions,
         { ...env, uid: window.PlannerActions.changeIds(change.id), confirmDelete: remote.confirmed === true });
       draft = result.draft;
@@ -79,8 +81,8 @@
     const field = $(prefix + "address"), status = $(prefix + "status"), copy = $(prefix + "copy");
     if (field) field.textContent = baseUrl() + path;
     copy?.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(field.textContent); if (status) status.textContent = "Address copied."; }
-      catch { if (status) status.textContent = "Select the address and copy it."; }
+      try { await navigator.clipboard.writeText(field.textContent); if (status) status.textContent = msg("copied"); }
+      catch { if (status) status.textContent = msg("copyManual"); }
     });
   }
   address("study-", "/study");
@@ -99,36 +101,25 @@
   document.addEventListener("planner:assistant-data", event => { planner = event.detail; });
   const edit = remote => planner.apply(planner.snapshot().sem, [], remote);
 
-  function node(tag, text, props) {
-    const element = document.createElement(tag);
-    element.textContent = text;
-    return Object.assign(element, props);
-  }
-  const button = (text, onclick) => node("button", text, { type: "button", className: "planner-button", onclick });
-  function row(text, ...buttons) {
-    const element = node("div", "", { className: "ai-row" });
-    element.append(node("p", text), ...buttons);
-    return element;
-  }
-
   // ── the box shown on every page ──
-  const box = node("div", "", { className: "ai-box", hidden: true });
-  box.setAttribute("role", "status");
+  const box = create(["div", { class: "ai-box", role: "status", hidden: true }, []]);
   document.body.append(box);
   function show() {
-    const rows = asking.map(change => row(change.app + " wants to delete " + change.receipt + ".",
-      button("Delete", () => answer(change, { change, confirmed: true })), button("Keep", () => answer(change, { change, keep: true }))));
-    if (news.length) {
-      const undoable = news.filter(entry => entry.undo);
-      const list = news.length === 1 ? (news[0].error ? "Couldn't add " + news[0].receipt + ". " + news[0].error : news[0].app + ": " + news[0].receipt)
-        : news[0].app + " made " + undoable.length + (undoable.length === 1 ? " change." : " changes.") +
-          (undoable.length < news.length ? " " + (news.length - undoable.length) + " couldn't be added. See Settings." : "");
-      rows.push(row(list, ...(undoable.length ? [button("Undo", () => undo(undoable.map(entry => entry.id)))] : []),
-        button("Close", () => { news = []; show(); })));
-    }
-    if (problem) rows.push(row(problem, button("Close", () => { problem = ""; show(); })));
-    box.replaceChildren(...rows);
-    box.hidden = !rows.length;
+    const undoIds = news.filter(entry => entry.undo).map(entry => entry.id);
+    const tree = page("aiBox", {
+      asking: asking.map(c => ({ id: c.id, app: c.app, receipt: c.receipt })),
+      news: news.map(e => ({ id: e.id, app: e.app, receipt: e.receipt, error: e.error || "", undoable: !!e.undo })),
+      problem,
+    });
+    replace(box, tree, ([action, id]) => {
+      if (action === "confirm" || action === "keep") {
+        const change = asking.find(c => c.id === id);
+        if (change) answer(change, action === "confirm" ? { change, confirmed: true } : { change, keep: true });
+      } else if (action === "undoNews") undo(undoIds);
+      else if (action === "closeNews") { news = []; show(); }
+      else if (action === "closeProblem") { problem = ""; show(); }
+    });
+    box.hidden = !tree.length;
     history();
   }
   function answer(change, remote) {
@@ -188,9 +179,13 @@
 
   // ── Settings ──
   function history() {
-    $("history").replaceChildren(...readLog().slice(0, 20).map(entry => row(
-      entry.app + ": " + (entry.error ? "couldn't add " + entry.receipt + ". " + entry.error : entry.kept ? "kept " + entry.receipt : entry.receipt) + (entry.undone ? " (undone)" : ""),
-      ...(entry.undo && !entry.undone ? [button("Undo", () => undo([entry.id]))] : []))));
+    const entries = readLog().slice(0, 20).map(e => ({
+      id: e.id, app: e.app, receipt: e.receipt, error: e.error || "",
+      kept: !!e.kept, undone: !!e.undone, undoable: !!e.undo,
+    }));
+    draw($("history"), page("aiHistory", { entries }), ([action, id]) => {
+      if (action === "undo") undo([id]);
+    });
   }
   function notifyState() {
     document.dispatchEvent(new CustomEvent("planner:ai-connector-state", { detail: connectorState() }));
@@ -202,9 +197,10 @@
     try {
       const state = await account.aiRequest("GET");
       on = state.on;
-      $("status").textContent = on ? "" : ready ? "" : "Turn on sync above first.";
-      $("apps").replaceChildren(...(state.apps.length ? state.apps.map(app => row(app.name, button("Disconnect", () => change("DELETE", "/apps/" + app.id))))
-        : [node("p", "None yet.")]));
+      $("status").textContent = on ? "" : ready ? "" : msg("turnOnSync");
+      draw($("apps"), page("aiApps", { apps: state.apps.map(a => ({ id: a.id, name: a.name })) }), ([action, id]) => {
+        if (action === "disconnect") void change("DELETE", "/apps/" + id);
+      });
     } catch (error) { $("status").textContent = error.message; }
     if (!on) { asking = []; sent = ""; }
     $("switch").checked = on;

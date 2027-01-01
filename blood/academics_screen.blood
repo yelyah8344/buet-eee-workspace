@@ -1,0 +1,86 @@
+namespace planner
+
+// Academics screen: term picker options, course shelf rows, headline fact and status notes.
+
+fn acad_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "opening" => "Opening the ${read_text(root, "code")} handbook…",
+        _ => ""
+    }
+}
+
+fn acad_terms(root: std.json.Value) -> str {
+    let opts = none_yet()
+    for t in value_list(root, "terms") {
+        opts.push(tree("option", [attr("value", read_text(t, "value"))].to_vec(), [quoted(read_text(t, "label"))].to_vec()))
+    }
+    trees(opts)
+}
+
+fn acad_more_button(code: str, label: str, action: Vec<str>) -> str {
+    tree("button", [attr("type", "button"), attr("class", "planner-button"),
+        attr("aria-label", "$code: $label"), does("click", action)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn acad_courses(root: std.json.Value) -> str {
+    let rows = none_yet()
+    let total_all: u64 = 0
+    let done_all: u64 = 0
+    let items = value_list(root, "courses")
+    for item in items {
+        let code = read_text(item, "code")
+        let name = read_text(item, "name")
+        let lab = true_flag(item, "lab")
+        let topics_total = amount_at(item, "topicsTotal").to_u64()
+        let topics_done = amount_at(item, "topicsDone").to_u64()
+        let study_code = read_text(item, "studyCode")
+        let asked_code = read_text(item, "askedCode")
+        let past_count = amount_at(item, "pastCount").to_u64()
+        let sheets = true_flag(item, "sheets")
+        let notes = amount_at(item, "notes").to_u64()
+        total_all += topics_total
+        done_all += topics_done
+
+        let share = if topics_total > 0 { topics_done.to_f64() / topics_total.to_f64() } else { 0.0 }
+        let state = if topics_total > 0 { "$topics_done of $topics_total topics done" }
+            else if sheets { "Lab sheets" }
+            else { "Notes only" }
+        let open_kind = if topics_total > 0 { "topics" } else if sheets { "sheets" } else { "notes" }
+        let open_code = if topics_total > 0 { study_code.clone() } else { code.clone() }
+
+        let main = tree("button", [attr("type", "button"), attr("class", "shelf-open"),
+            does("click", ["open", open_kind.clone(), open_code].to_vec())].to_vec(), [
+            worded("span", "shelf-code", code),
+            worded("span", "shelf-name", name),
+            worded("span", "shelf-state", state)
+        ].to_vec())
+
+        let more_kids = none_yet()
+        if topics_total > 0 {
+            more_kids.push(acad_more_button(code, "Handbook", ["handbook", study_code].to_vec()))
+        }
+        if past_count > 0 {
+            more_kids.push(acad_more_button(code, "$past_count past questions", ["questions", asked_code].to_vec()))
+        }
+        let notes_label = if notes > 0 { "$notes ${if notes == 1 { "note" } else { "notes" }}" } else { "Notes" }
+        more_kids.push(acad_more_button(code, notes_label, ["notes", code.clone()].to_vec()))
+
+        let row_class = if lab { "shelf-row is-lab" } else { "shelf-row" }
+        rows.push(tree("li", [attr("class", row_class), attr("style", "--share:${number_words(share)}")].to_vec(),
+            [main, boxed("div", "shelf-more", more_kids)].to_vec()))
+    }
+    let term_label = read_text(root, "termLabel")
+    let fact = if total_all > 0 { "$done_all of $total_all topics done." }
+        else { "${items.len()} courses this term. No topics or past questions yet." }
+    let status = if true_flag(root, "hasStudy") { "" }
+        else { "Topics, handbooks, past questions and lab sheets are not ready for $term_label yet. Your notes, routine, marks and the tools all work. You can pick another term above." }
+    "\u{7b}${attr("fact", fact)},${attr("status", status)},\"rows\":${trees(rows)}\u{7d}"
+}
+
+fn acad_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "terms" => acad_terms(root),
+        "courses" => acad_courses(root),
+        _ => quoted(acad_message(root))
+    }
+}

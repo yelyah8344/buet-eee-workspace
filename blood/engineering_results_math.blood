@@ -1,0 +1,184 @@
+namespace planner
+
+fn er_pod(mut page: ErPage, title: str, content: Vec<str>) {
+    let kids = [tree("h4", none_yet(), [quoted(title)].to_vec())].to_vec()
+    kids.append_move(content.clone())
+    page.view.push(boxed("section", "ask-pod", kids))
+}
+fn er_tex(source: str) -> str { worded("p", "ask-maths", source) }
+fn er_math_params(t: std.json.Value, a: f64, b: f64, mode: str) -> std.json.Value {
+    er_parse(er_object([attr("expression", read_text(t, "text")), attr("from", number_words(a)), attr("to", number_words(b)), attr("mode", mode)].to_vec()))
+}
+fn er_eval(t: std.json.Value, x: f64) -> f64 fails { ExportProblem } { calculate(er_math_params(t, x, x, "value"))? }
+fn er_graph(t: std.json.Value, a: f64, b: f64) -> std.json.Value fails { ExportProblem } {
+    let out = std.json.object()
+    sample_curve(er_math_params(t, a, b, ""), mut out)?
+    value_at(out.finish(), "shown")
+}
+fn er_curve(mut page: ErPage, title: str, letter: str, t: std.json.Value, a: f64, b: f64, extra: Vec<str>) fails { ExportProblem } {
+    let points = er_graph(t, a, b)?
+    let options = [attr("xLabel", letter), attr("yLabel", ""), flag("zeroLines", true)].to_vec()
+    options.append_move(extra.clone())
+    let plot = er_plot(mut page, "", points.encode(), options)
+    er_pod(mut page, title, [plot].to_vec())
+}
+fn er_optional_curve(mut page: ErPage, title: str, letter: str, t: std.json.Value, a: f64, b: f64, extra: Vec<str>) {
+    er_curve(mut page, title, letter, t, a, b, extra) catch { _ => return }
+}
+fn er_marker(x: f64, y: f64) -> str { er_object([er_field("x", number_words(x)), er_field("y", number_words(y))].to_vec()) }
+fn er_roots(found: std.json.Value, letter: str) -> str {
+    let roots = value_list(found, "roots")
+    let rows = Vec.new<Vec<str>>()
+    let parts = none_yet()
+    for i in 0..roots.len() {
+        let x = er_cell(roots[i])
+        if (i > 0 && x == er_cell(roots[i - 1])) || (i + 1 < roots.len() && x == er_cell(roots[i + 1])) { x = er_words(roots[i]) }
+        if roots.len() > 8 { rows.push(["${i + 1}", x].to_vec()); continue }
+        let sci = x.split("e")
+        if sci.len() == 2 { x = "${sci[0]} \\cdot 10^\u{7b}${sci[1].replace("+", "")}\u{7d}" }
+        parts.push("$letter = $x")
+    }
+    if roots.len() > 8 {
+        return eng_data_table("${roots.len()} solutions${if true_flag(found, "many") { " shown" } else { "" }}", ["", letter.clone()].to_vec(), rows)
+    }
+    er_tex(std.text.join(parts, ",\\quad "))
+}
+fn er_solve(mut page: ErPage, q: std.json.Value, params: std.json.Value) -> str fails { ExportProblem } {
+    let found = er_parse(er_ask_model("solutions", params)?)
+    let letter = read_text(q, "letter")
+    let roots = value_list(found, "roots")
+    let content = none_yet()
+    for line in text_items(found, "lines") { content.push(eng_answer(line)) }
+    if !roots.is_empty() { content.push(er_roots(found, letter)) }
+    er_pod(mut page, if roots.len() > 1 { "Results" } else { "Result" }, content)
+    let a = value_at(found, "from").as_f64() ?? -10.0
+    let b = value_at(found, "to").as_f64() ?? 10.0
+    if !has(q, "from") && !roots.is_empty() {
+        let first = roots[0].as_f64() ?? a
+        let last = roots[roots.len() - 1].as_f64() ?? b
+        let pad = std.f64.max(2.0, (last - first) / 2.0)
+        a = first - pad
+        b = last + pad
+    }
+    let left = value_at(q, "left")
+    let marks = none_yet()
+    for root in roots {
+        let x = root.as_f64() ?? 0.0
+        let y = er_eval(left, x) catch { _ => continue }
+        marks.push(er_marker(x, y))
+    }
+    let options = [er_field("markers", trees(marks))].to_vec()
+    let other = er_graph(value_at(q, "right"), a, b) ?? std.json.Value.Null
+    if !other.is_null() {
+        let points = none_yet()
+        for p in list_items(other) { if !er_at(p, 1).is_null() { points.push(p.encode()) } }
+        options.push(er_field("fit", trees(points)))
+    }
+    er_optional_curve(mut page, "Where the two sides meet", letter, left, a, b, options)
+    read_text(found, "note")
+}
+
+fn er_ode(mut page: ErPage, q: std.json.Value) -> str fails { ExportProblem } {
+    let fields = [attr("steps", "1000")].to_vec()
+    for k in ["order", "expression", "x0", "x1", "y0", "dy0"] { fields.push(attr(k, er_words(value_at(q, k)))) }
+    let out = er_parse(er_maths_model("ode", er_parse(er_object(fields)))?)
+    let second = amount_at(out, "order") == 2.0
+    er_pod(mut page, "Solution at the end", [eng_answer("y(${er_cell(value_at(out, "finalX"))}) = ${er_cell(value_at(out, "finalY"))}")].to_vec())
+    let points = value_list(out, "points")
+    let slopes = value_list(out, "derivativePoints")
+    let plot = er_plot(mut page, "", std.json.encode(points), [attr("xLabel", "x"), attr("yLabel", "y")].to_vec())
+    er_pod(mut page, "Plot of y", [plot].to_vec())
+    let head = ["x", "y"].to_vec()
+    if second {
+        head.push("y'")
+        let derivative = er_plot(mut page, "", std.json.encode(slopes), [attr("xLabel", "x"), attr("yLabel", "y'")].to_vec())
+        er_pod(mut page, "Plot of y'", [derivative].to_vec())
+    }
+    let rows = Vec.new<Vec<str>>()
+    for i in 0..points.len() {
+        if i % 50 != 0 { continue }
+        let row = er_cells(points[i])
+        if second { row.push(er_cell(er_at(slopes[i], 1))) }
+        rows.push(row)
+    }
+    er_pod(mut page, "Values", [eng_data_table("Values along the solution", head, rows)].to_vec())
+    if true_flag(q, "ranged") { "Solved numerically." } else { "Solved numerically. Add \"from 0 to 20\" to change the range." }
+}
+
+fn er_show_math(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let topic = read_text(fields, "mathTopic")
+    if !topic.is_empty() {
+        let input = er_object([attr("topic", topic), er_field("inputs", value_at(fields, "courseField").encode())].to_vec())
+        let solved = er_parse(er_ask_model("course", er_parse(input))?)
+        page.view.push(worded("p", "math-answer", read_text(solved, "answer")))
+        er_walk(mut page, value_list(solved, "steps"))
+        return ""
+    }
+    let question = attr("question", read_text(fields, "query"))
+    let params = er_parse(er_object([question.clone()].to_vec()))
+    let q = er_parse(er_ask_model("read", params)?)
+    let kind = read_text(q, "kind")
+    let letter = read_text(q, "letter")
+    let t = value_at(q, "tree")
+    er_pod(mut page, if kind == "value" || kind == "function" { "Input" } else { "Your question" }, [er_tex(read_text(q, "tex"))].to_vec())
+    if kind == "value" {
+        er_pod(mut page, "Result", [eng_answer(er_fmt(er_eval(t, 0.0)?))].to_vec())
+        return ""
+    }
+    if kind == "ode" { return er_ode(mut page, q)? }
+    if kind == "solve" { return er_solve(mut page, q, params)? }
+    let whole = "${read_text(value_at(q, "whole"), "tex")} + C"
+    let slope = value_at(q, "slope")
+    let x = amount_at(value_at(q, "at"), "value")
+    let reach = std.f64.max(5.0, std.f64.abs(x) / 2.0)
+    let a = value_at(value_at(q, "from"), "value").as_f64() ?? (x - reach)
+    let b = value_at(value_at(q, "to"), "value").as_f64() ?? (x + reach)
+    if kind == "integral" {
+        if !has(q, "from") {
+            if !has(q, "whole") { fail problem("I can only write out simple integrals. Add a range, such as \"from 0 to 1\", to get a number.") }
+            er_pod(mut page, "Result", [er_tex(whole)].to_vec())
+            er_optional_curve(mut page, "Plot", letter, t, -5.0, 5.0, none_yet())
+            return "Add a range, such as \"from 0 to 1\", to get a number."
+        }
+        let pad = (b - a) * 0.15
+        let value = calculate(er_math_params(t, a, b, "integral"))?
+        er_pod(mut page, "Result", [eng_answer(er_fmt(value))].to_vec())
+        er_optional_curve(mut page, "The area", letter, t, a - pad, b + pad, [er_field("area", std.json.encode([a, b].to_vec()))].to_vec())
+        if has(q, "whole") { er_pod(mut page, "Without the range", [er_tex(whole)].to_vec()) }
+        return "Worked out numerically. Parts below the axis count as negative."
+    }
+    if kind == "derivative" {
+        er_pod(mut page, "Result", [er_tex(read_text(slope, "tex"))].to_vec())
+        if !has(q, "at") {
+            er_optional_curve(mut page, "The derivative", letter, slope, -5.0, 5.0, none_yet())
+            er_optional_curve(mut page, "The function", letter, t, -5.0, 5.0, none_yet())
+            return "Add \"at $letter = 2\" to get a number."
+        }
+        let y = er_eval(t, x)?
+        let value = er_eval(slope, x)?
+        er_pod(mut page, "At $letter = ${er_fmt(x)}", [eng_answer(er_fmt(value))].to_vec())
+        let fit = [[x - reach / 2.0, y - value * reach / 2.0].to_vec(), [x + reach / 2.0, y + value * reach / 2.0].to_vec()].to_vec()
+        er_optional_curve(mut page, "The slope on the curve", letter, t, x - reach, x + reach,
+            [er_field("markers", trees([er_marker(x, y)].to_vec())), er_field("fit", std.json.encode(fit))].to_vec())
+        return ""
+    }
+    let options = none_yet()
+    if has(q, "at") {
+        let y = er_eval(t, x)?
+        er_pod(mut page, "Result", [eng_answer(er_fmt(y))].to_vec())
+        options.push(er_field("markers", trees([er_marker(x, y)].to_vec())))
+    }
+    er_curve(mut page, "Plot", letter, t, a, b, options)?
+    if has(q, "at") { return "" }
+    let search = er_parse(er_object([question, attr("from", number_words(a)), attr("to", number_words(b))].to_vec()))
+    let found = er_parse(er_ask_model("solutions", search)?)
+    let count = value_list(found, "roots").len()
+    if count > 0 && count <= 8 {
+        let content = [er_roots(found, letter)].to_vec()
+        if !true_flag(found, "complete") { content.push(eng_p("Found by searching. There may be others.")) }
+        er_pod(mut page, "Zeros between ${er_fmt(a)} and ${er_fmt(b)}", content)
+    }
+    er_pod(mut page, "Derivative", [er_tex(read_text(slope, "tex"))].to_vec())
+    if has(q, "whole") { er_pod(mut page, "Integral", [er_tex(whole)].to_vec()) }
+    ""
+}

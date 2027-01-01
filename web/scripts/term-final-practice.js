@@ -1,5 +1,6 @@
 (function () {
   "use strict";
+  const say = (key, data) => window.PlannerBlood.ask("screen_tool", "words", { key, ...data });
 
   // Term-final archive filters and the question renderer shared with practice sets.
   const $ = id => document.getElementById(id);
@@ -8,6 +9,34 @@
   const index = () => window.BUET_TERM_FINALS_INDEX || {};
   const courses = sem => bank()[sem] || index()[sem] || {};
   const studyTool = (op, input) => window.PlannerBlood.ask("study_tool", op, input);
+  const { ask, draw, replace } = window.PlannerView;
+  const page = (part, data) => ask("termFinalPractice", { part, ...data });
+
+  // Builds a detached DOM subtree from a Blood [tag, attrs, kids] node without assuming
+  // full DOM methods on lightweight test stubs.
+  function materialize(tree) {
+    const [tag, attrs, kids] = tree;
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) {
+      if (value === false || value == null) continue;
+      if (name === "class") node.className = value;
+      else if (name === "id") node.id = value;
+      else if (name === "type") node.type = value;
+      else if (name === "src") node.src = value;
+      else if (name === "alt") node.alt = value;
+      else if (name === "loading") node.loading = value;
+      else if (name === "decoding") node.decoding = value;
+      else if (name === "hidden") node.hidden = Boolean(value);
+      else node.setAttribute(name, value === true ? "" : value);
+    }
+    if (tag === "p" && kids.length === 1 && typeof kids[0] === "string") {
+      node.textContent = kids[0];
+    } else {
+      for (const kid of kids) node.append(typeof kid === "string" ? kid : materialize(kid));
+    }
+    return node;
+  }
+
   // A loaded course replaces its index entry. Cache by asset identity so they
   // never share a stale view and an unloaded term can be collected.
   const indexes = new WeakMap();
@@ -64,19 +93,20 @@
     if (!left.length) return "";
     left.forEach(load);
     if (left.some(sem => !loads.get(sem).failed)) {
-      node.textContent = "Loading past questions…";
+      node.textContent = page("waiting", { state: "loading" }).text;
       return "loading";
     }
+    const copy = page("waiting", { state: "failed" });
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "planner-button";
-    retry.textContent = "Try again";
+    retry.textContent = copy.button;
     retry.addEventListener("click", () => {
       left.forEach(sem => loads.delete(sem));
       left.forEach(load);
       document.dispatchEvent(new CustomEvent("planner:term-finals", { detail: left[0] }));
     });
-    node.replaceChildren("Could not load the past questions. Check your connection. ", retry);
+    node.replaceChildren(copy.text, retry);
     return "failed";
   }
 
@@ -149,20 +179,14 @@
   }
 
   function fill(select, items, placeholder) {
-    const previous = select.value;
-    select.textContent = "";
-    const blank = document.createElement("option");
-    blank.value = "";
-    blank.textContent = placeholder;
-    select.appendChild(blank);
-    for (const [value, text] of items) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      select.appendChild(opt);
-    }
-    select.value = items.some(([v]) => v === previous) ? previous : "";
-    select.disabled = !items.length;
+    const view = page("select", {
+      previous: select.value,
+      placeholder,
+      items: items.map(([value, label]) => ({ value, label })),
+    });
+    replace(select, view.options, () => {});
+    select.value = view.value;
+    select.disabled = view.disabled;
   }
 
   const MATH = [
@@ -180,110 +204,38 @@
   // Splits question or answer text into plain text and figures ({ src, caption }), and tables ({ rows }) when asked.
   // Tables arrive as consecutive lines of cells joined by " | " (the importer's flattening of LaTeX tabulars).
   const parts = (text, tables = false) => studyTool("parts", { text: String(text), tables });
-  function tableNode(rows) {
-    const width = Math.max(...rows.map(r => r.length));
-    // Wide two-row tables label their rows in the first column; taller ones have a header row.
-    const headRow = rows.length > 2;
-    const wrap = document.createElement("div");
-    wrap.className = "tf-table-wrap";
-    const table = document.createElement("table");
-    table.className = "tf-table";
-    rows.forEach((row, r) => {
-      const tr = document.createElement("tr");
-      for (let c = 0; c < width; c++) {
-        const cell = document.createElement(headRow ? (r === 0 ? "th" : "td") : (c === 0 ? "th" : "td"));
-        cell.textContent = row[c] || "";
-        tr.appendChild(cell);
-      }
-      table.appendChild(tr);
-    });
-    wrap.appendChild(table);
-    return wrap;
-  }
-  function fillRich(node, text) {
-    for (const p of parts(text, true)) {
-      if (typeof p === "string") { node.append(p); continue; }
-      if (p.rows) { node.appendChild(tableNode(p.rows)); continue; }
-      const fig = document.createElement("figure");
-      fig.className = "tf-fig";
-      const img = document.createElement("img");
-      img.src = p.src;
-      img.alt = p.caption || "Figure";
-      img.loading = "lazy";
-      img.decoding = "async";
-      fig.appendChild(img);
-      if (p.caption) {
-        const cap = document.createElement("figcaption");
-        cap.textContent = p.caption;
-        fig.appendChild(cap);
-      }
-      node.appendChild(fig);
-    }
-  }
 
   function questionNode(row, options = {}) {
     const { index = 0, idPrefix = "tf-a-", reveal = true, controls = [] } = options;
     const { question, ref } = row;
+    const isCt = ref?.source === "ct";
+    const view = page("question", {
+      index, idPrefix, reveal, isCt,
+      course: ref.course,
+      exam: question.exam || "",
+      q: String(question.q ?? ""),
+      a: typeof question.a === "string" ? question.a : "",
+      by: question.by || "",
+      image: question.image || "",
+    });
     const li = document.createElement("li");
     li.className = "tf-item";
-    const head = document.createElement("p");
-    head.className = "tf-exam";
-    head.textContent = "Item " + (index + 1) + " · " + ref.course + (question.exam ? " · " + question.exam : "");
-    const q = document.createElement("div");
-    q.className = "tf-q";
-    if (ref?.source === "ct") {
-      q.textContent = question.q;
-      if (question.image) {
-        const fig = document.createElement("figure");
-        fig.className = "tf-fig";
-        const img = document.createElement("img");
-        img.src = question.image;
-        img.alt = "Question attachment";
-        img.loading = "lazy";
-        fig.appendChild(img);
-        q.appendChild(fig);
-      }
-      li.append(head, q);
-      if (window.CtArchive?.renderMath) window.CtArchive.renderMath(q);
-      else typeset(q);
-    } else {
-      fillRich(q, question.q);
-      li.append(head, q);
-      typeset(q);
-    }
+    const head = materialize(view.head);
+    const q = materialize(view.question);
+    li.append(head, q);
+    if (isCt && window.CtArchive?.renderMath) window.CtArchive.renderMath(q);
+    else typeset(q);
 
     if (reveal) {
-      const answer = document.createElement("div");
-      answer.className = "tf-a";
-      answer.hidden = true;
-      answer.id = idPrefix + index;
-      if (hasAnswer(question)) {
-        if (question.by === "solved") {
-          const note = document.createElement("p");
-          note.className = "cgpa-hint";
-          note.textContent = "Not from your handbook. Worked out for this app, so check it before you rely on it.";
-          answer.append(note);
-        }
-        if (ref?.source === "ct") answer.textContent = question.a;
-        else fillRich(answer, question.a);
-      } else {
-        answer.textContent = ref?.source === "ct"
-          ? "No solution saved for this CT question yet."
-          : "The handbook has no answer for this question yet.";
-      }
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "planner-button tf-reveal";
-      button.textContent = "Show answer";
-      button.setAttribute("aria-expanded", "false");
-      button.setAttribute("aria-controls", answer.id);
+      const answer = materialize(view.answer);
+      const button = materialize(view.button);
       button.addEventListener("click", () => {
         answer.hidden = !answer.hidden;
         if (!answer.hidden) {
-          if (ref?.source === "ct" && window.CtArchive?.renderMath) window.CtArchive.renderMath(answer);
+          if (isCt && window.CtArchive?.renderMath) window.CtArchive.renderMath(answer);
           else typeset(answer);
         }
-        button.textContent = answer.hidden ? "Show answer" : "Hide answer";
+        button.textContent = answer.hidden ? view.showLabel : view.hideLabel;
         button.setAttribute("aria-expanded", String(!answer.hidden));
       });
       li.append(button, answer);
@@ -299,13 +251,12 @@
 
   let pageSize = 1; // one question at a time, or 20 in the list
   let archivePage = 0;
-  const plural = n => n + (n === 1 ? " question" : " questions");
 
   // Rebuilds a row of buttons without dropping keyboard focus from the one just pressed.
-  function refill(node, buttons) {
+  function refill(node, trees, run) {
     const key = node.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    node.replaceChildren(...buttons);
-    if (key != null) buttons.find(item => item.dataset.key === key)?.focus();
+    replace(node, trees, run);
+    if (key != null) [...node.children].find(item => item.dataset?.key === key)?.focus();
   }
 
   // Presses go through the selects, so there is one place that holds the filters.
@@ -314,40 +265,40 @@
     $(id).dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function pickButton(key, texts, pressed, action) {
-    const node = document.createElement("button");
-    node.type = "button";
-    node.dataset.key = key;
-    if (pressed !== null) node.setAttribute("aria-pressed", String(pressed));
-    ["strong", "span", "small"].forEach((tag, i) => {
-      if (texts[i]) node.append(Object.assign(document.createElement(tag), { textContent: texts[i] }), " ");
-    });
-    node.addEventListener("click", action);
-    return node;
-  }
-
   const total = chapter => chapter.lessons.reduce((sum, lesson) => sum + lesson.count, 0);
   function renderPickers(courses, course) {
     const panel = $("tf-courses").closest("[data-exam-panel]");
-    panel.dataset.stage = course ? "questions" : "course";
-    $("tf-all-courses").hidden = !course;
-    refill($("tf-courses"), course ? [] : courses.map(c => pickButton(c.code,
-      [c.code, c.title, plural(c.chapters.reduce((sum, ch) => sum + total(ch), 0))], null,
-      () => { choose("tf-course", c.code); $("tf-fact").focus({ preventScroll: true }); $("practice-heading").scrollIntoView({ block: "start" }); })));
-    if (!course) { $("tf-chapters").replaceChildren(); return; }
-    const chapter = $("tf-chapter").value, lesson = $("tf-lesson").value;
-    const all = pickButton("", ["", "All chapters", String(course.chapters.reduce((sum, ch) => sum + total(ch), 0))], !chapter, () => choose("tf-chapter", ""));
-    refill($("tf-chapters"), [all, ...course.chapters.flatMap(ch => {
-      const index = String(ch.index), open = index === chapter;
-      const row = pickButton(index, ["", ch.label, String(total(ch))], open, () => choose("tf-chapter", open ? "" : index));
-      const lessons = !open || ch.lessons.length < 2 ? [] : ch.lessons.map(l => {
-        const node = pickButton(index + "/" + l.section, ["", l.title, String(l.count)], l.section === lesson,
-          () => choose("tf-lesson", l.section === lesson ? "" : l.section));
-        node.className = "tf-lesson-row";
-        return node;
-      });
-      return [row, ...lessons];
-    })]);
+    const view = page("pickers", {
+      hasCourse: !!course,
+      chapter: $("tf-chapter").value,
+      lesson: $("tf-lesson").value,
+      total: course ? course.chapters.reduce((sum, ch) => sum + total(ch), 0) : 0,
+      courses: course ? [] : courses.map(c => ({ code: c.code, title: c.title, count: c.chapters.reduce((sum, ch) => sum + total(ch), 0) })),
+      chapters: course ? course.chapters.map(ch => ({
+        index: String(ch.index), label: ch.label, total: total(ch),
+        lessons: ch.lessons.map(l => ({ section: l.section, title: l.title, count: l.count })),
+      })) : [],
+    });
+    panel.dataset.stage = view.stage;
+    $("tf-all-courses").hidden = view.hideAllCourses;
+    refill($("tf-courses"), view.courses, ([action, value]) => {
+      if (action !== "course") return;
+      choose("tf-course", value);
+      $("tf-fact").focus({ preventScroll: true });
+      $("practice-heading").scrollIntoView({ block: "start" });
+    });
+    if (!course) { replace($("tf-chapters"), [], () => {}); return; }
+    refill($("tf-chapters"), view.chapters, ([action, value]) => {
+      if (action === "chapter") choose("tf-chapter", value);
+      else if (action === "lesson") choose("tf-lesson", value);
+    });
+  }
+
+  function applyListState(view) {
+    $("tf-fact").textContent = view.fact;
+    $("tf-status").textContent = view.status;
+    $("tf-pages").hidden = view.hidePages;
+    $("tf-mode").hidden = view.hideMode;
   }
 
   function renderList(turn = "") {
@@ -358,50 +309,44 @@
     const status = $("tf-status");
     list.replaceChildren();
     list.dataset.turn = turn;
-    $("tf-pages").hidden = true;
-    $("tf-mode").hidden = true;
     const fact = $("tf-fact");
-    fact.textContent = "Past term-final questions";
     const shown = fact.getClientRects().length > 0; // nothing loads for a page or tab that is not open
     if (sem && !terms().includes(sem)) {
-      fact.textContent = "No past questions for " + termLabel(sem) + " yet";
-      status.textContent = "CT questions, practice sets and revision cards still work. Pick another term to see its questions.";
+      applyListState(page("listState", { state: "noTermQuestions", termLabel: termLabel(sem) }));
       return;
     }
     if (!sem || !course) {
       if (sem && shown) load(sem);
       const count = tree(sem).reduce((sum, c) => sum + c.chapters.reduce((n, ch) => n + total(ch), 0), 0);
-      if (count) fact.textContent = count.toLocaleString("en") + " past questions";
-      status.textContent = terms().length ? "Choose a course to browse its questions." : "No past term-final questions yet.";
+      applyListState(page("listState", { state: "overview", count, hasTerms: !!terms().length }));
       return;
     }
     if (missing([sem]).length) {
+      applyListState(page("listState", { state: "overview", count: 0, hasTerms: true }));
       if (shown) waiting(status, [sem]);
+      else status.textContent = "";
       return;
     }
     const rows = matching({ sem, course, year, chapter: $("tf-chapter").value, section: $("tf-lesson").value });
     if (year) rows.sort((a, b) => a.question.exam.localeCompare(b.question.exam, undefined, { numeric: true }));
-    fact.textContent = plural(rows.length) + " in " + course;
     if (!rows.length) {
-      status.textContent = "No questions match these filters. Try another chapter or year.";
+      applyListState(page("listState", { state: "empty", total: 0, course }));
       return;
     }
-    $("tf-mode").hidden = false;
-    const lastPage = Math.floor((rows.length - 1) / pageSize);
-    archivePage = Math.min(archivePage, lastPage);
-    const first = archivePage * pageSize, last = Math.min(rows.length, first + pageSize);
     const answered = rows.filter(row => hasAnswer(row.question));
     const solved = answered.filter(row => row.question.by === "solved").length, book = answered.length - solved;
-    status.textContent = (book ? book + (book === 1 ? " has" : " have") + " a handbook answer." : "No handbook answers for these yet.") +
-      (solved ? " " + solved + (solved === 1 ? " has an answer" : " have answers") + " worked out for this app." : "");
-    if (lastPage) {
-      $("tf-pages").hidden = false;
-      $("tf-page-label").textContent = (pageSize === 1 ? "" : (first + 1) + "–") + last + " of " + rows.length;
-      $("tf-previous").disabled = archivePage === 0;
-      $("tf-next").disabled = archivePage === lastPage;
+    const view = page("listState", {
+      state: "list", total: rows.length, course, pageSize, page: archivePage, book, solved,
+    });
+    archivePage = view.page;
+    applyListState(view);
+    if (!view.hidePages) {
+      $("tf-page-label").textContent = view.pageLabel;
+      $("tf-previous").disabled = view.disablePrev;
+      $("tf-next").disabled = view.disableNext;
     }
-    rows.slice(first, last).forEach((row, index) => list.append(questionNode(row, {
-      index: index + first,
+    rows.slice(view.first, view.last).forEach((row, index) => list.append(questionNode(row, {
+      index: index + view.first,
       controls: window.ExamPrep?.bankControls(row.ref) || [],
     })));
   }
@@ -415,24 +360,29 @@
     const ts = (window.BUET_CATALOG?.SEM_ORDER || has).filter(sem => has.includes(sem) || sem === active || (termChosen && sem === termSel.value));
     if (!termChosen) {
       termSel.value = "";
-      fill(termSel, ts.map(t => [t, termLabel(t)]), "Choose a term");
+      fill(termSel, ts.map(t => [t, termLabel(t)]), say("chooseTerm"));
       termSel.value = ts.includes(active) ? active : (ts[0] || "");
     } else {
-      fill(termSel, ts.map(t => [t, termLabel(t)]), "Choose a term");
+      fill(termSel, ts.map(t => [t, termLabel(t)]), say("chooseTerm"));
     }
     const courses = tree(termSel.value);
     const courseSel = $("tf-course");
-    fill(courseSel, courses.map(c => [c.code, c.code + (c.title ? " " + c.title : "")]), "Choose a course");
+    fill(courseSel, courses.map(c => [c.code, c.code + (c.title ? " " + c.title : "")]), say("chooseCourse"));
     const course = courses.find(c => c.code === courseSel.value);
     const chapterSel = $("tf-chapter");
     fill(chapterSel, (course?.chapters || []).map(c => [String(c.index), c.label]), "All chapters");
     const chapter = course?.chapters.find(c => String(c.index) === chapterSel.value);
     const lessonSel = $("tf-lesson");
     fill(lessonSel, (chapter?.lessons || []).map(l =>
-      [l.section, (/^\d+\.\d+$/.test(l.section) && chapter.lessons.length > 1 ? l.section + " " : "") + l.title + " (" + l.count + ")" ]), "All lessons");
+      [l.section, page("lessonLabel", {
+        section: l.section,
+        title: l.title,
+        count: l.count,
+        showSection: /^\d+\.\d+$/.test(l.section) && chapter.lessons.length > 1,
+      })]), "All lessons");
     renderPickers(courses, course);
     const yearSel = $("tf-year");
-    fill(yearSel, years(termSel.value, courseSel.value).map(year => [year, year]), "All exam years");
+    fill(yearSel, years(termSel.value, courseSel.value).map(year => [year, year]), say("allYears"));
     renderList();
   }
 
@@ -447,7 +397,7 @@
       btn.textContent = "";
       return;
     }
-    btn.textContent = "Back to " + backTopic.section + (backTopic.title ? " " + backTopic.title : "");
+    btn.textContent = page("backTopic", { section: backTopic.section, title: backTopic.title || "" });
     btn.hidden = false;
   }
 
@@ -541,9 +491,9 @@
       pageSize = node.dataset.tfMode === "list" ? 20 : 1;
       archivePage = Math.floor(at / pageSize);
       for (const other of modes) other.setAttribute("aria-pressed", String(other === node));
-      const noun = pageSize === 1 ? "question" : "page";
-      $("tf-previous").textContent = "Previous " + noun;
-      $("tf-next").textContent = "Next " + noun;
+      const labels = page("mode", { pageSize });
+      $("tf-previous").textContent = labels.prev;
+      $("tf-next").textContent = labels.next;
       renderList();
     });
     document.addEventListener("planner:view", e => {

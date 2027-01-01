@@ -15,14 +15,18 @@ function loadPlots() {
     font: "", textAlign: "", fillStyle: "", strokeStyle: "", lineWidth: 1, globalAlpha: 1,
   };
   const document = {
-    createElement: tag => ({
-      tag, children: [], className: "", textContent: "",
-      clientWidth: 480, width: 0, height: 0,
-      setAttribute() {},
-      append(...kids) { this.children.push(...kids); },
-      getContext: () => ctx,
-      getBoundingClientRect: () => ({ left: 0, width: 480 }),
-    }),
+    createElement: tag => {
+      const node = {
+        tag, localName: tag, children: [], childNodes: [], className: "", textContent: "",
+        clientWidth: 480, width: 0, height: 0,
+        setAttribute() {}, removeAttribute() {},
+        append(...kids) { this.children.push(...kids); this.childNodes.push(...kids); },
+        getContext: () => ctx,
+        getBoundingClientRect: () => ({ left: 0, width: 480 }),
+      };
+      return node;
+    },
+    createTextNode: data => ({ nodeType: 3, data }),
     querySelectorAll: () => [],
     addEventListener() {},
   };
@@ -34,6 +38,7 @@ function loadPlots() {
     getComputedStyle: () => ({ color: "#111", getPropertyValue: () => "#ccc" }),
   };
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "scripts", "planner-view.js"), "utf8"), sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "scripts", "planner-plots.js"), "utf8"), sandbox);
   return { plots: sandbox.window.PlannerPlots, labels };
 }

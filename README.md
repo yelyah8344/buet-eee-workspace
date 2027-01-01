@@ -2,15 +2,15 @@
 
 A student-made project for BUET EEE students, independent of BUET and the EEE department.
 
-**Windows x64 · 1.0**
+**Windows x64 · 1.1**
 
 **Current course support is limited to L1-T1 through L3-T1.**
 
-[Download the Windows installer](https://github.com/yelyah8344/buet-eee-workspace/releases/latest/download/BUET-EEE-Workspace-1.0-x64-setup.exe)
+[Download the Windows installer](https://github.com/yelyah8344/buet-eee-workspace/releases/latest/download/BUET-EEE-Workspace-1.1-x64-setup.exe)
 
 Run the downloaded setup file, then open **BUET EEE Workspace** from the Start menu. The installer is unsigned.
 
-If you already have an earlier copy, download and run this installer yourself, because the old copy cannot offer it to you. If Windows asks, choose **Do not uninstall**. Your planner data stays on the PC.
+Version 1.0 offers this update by itself. If your copy does not offer it, download and run this installer yourself. If Windows asks, choose **Do not uninstall**. Your planner data stays on the PC.
 
 The app looks for a new version when it starts and while it is open. A new version has to be installed before you carry on; if you are offline, the app works as usual. You can also press **Settings → About → Check for updates**.
 

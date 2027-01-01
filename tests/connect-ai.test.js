@@ -15,29 +15,87 @@ function createFakeDom() {
   const docEvents = new Map();
   const makeNode = (tag = "div") => {
     let _id = "";
+    let _text = "";
     const el = {
       tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      parentNode: null,
       get id() { return _id; },
       set id(val) { _id = val; if (val) byId.set(val, el); },
-      className: "", textContent: "", value: "", href: "", target: "", rel: "",
+      get textContent() {
+        if (!el.children.length) return _text;
+        return (_text ? [_text] : []).concat(el.children.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent)).join("");
+      },
+      set textContent(val) { _text = String(val ?? ""); el.children = []; },
+      className: "", value: "", href: "", target: "", rel: "",
       type: "", name: "", htmlFor: "", hidden: false, disabled: false, open: false, checked: false,
       dataset: {}, attrs: {}, children: [], handlers: {}, style: {},
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
       classList: {
         set: new Set(),
         toggle(c, force) { if (force === undefined) { if (this.set.has(c)) this.set.delete(c); else this.set.add(c); } else if (force) this.set.add(c); else this.set.delete(c); },
         contains(c) { return this.set.has(c); },
       },
-      setAttribute(k, v) { this.attrs[k] = String(v); },
+      setAttribute(k, v) {
+        const s = String(v);
+        this.attrs[k] = s;
+        if (k === "id") this.id = s;
+        else if (k === "class") this.className = s;
+        else if (k === "href") this.href = s;
+        else if (k === "target") this.target = s;
+        else if (k === "rel") this.rel = s;
+        else if (k === "type") this.type = s;
+        else if (k === "name") this.name = s;
+        else if (k === "for") this.htmlFor = s;
+        else if (k === "disabled") this.disabled = true;
+        else if (k === "hidden") this.hidden = true;
+        else if (k === "required") this.required = true;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+        if (k === "id") this.id = "";
+        else if (k === "class") this.className = "";
+        else if (k === "disabled") this.disabled = false;
+        else if (k === "hidden") this.hidden = false;
+        else if (k === "required") this.required = false;
+      },
       getAttribute(k) { return this.attrs[k] ?? null; },
-      append(...items) { this.children.push(...items); },
-      prepend(...items) { this.children.unshift(...items); },
-      replaceChildren(...items) { this.children = items; },
+      append(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.push(...items);
+      },
+      prepend(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.unshift(...items);
+      },
+      replaceChildren(...items) { _text = ""; this.children = []; this.append(...items); },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
       addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); },
-      emit(type, ev = {}) { for (const fn of this.handlers[type] || []) fn(ev); },
+      emit(type, ev = {}) {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { type, target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur.handlers?.[event.type] || []) fn(event);
+        }
+      },
       showModal() { this.open = true; },
       close() { if (!this.open) return; this.open = false; this.emit("close"); },
       focus() { document.activeElement = this; this.focused = (this.focused || 0) + 1; },
-      remove() {},
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
       click() { this.emit("click", { preventDefault() {} }); },
       requestSubmit() { this.emit("submit", { preventDefault() {} }); },
       querySelectorAll(sel) { return findAll(this, sel); },
@@ -47,7 +105,7 @@ function createFakeDom() {
     return el;
   };
   function matches(el, sel) {
-    if (!el || typeof el === "string") return false;
+    if (!el || typeof el === "string" || el.nodeType === 3) return false;
     if (sel.startsWith("#")) return el.id === sel.slice(1);
     if (sel.startsWith(".")) return (el.className || "").split(/\s+/).includes(sel.slice(1));
     if (sel === 'input[type="radio"]') return el.tagName === "INPUT" && el.type === "radio";
@@ -55,15 +113,15 @@ function createFakeDom() {
   }
   function findAll(root, sel, out = []) {
     for (const child of root.children || []) {
-      if (typeof child === "string") continue;
+      if (typeof child === "string" || child.nodeType === 3) continue;
       if (matches(child, sel)) out.push(child);
       findAll(child, sel, out);
     }
     return out;
   }
-  const textOf = item => typeof item === "string" ? item : [item.textContent, ...(item.children || []).map(textOf)].join(" ");
+  const textOf = item => typeof item === "string" ? item : item.nodeType === 3 ? item.data : [item.textContent, ...(item.children || []).map(textOf)].join(" ");
   const findByText = (root, text) => {
-    if (!root || typeof root === "string") return null;
+    if (!root || typeof root === "string" || root.nodeType === 3) return null;
     if (root.textContent === text) return root;
     for (const c of root.children || []) { const hit = findByText(c, text); if (hit) return hit; }
     return null;
@@ -81,7 +139,26 @@ function createFakeDom() {
       return byId.get(id);
     },
     createElement: makeNode,
-    createTextNode: text => String(text),
+    createTextNode: text => {
+      const node = {
+        nodeType: 3, data: String(text), parentNode: null,
+        replaceWith(next) {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx < 0) return;
+          if (next && typeof next === "object") next.parentNode = this.parentNode;
+          this.parentNode.children[idx] = next;
+          this.parentNode = null;
+        },
+        remove() {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        },
+      };
+      return node;
+    },
     querySelector: () => null,
     querySelectorAll: () => [],
     addEventListener(type, fn) { (docEvents.get(type) || docEvents.set(type, []).get(type)).push(fn); },
@@ -129,9 +206,12 @@ function setupConnectAI({ web = false, signedIn = false, syncing = false, planne
     window, document: dom.document, location: { origin: "https://planner.test" },
     navigator: { clipboard: { writeText: async t => { copied.push(t); } } },
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    atob, TextEncoder, TextDecoder, WebAssembly,
     setTimeout, clearTimeout,
   };
-  vm.runInNewContext(readFileSync(join(ROOT, "scripts", "connect-ai.js"), "utf8"), ctx);
+  for (const file of ["planner-blood.js", "planner-view.js", "connect-ai.js"]) {
+    vm.runInNewContext(readFileSync(join(ROOT, "scripts", file), "utf8"), ctx);
+  }
   return { dom, window, invokes, copied, openedViews, setState: s => { pState = { ...pState, ...s }; }, setKeySaved: v => { keySaved = v; } };
 }
 
@@ -296,7 +376,7 @@ test("Learn turn() with no AI does not call learn_chat, opens ConnectAI, and onC
     ConnectAI: { open(opts) { openedCallbacks = opts; } },
   };
   const ctx = { window, document: dom.document, BSDStore: window.BSDStore, Option: function () { return dom.makeNode("option"); }, structuredClone, atob, TextEncoder, TextDecoder, WebAssembly, setTimeout, clearTimeout, Date };
-  for (const file of ["planner-blood.js", "learn-store.js", "learn.js"]) {
+  for (const file of ["planner-blood.js", "planner-view.js", "learn-store.js", "learn.js"]) {
     vm.runInNewContext(readFileSync(join(ROOT, "scripts", file), "utf8"), ctx, { filename: file });
   }
 
@@ -348,8 +428,8 @@ test("AssistantAsk opens Assistant, shows About with Remove, sends about only wi
       assistantContext: () => ({ today: "2026-12-28", localTime: "10:00", deadlines: [], classes: [{ course: "EEE 101", date: "2026-12-29", start: "09:00", end: "09:50" }] }),
     },
   };
-  const ctx = { window, document: dom.document, setTimeout, clearTimeout };
-  for (const file of ["assistant-nlu.js", "assistant.js"]) {
+  const ctx = { window, document: dom.document, atob, TextEncoder, TextDecoder, WebAssembly, setTimeout, clearTimeout };
+  for (const file of ["planner-blood.js", "planner-view.js", "assistant-nlu.js", "assistant.js"]) {
     vm.runInNewContext(readFileSync(join(ROOT, "scripts", file), "utf8"), ctx, { filename: file });
   }
   dom.document.dispatchEvent({ type: "planner:assistant-data", detail: {

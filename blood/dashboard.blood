@@ -1,0 +1,327 @@
+namespace planner
+
+// The Dashboard: the week board, the counts and the boxes.
+
+fn board_entry(title: str, detail: str, tag: str, class: str) -> str {
+    let copy = [worded("strong", "", title)].to_vec()
+    if !detail.is_empty() { copy.push(worded("small", "", detail)) }
+    let kids = [boxed("div", "dashboard-entry-copy", copy)].to_vec()
+    if !tag.is_empty() { kids.push(worded("span", "dashboard-tag", tag)) }
+    boxed("li", class, kids)
+}
+
+fn due_label(root: std.json.Value, date: str) -> str {
+    if date.is_empty() { "No due date" } else if date == read_text(root, "today") { "Today" } else { date_words(root, date, "label") }
+}
+
+fn exam_rows(root: std.json.Value) -> Vec<str> {
+    let today = read_text(root, "today")
+    let last = shift_local(today, 14)
+    let out = Vec.new<str>()
+    for e in value_list(root, "pending") {
+        let kind = match read_text(e, "type") { "ct" => "Class test", "lab" => "Lab assessment", "exam" => "Exam", _ => "" }
+        let date = read_text(e, "date")
+        if kind.is_empty() || date < today || date > last { continue }
+        out.push(board_entry(dotted([read_text(e, "course"), read_text(e, "title")].to_vec()),
+            dotted([due_label(root, date), read_text(e, "time"), read_text(e, "place")].to_vec()), kind, "dashboard-entry"))
+    }
+    out
+}
+
+fn work_rows(root: std.json.Value, refs: Vec<WorkRef>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for r in refs {
+        let item = value_list(root, r.list)[r.at].clone()
+        let date = read_text(item, "date")
+        let late = !date.is_empty() && date < read_text(root, "today")
+        out.push(board_entry(dotted([read_text(item, "course"), read_text(item, "title")].to_vec()),
+            dotted([r.kind.clone(), due_label(root, date), read_text(item, "time")].to_vec()),
+            if late { "Overdue" } else { "" }, if late { "dashboard-entry dashboard-overdue" } else { "dashboard-entry" }))
+    }
+    out
+}
+
+@derive(std.Json)
+struct CourseTopics { code: str, name: str, topics: u64, done: u64, review: u64 }
+
+// Topics done and to review, for the courses that have a topic list.
+fn topic_counts(root: std.json.Value) -> Vec<CourseTopics> {
+    let out = Vec.new<CourseTopics>()
+    for c in value_list(root, "progress") {
+        let statuses = value_list(c, "statuses")
+        if statuses.is_empty() { continue }
+        let row = CourseTopics { code: read_text(c, "code"), name: read_text(c, "name"), topics: statuses.len(), done: 0, review: 0 }
+        for s in statuses {
+            let word = s.as_str() ?? ""
+            if word == "ready" { row.done += 1 } else if word == "review" { row.review += 1 }
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn topic_rows(root: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    for c in topic_counts(root) {
+        let title = tree("button", [attr("type", "button"), attr("class", "dashboard-link"), attr("title", c.name), does("click", ["course", c.code.clone(), "topics"].to_vec())].to_vec(), [quoted(c.code)].to_vec())
+        let bar = tree("progress", [attr("max", "${c.topics}"), attr("value", "${c.done}"), attr("aria-label", "${c.code} topics done")].to_vec(), none_yet())
+        let words = "${c.done} of ${c.topics} topics${if c.review > 0 { ", ${c.review} to review" } else { "" }}"
+        out.push(boxed("li", "dashboard-progress-row", [title, bar, worded("small", "", words)].to_vec()))
+    }
+    out
+}
+
+fn count_box(value: str, label: str, view: str) -> str {
+    tree("button", [attr("type", "button"), attr("class", "count-box"), does("click", ["go", view.clone()].to_vec())].to_vec(),
+        [worded("span", "num", value), worded("span", "lbl", label)].to_vec())
+}
+
+fn recent_link(title: str, action: str, id: str) -> str { press("dashboard-link", title, [action.clone(), id.clone()].to_vec()) }
+
+fn dashboard_page(root: std.json.Value) -> str fails { std.json.Bad } {
+    let term = Vec.new<str>()
+    for r in value_list(root, "term") { term.push(board_entry(read_text(r, "title"), read_text(r, "detail"), read_text(r, "tag"), "dashboard-entry")) }
+    let (exams, topics) = (exam_rows(root), topic_rows(root))
+    let bytes = std.bytes.of_str(root.encode())
+    let work = work_rows(root, work_list(bytes.view_of())?)
+    let files = Vec.new<str>()
+    for f in value_list(root, "files") { files.push(tree("li", none_yet(), [recent_link(read_text(f, "title"), "file", read_text(f, "id"))].to_vec())) }
+    let codes = Set.new<str>()
+    for c in value_list(root, "courses") { let _ = codes.insert(read_text(c, "code")) }
+    let lessons = Vec.new<str>()
+    for s in value_list(root, "lessons") {
+        if lessons.len() == 4 || !codes.contains(read_text(s, "code")) { continue }
+        let tag = if read_text(s, "kind") == "practice" { "Practice" } else { "Lesson" }
+        lessons.push(boxed("li", "dashboard-entry", [recent_link(read_text(s, "title"), "lesson", read_text(s, "id")), worded("span", "dashboard-tag", tag)].to_vec()))
+    }
+    let notes = Vec.new<str>()
+    for n in value_list(root, "notebooks") {
+        if notes.len() == 4 { break }
+        let course = read_text(n, "course")
+        notes.push(boxed("li", "dashboard-entry", [recent_link(read_text(n, "title"), "note", read_text(n, "id")), worded("span", "dashboard-tag", if course.is_empty() { "General" } else { course })].to_vec()))
+    }
+    let counts = [count_box("${value_list(root, "courses").len()}", "Courses", "academics"),
+        count_box(number_words(amount_at(root, "credits")), "Credits on the term plan", "results")].to_vec()
+    let recent = !(files.is_empty() && lessons.is_empty() && notes.is_empty())
+    let shown = "\u{7b}\"term\":${!term.is_empty()},\"exams\":${!exams.is_empty()},\"work\":${!work.is_empty()},\"courses\":${!topics.is_empty()},\"recent\":$recent\u{7d}"
+    let parts = ["\"ov-counts\":${trees(counts)}", "\"ov-upcoming\":${trees(exams)}", "\"dashboard-work\":${trees(work)}", "\"dashboard-term\":${trees(term)}",
+        "\"dashboard-courses\":${trees(topics)}", "\"dashboard-files\":${trees(files)}", "\"dashboard-lessons\":${trees(lessons)}", "\"dashboard-notebooks\":${trees(notes)}"].to_vec()
+    "\u{7b}\"parts\":\u{7b}${std.text.join(parts, ",")}\u{7d},\"boxes\":$shown\u{7d}"
+}
+
+// A box shows only while it holds something. Below, a button to add each missing kind takes its place.
+fn add_buttons(root: std.json.Value) -> str {
+    let filled = value_at(root, "filled")
+    let hidden = Vec.new<bool>()
+    for f in value_list(root, "fills") {
+        let all = true
+        for name in spaced_words(f.as_str() ?? "") { all = all && true_flag(filled, name) }
+        hidden.push(all)
+    }
+    std.json.encode(hidden)
+}
+
+// The box an arrow key swaps with, among those that show.
+fn next_box(root: std.json.Value) -> str {
+    let shown = value_list(root, "shown")
+    let step = match read_text(root, "key") { "ArrowLeft" | "ArrowUp" => -1i64, "ArrowRight" | "ArrowDown" => 1, _ => 0 }
+    if step == 0 { return "" }
+    for i in 0..shown.len() {
+        if shown[i].as_str() == .Some(read_text(root, "id")) {
+            let at = i.to_i64() + step
+            return if at < 0 || at >= shown.len().to_i64() { "" } else { shown[at.to_u64()].as_str() ?? "" }
+        }
+    }
+    ""
+}
+
+// ── The week as a board: days one way, hours the other, each class a block ──
+
+fn px(x: f64) -> str { "${number_words(x)}px" }
+
+fn block_style(upright: bool, first: f64, day: u64, begin: i32, end: i32, mut m: [f64]) -> str {
+    week_block(upright, first, day.to_f64(), begin.to_f64(), end.to_f64(), mut m)
+    "--x:${px(m[5])};--y:${px(m[6])};--w:${px(m[7])};--h:${px(m[8])}"
+}
+
+fn hour_place(upright: bool, m: [f64], i: i64) -> str {
+    let at = px(m[if upright { 1 } else { 0 }] + i.to_f64() * m[3])
+    if upright { "left:0;top:$at" } else { "top:0;left:$at" }
+}
+
+fn course_named(root: std.json.Value, code: str) -> std.json.Value {
+    for c in value_list(root, "courses") { if read_text(c, "code") == code { return c.clone() } }
+    std.json.Value.Null
+}
+
+fn week_detail(root: std.json.Value, day: std.json.Value, id: str) -> str {
+    let date = read_text(day, "date")
+    let when = if date == read_text(root, "today") { "Today" } else { date_words(root, date, "long") }
+    let (title, words) = ("No classes on the board yet", "Add your routine from a screenshot and it appears here.")
+    let buttons = Vec.new<str>()
+    let classes = value_list(day, "classes")
+    let item = std.json.Value.Null
+    for c in classes { if !id.is_empty() && read_text(c, "id") == id { item = c.clone(); break } }
+    if is_record(item) {
+        let code = read_text(item, "course")
+        let course = course_named(root, code)
+        title = dotted([code.clone(), read_text(course, "name")].to_vec())
+        words = dotted([when, "${read_text(item, "start")}–${read_text(item, "end")}", read_text(item, "place"),
+            if true_flag(item, "moved") { "Moved" } else if true_flag(item, "extra") { "Extra class" } else { "" }].to_vec())
+        if is_record(course) { buttons.push(press("week-board-action", "Marks and attendance", ["course", code].to_vec())) }
+    } else if amount_at(root, "count") > 0.0 || true_flag(root, "routine") {
+        title = when
+        words = "No classes"
+        if !classes.is_empty() {
+            let last = ""
+            for c in classes { if read_text(c, "end") > last { last = read_text(c, "end") } }
+            words = "${classes.len()} ${if classes.len() == 1 { "class" } else { "classes" }}, ${read_text(classes[0], "start")} to $last"
+        }
+    }
+    buttons.push(press("week-board-action", if true_flag(root, "routine") { "Edit routine" } else { "Add routine" }, ["go", "routine"].to_vec()))
+    tree("div", [attr("class", "week-board-detail"), attr("aria-live", "polite")].to_vec(),
+        [boxed("div", "week-board-copy", [worded("strong", "", title), worded("span", "", words)].to_vec()), boxed("div", "week-board-actions", buttons)].to_vec())
+}
+
+// Pressing a class picks it, and pressing it again goes back to its day.
+fn picked_after(root: std.json.Value) -> (str, str) {
+    let (picked, pressed) = (value_at(root, "picked"), value_at(root, "pressed"))
+    if !is_record(pressed) { return (read_text(picked, "date"), read_text(picked, "id")) }
+    let (date, id) = (read_text(pressed, "date"), read_text(pressed, "id"))
+    if read_text(picked, "date") == date && read_text(picked, "id") == id { (date, "") } else { (date, id) }
+}
+
+fn week_page(root: std.json.Value) -> str {
+    let days = value_list(root, "days")
+    let (first, last, width) = (amount_at(root, "from"), amount_at(root, "to"), amount_at(root, "width"))
+    let (date, id) = picked_after(root)
+    let at: u64 = 0
+    for i in 0..days.len() { if read_text(days[i], "date") == date { at = i } }
+    if days.is_empty() { return "null" }
+    let chosen = read_text(days[at], "date")
+    let found = false
+    for c in value_list(days[at], "classes") { found = found || (!id.is_empty() && read_text(c, "id") == id) }
+    let m = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let upright = week_layout(width, days.len().to_f64(), last - first, mut m)
+    let kids = Vec.new<str>()
+    if width > 0.0 {
+        kids.push(tree("div", [attr("class", "week-board-floor"), attr("style", "left:${px(m[0])};top:${px(m[1])};--hour:${px(m[3])};--day:${px(m[2])}")].to_vec(), none_yet()))
+        for i in 0i64..(last - first).to_i64() {
+            let hour = first.to_i64() + i
+            kids.push(tree("span", [attr("class", "week-board-hour"), attr("style", hour_place(upright, m, i))].to_vec(), [quoted("${(hour + 11) % 12 + 1}")].to_vec()))
+        }
+        for i in 0..days.len() {
+            let day = read_text(days[i], "date")
+            let classes = value_list(days[i], "classes")
+            let long = date_words(root, day, "long")
+            let on = day == chosen
+            let along = i.to_f64() * m[2]
+            let style = if upright { "left:${px(m[0] + along)};top:0;width:${px(m[2])};height:30px" } else { "left:0;top:${px(m[1] + along)};width:${px(m[0])};height:${px(m[2])}" }
+            kids.push(tree("button", [attr("type", "button"), attr("class", "week-board-day${if on { " is-day" } else { "" }}"), attr("aria-pressed", "${on && !found}"),
+                attr("aria-label", "$long, ${classes.len()} classes"), attr("style", style), does("click", ["pick", day.clone(), ""].to_vec())].to_vec(), [quoted(date_words(root, day, "short"))].to_vec()))
+            for j in 0..classes.len() {
+                let c = classes[j]
+                let code = read_text(c, "course")
+                let theory = value_at(course_named(root, code), "theory")
+                let mine = on && found && read_text(c, "id") == id
+                let same = found && read_text(c, "id") == id
+                let class = "week-board-block${if theory.as_bool() == .Some(false) { " is-lab" } else { "" }}${if on { " is-day" } else { "" }}${if mine { " is-picked" } else { "" }}"
+                let label = Vec.new<str>()
+                for part in [code.clone(), long.clone(), "${read_text(c, "start")} to ${read_text(c, "end")}", read_text(c, "place")] { if !part.is_empty() { label.push(part.clone()) } }
+                kids.push(tree("button", [attr("type", "button"), attr("class", class), attr("aria-pressed", "${same && on}"), attr("aria-label", std.text.join(label, ", ")),
+                    attr("style", block_style(upright, first, i, clock_minutes(read_text(c, "start")), clock_minutes(read_text(c, "end")), mut m)),
+                    does("click", ["pick", day.clone(), read_text(c, "id"), "$j"].to_vec())].to_vec(), [worded("strong", "", code)].to_vec()))
+            }
+        }
+        let now = amount_at(root, "minute")
+        for i in 0..days.len() {
+            if read_text(days[i], "date") != read_text(root, "today") || !(now >= first * 60.0 && now < last * 60.0) { continue }
+            kids.push(tree("div", [attr("class", "week-board-now"), attr("style", block_style(upright, first, i, now.to_i32(), now.to_i32() + 2, mut m))].to_vec(), none_yet()))
+        }
+    }
+    let note = read_text(root, "note")
+    let grid = tree("div", [attr("class", if upright && width > 0.0 { "week-board-grid is-upright" } else { "week-board-grid" }), if width > 0.0 { attr("style", "height:${px(m[4])}") } else { "" }].to_vec(), kids)
+    let parts = [tree("p", [attr("class", "week-board-term"), flag("hidden", note.is_empty())].to_vec(), [quoted(note)].to_vec()),
+        tree("div", [attr("class", "week-board-scene"), attr("role", "group"), attr("aria-label", "This week's classes")].to_vec(), [grid].to_vec()),
+        week_detail(root, days[at], if found { id.clone() } else { "" })].to_vec()
+    "\u{7b}\"view\":${trees(parts)},\"picked\":\u{7b}${attr("date", chosen)},${attr("id", id)}\u{7d}\u{7d}"
+}
+
+fn next_line(root: std.json.Value) -> str {
+    let next = value_at(root, "next")
+    if !is_record(next) { return "No upcoming classes" }
+    let place = read_text(next, "place")
+    "${read_text(next, "course")} · ${due_label(root, read_text(next, "date"))} at ${read_text(next, "start")}${if place.is_empty() { "" } else { " · $place" }}"
+}
+
+fn screen_answer(input: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse_bytes(input)?
+    match read_text(root, "op") {
+        "words" => quoted(page_words(root)),
+        "syncPlan" => quoted(sync_plan(root)),
+        "fixed" => fixed_list(read_text(root, "name")),
+        "tuitionMessage" => quoted(tui_message(root)),
+        "tuitions" => tui_page(root),
+        "cgWords" => quoted(cg_words(root)),
+        "cgpa" => cg_page(root),
+        "cgResults" => cg_results(root),
+        "cgOrder" => std.json.encode(cg_order(read_text(root, "sem"), value_list(root, "courses"))),
+        "cgImport" => cg_import(root),
+        "sessional" => sess_page(root),
+        "sessLabels" => sess_labels(),
+        "sessReply" => quoted(sess_reply(root)),
+        "termCalendar" => tc_page(root),
+        "tcSubmit" => tc_submit(root),
+        "tcSaveError" => quoted("The dates could not be saved."),
+        "examPrep" => ep_page(root),
+        "app" => app_page(root),
+        "plannerTools" => pt_page(root),
+        "routineScan" => rs_page(root),
+        "accountSync" => acs_page(root),
+        "academicLibrary" => alib_page(root),
+        "engineeringResult" => er_result(root),
+        "engineering" => eng_page(root),
+        "numlab" => nl_page(root),
+        "labLatex" => ll_page(root),
+        "notebooks" => nb_page(root),
+        "study" => sty_page(root),
+        "revisionCards" => rc_page(root),
+        "connectAI" => cai_page(root),
+        "assistant" => ast_page(root),
+        "laboratory" => labscr_page(root),
+        "commandPalette" => cp_page(root),
+        "welcomeTour" => wt_page(root),
+        "termFinalPractice" => tfp_page(root),
+        "ctArchive" => cta_page(root),
+        "learn" => lrn_page(root),
+        "programming" => prg_page(root),
+        "labTools" => lbt_page(root),
+        "connector" => con_page(root),
+        "handbook" => hbr_page(root),
+        "academics" => acad_page(root),
+        "academicDrive" => adrv_page(root),
+        "keepData" => kp_page(root),
+        "circuitLabGate" => clg_page(root),
+        "studyAI" => sai_page(root),
+        "plannerPlots" => plt_page(root),
+        "canvas" => pl_canvas(root),
+        "dashboardExtra" => dshe_page(root),
+        "plannerMotion" => mot_page(root),
+        "placeBar" => plc_bar(root),
+        "dictation" => dic_page(root),
+        "calendarSync" => cs_page(root),
+        "dashboard" => dashboard_page(root)?,
+        "topics" => std.json.encode(topic_counts(root)),
+        "week" => week_page(root),
+        "addButtons" => add_buttons(root),
+        "nextBox" => quoted(next_box(root)),
+        "nextClass" => quoted(next_line(root)),
+        _ => "null"
+    }
+}
+
+@export("screen_tool")
+pub fn screen_tool(input: [u8], mut output: [u8]) -> u32 {
+    let result = screen_answer(input) catch { _ => "null" }
+    write_json(result, mut output)
+}

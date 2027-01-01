@@ -1,0 +1,106 @@
+namespace planner
+
+fn sess_labels() -> str {
+    let kinds = none_yet()
+    for k in ["report","quiz","viva","project"] { kinds.push(attr(k, work_label(k))) }
+    "\u{7b}\"kinds\":\u{7b}${std.text.join(kinds, ",")}\u{7d},\"statuses\":\u{7b}\"present\":\"Present\",\"late\":\"Late\",\"absent\":\"Absent\",\"excused\":\"Excused\"\u{7d}\u{7d}"
+}
+
+fn sess_summary(sum: std.json.Value, minimum: f64) -> str {
+    let .Some(raw) = value_at(sum, "pct").as_f64() else {
+        return if amount_at(sum, "recorded") > 0.0 { "Only excused classes so far" } else { "No classes marked yet" }
+    }
+    let pct = number_words(rounded(raw * 10.0).to_f64() / 10.0)
+    let line = "${amount_at(sum, "attended").to_i64()}/${amount_at(sum, "held").to_i64()} attended ($pct%) · est. ${amount_at(sum, "marks").to_i64()}/10 participation"
+    if read_text(sum, "level") == "risk" { line.push(" · below ${number_words(minimum)}%") }
+    else { line.push(" · can miss ${amount_at(sum, "canMiss").to_i64()} more") }
+    if amount_at(sum, "excused") > 0.0 { line.push(" · ${amount_at(sum, "excused").to_i64()} excused") }
+    line
+}
+
+fn sess_remove(action: str, id: str) -> str {
+    tree("button", [attr("type", "button"), attr("class", "assess-asgn-del"), attr("title", "Remove"),
+        does("click", [action.clone(), id.clone()].to_vec())].to_vec(), [quoted("×")].to_vec())
+}
+
+fn sess_field(kind: str, value: str, attrs: Vec<str>, action: str, id: str) -> str {
+    let props = [attr("type", kind), attr("value", value)].to_vec()
+    for a in attrs { props.push(a.clone()) }
+    if !action.is_empty() { props.push(does("change", [action.clone(), id.clone()].to_vec())) }
+    tree("input", props, none_yet())
+}
+
+fn sess_value(item: std.json.Value, key: str) -> str {
+    let v = value_at(item, key)
+    if v.as_f64() is .Some(x) { return number_words(x) }
+    v.as_str() ?? ""
+}
+
+fn sess_row(item: std.json.Value) -> str {
+    let (id, title) = (read_text(item, "id"), read_text(item, "title"))
+    let done = true_flag(item, "done")
+    let head = boxed("div", "sess-work-head", [
+        sess_field("checkbox", "", [flag("checked", done), attr("title", "Mark done")].to_vec(), "meta", id),
+        worded("span", "sess-kind", work_label(read_text(item, "kind"))),
+        sess_field("text", title, [attr("aria-label", "Lab work title")].to_vec(), "meta", id), sess_remove("remove", id)].to_vec())
+    let scores = boxed("div", "assess-marks-pair", [
+        sess_field("number", sess_value(item, "earned"), [attr("step", "any"), attr("min", "0"), attr("placeholder", "Score"), attr("aria-label", "$title score")].to_vec(), "score", id),
+        tree("span", none_yet(), [quoted("/")].to_vec()),
+        sess_field("number", sess_value(item, "total"), [attr("step", "any"), attr("min", "0.01"), attr("placeholder", "10"), attr("aria-label", "$title out of")].to_vec(), "score", id)].to_vec())
+    let detail = boxed("div", "sess-work-detail", [sess_field("date", read_text(item, "date"), [attr("title", "$title date")].to_vec(), "meta", id), scores].to_vec())
+    tree("div", [attr("class", if done { "sess-work-row is-done" } else { "sess-work-row" }), attr("data-slot", read_text(item, "key"))].to_vec(), [head, detail].to_vec())
+}
+
+fn sess_page(root: std.json.Value) -> str {
+    let (sum, history) = (value_at(root, "sum"), value_list(root, "history"))
+    let (day, statuses) = (read_text(root, "day"), value_at(root, "statuses"))
+    let kids = [worded("div", "assess-asgn-heading", "Attendance"),
+        tree("div", [attr("class", "sess-att-summary sess-${read_text(sum, "level")}"),
+            attr("title", "Estimate only. 60% minimum and the 10-mark bands are guesses; check your course outline.")].to_vec(),
+            [quoted(sess_summary(sum, amount_at(root, "minimum")))].to_vec())].to_vec()
+    let buttons = [sess_field("date", day, [attr("title", "Class date")].to_vec(), "day", "")].to_vec()
+    let marked = ""
+    for entry in history { if read_text(entry, "date") == day { marked = read_text(entry, "status"); break } }
+    for status in ["present","late","absent","excused"] {
+        let on = status == marked
+        buttons.push(tree("button", [attr("type", "button"), attr("class", if on { "sess-att-btn is-on" } else { "sess-att-btn" }),
+            attr("aria-pressed", "$on"), does("click", ["mark", status.clone()].to_vec())].to_vec(), [quoted(read_text(statuses, status))].to_vec()))
+    }
+    kids.push(boxed("div", "sess-att-row", buttons))
+    if !history.is_empty() {
+        let rows = [tree("summary", none_yet(), [quoted("Marked classes (${history.len()})")].to_vec())].to_vec()
+        for i in 0..history.len() {
+            let e = history[history.len() - 1 - i].clone()
+            let date = read_text(e, "date")
+            rows.push(boxed("div", "sess-history-row", [tree("span", none_yet(), [quoted("$date · ${read_text(statuses, read_text(e, "status"))}")].to_vec()), sess_remove("unmark", date)].to_vec()))
+        }
+        kids.push(boxed("details", "sess-history", rows))
+    }
+    if true_flag(root, "sessional") {
+        kids.push(worded("div", "assess-asgn-heading", "Lab work"))
+        for item in value_list(root, "work") { kids.push(sess_row(item)) }
+        let options = none_yet()
+        for k in ["report","quiz","viva","project"] { options.push(tree("option", [attr("value", k)].to_vec(), [quoted(work_label(k))].to_vec())) }
+        let draft = value_at(root, "draft")
+        let kind = value_at(draft, "kind").as_str() ?? "report"
+        kids.push(boxed("div", "assess-asgn-add sess-add", [
+            tree("select", [attr("title", "Kind"), attr("value", kind)].to_vec(), options),
+            sess_field("text", read_text(draft, "title"), [attr("placeholder", "Title (optional)")].to_vec(), "", ""),
+            sess_field("date", read_text(draft, "date"), [attr("title", "Due or held on")].to_vec(), "", ""),
+            tree("button", [attr("type", "button"), does("click", ["add"].to_vec())].to_vec(), [quoted("+ Lab work")].to_vec())].to_vec()))
+    }
+    boxed("div", "assess-asgn-wrap sess-wrap", kids)
+}
+
+fn sess_reply(root: std.json.Value) -> str {
+    let code = read_text(root, "code")
+    match read_text(root, "action") {
+        "save" => "Could not save sessional changes.",
+        "mark" => if true_flag(root, "ok") { "$code ${read_text(root, "day")}: ${read_text(root, "status")}." } else { "Pick a valid class date first." },
+        "add" => if true_flag(root, "ok") { "Added ${read_text(root, "title")} for $code." } else { "Could not add lab work; check the date." },
+        "date" => "Invalid date.",
+        "score" => "Invalid mark: score must be between 0 and total.",
+        "total" => if !read_text(root, "earned").is_empty() && read_text(root, "total").is_empty() { "10" } else { read_text(root, "total") },
+        _ => ""
+    }
+}

@@ -12,32 +12,119 @@ const { PlannerBlood } = boot({ scripts: ["planner-blood.js"] }).window;
 
 function assistant({ web = false } = {}) {
   const elements = new Map();
-  const node = () => {
+  const node = (tag = "div") => {
     let _id = "";
+    let _text = "";
     return {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      parentNode: null,
       get id() { return _id; },
       set id(val) { _id = val; if (val) elements.set(val, this); },
-      value: "", textContent: "", hidden: false, disabled: false, open: false, checked: false, handlers: {}, children: [], attrs: {},
+      get textContent() {
+        if (!this.children.length) return _text;
+        return (_text ? [_text] : []).concat(this.children.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent)).join("");
+      },
+      set textContent(val) { _text = String(val ?? ""); this.children = []; },
+      value: "", hidden: false, disabled: false, open: false, checked: false, handlers: {}, children: [], attrs: {},
+      className: "", dataset: {}, style: {},
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
       classList: { toggle() {} },
-      setAttribute(k, v) { this.attrs[k] = v; },
-      append(...items) { this.children.push(...items); },
-      replaceChildren(...items) { this.children = items; },
+      setAttribute(k, v) {
+        const s = String(v);
+        this.attrs[k] = s;
+        if (k === "id") this.id = s;
+        else if (k === "class") this.className = s;
+        else if (k === "disabled") this.disabled = true;
+        else if (k === "hidden") this.hidden = true;
+        else if (k === "required") this.required = true;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+        if (k === "id") this.id = "";
+        else if (k === "class") this.className = "";
+        else if (k === "disabled") this.disabled = false;
+        else if (k === "hidden") this.hidden = false;
+        else if (k === "required") this.required = false;
+      },
+      append(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.push(...items);
+      },
+      prepend(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.unshift(...items);
+      },
+      replaceChildren(...items) { _text = ""; this.children = []; this.append(...items); },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
       addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); },
-      emit(type, ev = {}) { for (const fn of this.handlers[type] || []) fn(ev); },
+      emit(type, ev = {}) {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { type, target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur.handlers?.[event.type] || []) fn(event);
+        }
+      },
+      querySelector(sel) {
+        const walk = root => {
+          for (const c of root.children || []) {
+            if (!c || typeof c === "string" || c.nodeType === 3) continue;
+            if (sel === "li" ? c.localName === "li" : sel === "a" ? c.localName === "a" : sel === '[role="status"]' ? c.attrs.role === "status" : false) return c;
+            const hit = walk(c);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return walk(this);
+      },
       showModal() { this.open = true; },
       close() { this.open = false; this.emit("close"); },
-      focus() {}, remove() {}, click() { this.emit("click", { preventDefault() {} }); },
+      focus() {},
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      click() { this.emit("click", { preventDefault() {} }); },
       requestSubmit() { this.emit("submit", { preventDefault() {} }); },
     };
   };
+  const makeText = text => ({
+    nodeType: 3, data: String(text), parentNode: null,
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx < 0) return;
+      if (next && typeof next === "object") next.parentNode = this.parentNode;
+      this.parentNode.children[idx] = next;
+      this.parentNode = null;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
+  });
   const document = {
     events: {},
     activeElement: null,
-    body: node(),
+    body: node("body"),
     contains: () => true,
-    getElementById(id) { if (!elements.has(id)) { const el = node(); el.id = id; } return elements.get(id); },
+    getElementById(id) { if (!elements.has(id)) { const el = node(id === "connect-ai" ? "dialog" : "div"); el.id = id; } return elements.get(id); },
     addEventListener(type, fn) { this.events[type] = fn; },
     createElement: node,
+    createTextNode: makeText,
   };
   const get = id => document.getElementById("assistant-" + id);
   const state = { tutor: null, reply: "A study answer.", shared: null, invokes: [], calls: [], posts: [], writes: [], undone: 0 };
@@ -72,15 +159,15 @@ function assistant({ web = false } = {}) {
         classes: [{ course: "EEE 205", date: "2026-12-26", start: "10:00", end: "10:50" }] }),
     },
   };
-  const context = { window, document, AbortController, location: { origin: "https://planner.test" }, setTimeout, clearTimeout };
-  for (const file of ["assistant-nlu.js", "assistant-tuition.js", "assistant.js", "study-ai.js", "connect-ai.js"]) vm.runInNewContext(readFileSync(join(ROOT, "scripts", file), "utf8"), context);
+  const context = { window, document, AbortController, location: { origin: "https://planner.test" }, atob, TextEncoder, TextDecoder, WebAssembly, setTimeout, clearTimeout };
+  for (const file of ["planner-blood.js", "planner-view.js", "assistant-nlu.js", "assistant-tuition.js", "assistant.js", "study-ai.js", "connect-ai.js"]) vm.runInNewContext(readFileSync(join(ROOT, "scripts", file), "utf8"), context);
   document.events["planner:assistant-data"]({ detail: {
     snapshot: () => ({ sem: "L2T2", courses: [{ code: "EEE 205", name: "Energy Conversion" }] }),
     apply(sem, actions) { state.writes.push(actions[0]); return { receipt: [state.receipt || "Saved"], undo: () => { state.undone++; } }; },
   } });
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  const text = item => typeof item === "string" ? item : [item.textContent, ...(item.children || []).map(text)].join(" ");
-  const find = (item, label) => item.textContent === label ? item : (item.children || []).map(child => find(child, label)).find(Boolean);
+  const text = item => typeof item === "string" ? item : item.nodeType === 3 ? item.data : [item.textContent, ...(item.children || []).map(text)].join(" ");
+  const find = (item, label) => (!item || typeof item === "string" || item.nodeType === 3) ? null : item.textContent === label ? item : (item.children || []).map(child => find(child, label)).find(Boolean);
   return {
     state, get, tick, document, window, log: () => text(get("transcript")),
     async ask(question) { get("prompt").value = question; get("form").requestSubmit(); await tick(); await tick(); },

@@ -54,6 +54,19 @@
 :root:root :is(#view-overview, #view-routine, #view-assessments, #view-results, #view-tuitions, #view-academics, #view-laboratory, #view-practice, #view-study, #view-notebooks, #view-assistant, #view-settings) :is(.planner-button, button[type=submit], .sess-att-btn):active:not(:disabled) { transform: translateY(2px) scale(.985); transition-duration: .06s; }
 .ui-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
+/* ── Back, Forward and the path, above every page ─────────── */
+#place-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
+:root:root .place-move { display: grid; place-items: center; flex: none; width: 40px; height: 36px; padding: 0; border: 0; border-radius: 2px; background: var(--c-surface); color: var(--c-ink); cursor: pointer; }
+:root:root .place-move:hover:not(:disabled) { background: var(--c-inner); }
+:root:root .place-move:disabled { opacity: .4; cursor: default; }
+#place-bar ol { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; margin: 0 0 0 8px; padding: 0; list-style: none; font-size: 1rem; color: var(--c-ink); }
+#place-bar li + li::before { content: "/"; margin: 0 8px; font-weight: 400; color: var(--c-muted); }
+#place-bar li[aria-current] { font-weight: 700; }
+:root:root .place-link { min-height: 36px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+:root:root .place-link:hover { color: var(--c-link); }
+@media (max-width: 700px) { :root:root :is(.place-move, .place-link) { min-height: 44px; } :root:root .place-move { width: 44px; } #place-bar ol { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; } }
+@media print { #place-bar { display: none; } }
+
 /* These were set in the old display face, which had one weight. */
 :root:root :is(.wt-tip h3, .wt-card h2, .hbr-title) { font-weight: 700; }
 
@@ -117,17 +130,15 @@
 :root:root .week-board-day:is(:hover, .is-day) { color: var(--c-ink); }
 :root:root .week-board-day.is-day { font-weight: 700; }
 :root:root .week-board-block {
-  --hue: var(--c-red); --face: color-mix(in oklab, var(--hue) 26%, var(--c-surface));
+  --face: var(--c-surface);
   left: calc(var(--x) + 2px); top: calc(var(--y) + 2px); width: calc(var(--w) - 4px); height: calc(var(--h) - 4px); padding: 4px 4px; min-width: 0; min-height: 0;
   display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 1px; text-align: left;
   color: var(--c-ink); background: var(--face); border-radius: 2px; transform: none; transition: background-color .2s;
 }
-:root:root .week-board-block.is-lab { --hue: oklch(.5 .1 236); }
+:root:root .week-board-block.is-lab { --face: var(--c-olive-deep); color: var(--c-on-red); }
 :root:root .week-board-block strong { overflow-wrap: normal; font-size: .8rem; line-height: 1.15; font-weight: 700; }
 :root:root .is-upright .week-board-block { padding: 0 6px; }
-:root:root .week-board-block.is-day { --face: var(--hue); color: #fff; }
-:root:root .week-board-block:is(:hover, :focus-visible) { --face: color-mix(in oklab, var(--hue) 88%, #000); color: #fff; }
-:root:root .week-board-block.is-picked { --face: var(--hue); color: #fff; box-shadow: 0 0 0 2px var(--c-ink); }
+:root:root .week-board-block:is(:hover, :focus-visible, .is-picked, .is-open) { box-shadow: 0 0 0 2px var(--c-ink); }
 .week-board-now { left: var(--x); top: var(--y); width: 2px; height: var(--h); background: var(--c-ink); pointer-events: none; }
 .is-upright .week-board-now { width: var(--w); height: 2px; }
 :root:root .week-board-action { min-height: 40px; padding: 0 14px; border-radius: 2px; background: var(--c-inner); color: var(--c-ink); font-size: .88rem; font-weight: 650; }
@@ -721,7 +732,7 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 :root:root:root :is(#view-routine, #view-assistant, #view-settings) :is(.card, .card:hover) { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) :is(.cgpa-hint, .scan-hint, .empty-msg, .scan-status, .assistant-status, .assistant-disclosure, summary, p) { font-size: 1rem; line-height: 1.5; }
 :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) :is(input:not([type=checkbox]), select, textarea) { font-size: 1rem; }
-:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings, #routine-add, #tuition-dialog) :is(button:not(.tt-slot, .tt-day-add, .tt-entry-open, .tt-block-del, .cal-day), .settings-index a) { min-height: 46px; padding: 0 18px; border: 0; border-radius: 2px; font: 650 1rem var(--font-body); }
+:root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings, #routine-add, #tuition-dialog) :is(button:not(.tt-slot, .tt-day-add, .tt-block, .cal-day), .settings-index a) { min-height: 46px; padding: 0 18px; border: 0; border-radius: 2px; font: 650 1rem var(--font-body); }
 :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) summary { min-height: 44px; display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--c-ink); cursor: pointer; }
 :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) summary::before { content: "+"; font-size: 1.4rem; line-height: 1; width: .7em; }
 :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) details[open] > summary::before { content: "\2212"; }
@@ -737,9 +748,27 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 :root:root :is(#routine-add-error, #tuition-error) { color: var(--c-bad); }
 
 /* ── Weekly routine ───────────────────────────────────────── */
+.routine-tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--c-line); margin-bottom: 14px; }
+:root:root #view-routine .routine-tabs button { padding: 0; min-height: 38px; background: none; color: var(--c-ink); }
+:root:root #view-routine .routine-tabs [aria-selected=true] { box-shadow: inset 0 -3px var(--c-red); }
+:root:root #routine-add .routine-frequency { grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; padding: 0; }
+:root:root #routine-add .routine-frequency legend { margin: 0 0 8px; font: 500 1rem var(--font-body); }
+.routine-frequency label { position: relative; }
+:root:root #routine-add .routine-frequency input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+:root:root #routine-add .routine-frequency span { display: grid; place-items: center; min-height: 46px; margin: 0; background: var(--c-inner); color: var(--c-ink); font-weight: 700; }
+:root:root #routine-add .routine-frequency :checked + span { background: var(--c-mark); color: var(--c-on-mark); }
+.routine-frequency :focus-visible + span { outline: 2px solid var(--c-ink); outline-offset: 2px; }
+:is(#routine-add, #routine-occurrence, #term-calendar) :is(form, label, select, input) { min-width: 0; max-width: 100%; }
+#routine-panel { position: fixed; inset: auto; width: min(300px, 100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; margin: 0; padding: 14px; border: 1px solid var(--c-ink); background: var(--c-surface); color: var(--c-ink); font: 1rem var(--font-body); overflow-wrap: anywhere; }
+#routine-panel h3 { font: 700 1.1rem var(--font-body); }
+#routine-panel p { margin: 8px 0 14px; }
+:root:root #routine-actions button { display: block; width: 100%; min-height: 42px; text-align: left; padding: 2px 0; border: 0; border-top: 1px solid var(--c-line); background: none; color: inherit; font: 1rem var(--font-body); cursor: pointer; }
+#routine-actions small { display: block; font-size: .85rem; }
+#routine-actions .class-delete strong { color: var(--c-bad); }
+:root:root #routine-actions button:is(:hover, :focus-visible) { background: var(--c-inner); }
 .routine-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 :root:root .routine-bar #routine-week { margin: 0 12px 0 8px; font: 700 1.2rem var(--font-body); }
-.routine-bar #routine-add-open { margin-left: auto; }
+.routine-bar #routine-picture, .routine-bar #routine-picture[hidden] + button { margin-left: auto; }
 :root:root #routine-grid { container-type: inline-size; position: relative; border-radius: 0; }
 :root:root #routine-grid.is-turning { overflow: hidden; }
 :root:root .timetable-grid { min-width: calc(108px + var(--hours) * 98px); font-size: 1rem; background: var(--c-bg); border-collapse: separate; border-spacing: 0; }
@@ -753,21 +782,17 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 :root:root .tt-empty { height: 60px; }
 :root:root .tt-slot { display: block; width: 100%; height: 100%; min-height: 54px; border: 0; border-radius: 2px; background: none; color: transparent; font: 500 1.6rem/1 var(--font-body); cursor: pointer; transition: background-color .15s, color .15s; }
 :root:root .tt-slot:is(:hover, :focus-visible) { background: var(--fill); color: var(--c-ink); }
-:root:root:root .tt-block { display: flex; flex-direction: column; align-items: flex-start; min-height: 54px; margin: 0; padding: 5px 6px 5px 9px; border: 0; border-radius: 2px; background: var(--c-surface); color: var(--c-ink); font-size: 1rem; line-height: 1.2; box-shadow: none; }
+:root:root:root .tt-block { width: 100%; text-align: left; font-family: var(--font-body); display: flex; flex-direction: column; align-items: flex-start; min-height: 54px; margin: 0; padding: 5px 6px 5px 9px; border: 0; border-radius: 2px; background: var(--c-surface); color: var(--c-ink); font-size: 1rem; line-height: 1.2; box-shadow: none; }
 :root:root:root .tt-block.is-lab { background: var(--c-olive-deep); color: var(--c-on-red); }
 :root:root:root .tt-block.is-next { background: var(--c-red); color: var(--c-on-red); }
 :root:root:root .tt-block.is-overlap { outline: 3px solid var(--c-warn); outline-offset: -3px; }
 :root:root:root .tt-block.is-extra:not(.is-overlap) { outline: 0; }
 :root:root .tt-block + .tt-block { margin-top: 4px; }
 :root:root .tt-block:hover { transform: none; box-shadow: none; }
-:root:root .tt-block .tt-entry-open { font-size: 1rem; font-weight: 700; white-space: nowrap; }
-:root:root .tt-block :focus-visible { outline-color: currentColor; outline-offset: 2px; }
+:root:root .tt-block strong { font-size: 1rem; font-weight: 700; white-space: nowrap; }
+:root:root .tt-block:is(:focus-visible, .is-open) { outline: 2px solid var(--c-ink); outline-offset: 0; }
 :root:root .tt-extra-pill { margin: 0; padding: 0; background: none; color: inherit; font: 650 1rem/1.25 var(--font-body); }
-.tt-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
-:root:root .tt-block-del { top: auto; bottom: 3px; right: 3px; width: 28px; height: 28px; border-radius: 2px; font-size: 1.2rem; background: inherit; opacity: 0; }
-:root:root .tt-block:hover .tt-block-del, :root:root .tt-block-del:focus-visible { opacity: 1; background: inherit; }
-@media (hover: none) { :root:root .tt-block-del { opacity: 1; } }
-
+.tt-time { font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @keyframes week-out { to { opacity: 0; } }
 @keyframes week-in { from { opacity: 0; } }
 .timetable-grid.is-old { position: absolute; inset: 0 auto auto 0; z-index: 1; }
@@ -798,12 +823,11 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
   :root:root .timetable-grid td { display: block; border: 0; padding: 3px 0; }
   :root:root .tt-day-add { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0; font-size: 1.3rem; font-weight: 700; }
   :root:root .tt-day-add::after { content: "+"; width: 44px; font-size: 1.7rem; font-weight: 500; text-align: center; }
-  :root:root:root .tt-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 60px; padding: 8px 52px 8px 12px; }
-  .tt-time { grid-column: 1; grid-row: 1; }
-  :root:root .tt-block .tt-entry-open { grid-column: 2; grid-row: 1; min-height: 44px; }
-  .tt-place { grid-column: 2 / -1; grid-row: 2; margin-top: -10px; padding-bottom: 4px; }
-  :root:root .tt-extra-pill { grid-column: 3; grid-row: 1; }
-  :root:root .tt-block-del { top: 50%; bottom: auto; right: 4px; width: 44px; height: 44px; margin-top: -22px; font-size: 1.5rem; opacity: 1; }
+  :root:root:root .tt-block { display: grid; grid-template-columns: 7.2em minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 60px; padding: 8px 12px; }
+  .tt-time { font-size: 1rem; grid-column: 1; grid-row: 1; }
+  :root:root .tt-block strong { grid-column: 2; grid-row: 1; white-space: normal; }
+  .tt-place { grid-column: 2 / -1; padding-bottom: 4px; }
+  :root:root .tt-extra-pill { grid-column: 3; }
 }
 
 /* ── Tuitions ─────────────────────────────────────────────── */
@@ -935,7 +959,7 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 }
 @media (max-width: 700px) {
   :root:root :is(#view-routine, #view-tuitions, #view-assistant, #view-settings) .view-title { margin: 10px 0 14px; }
-  .routine-bar #routine-add-open { margin-left: 0; }
+  .routine-bar #routine-picture, .routine-bar #routine-picture[hidden] + button { margin-left: 0; }
   :root:root .routine-bar #routine-week { order: -1; flex: 1 0 100%; margin: 0; }
   .timetable-grid:is(.is-turning-out, .is-turning-in) { transform-origin: 0 200px; }
   :root:root .scan-dropzone { grid-template-columns: minmax(0, 1fr); padding: 18px; }
@@ -1735,15 +1759,24 @@ main:has(.dashboard-grid > .is-dragging) { overflow-x: clip; }
 :root:root #term-calendar h3 { font: 700 1.5rem/1.1 var(--font-body); }
 :root:root #term-calendar :is(p, output, legend, label span, input) { font-size: 1rem; }
 :root:root #term-calendar :is(button, input) { min-height: 44px; }
-:root:root #term-calendar summary { padding: 10px 0; }
-:root:root #term-calendar > button { margin-top: 12px; }
-#term-calendar legend { margin-bottom: 4px; font-weight: 700; }
 :root:root #term-calendar label { max-width: none; }
 #term-calendar output:empty { display: none; }
 #term-calendar .term-error { color: var(--c-bad); }
-.term-dates { list-style: none; margin: 12px 0; padding: 0; }
-.term-dates li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 8px 0; border-bottom: 1px solid var(--c-line); }
-#term-calendar form { margin-top: 8px; }
+.term-dates { list-style: none; margin: 14px 0 16px; padding: 0; border-top: 1px solid var(--c-line); }
+.term-dates li { display: grid; grid-template-columns: 34% 1fr auto; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--c-line); }
+.term-dates b { margin-left: 14px; color: var(--c-link); }
+:root:root #view-routine .term-dates button { min-height: 38px; }
+#term-calendar form { margin-top: 12px; }
+#cal-google-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+#cal-google-status:empty { display: none; }
+@media (max-width: 680px) {
+  .term-dates li { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+  .term-dates button { grid-area: 1 / 2 / 3; }
+  .term-dates b { display: block; margin: 0; }
+  :root:root #view-routine .term-dates button { min-height: 44px; }
+  :root:root #view-routine .routine-bar button { padding: 0 12px; }
+  :root:root :is(#routine-add, #routine-occurrence, #term-calendar) { padding: 16px; }
+}
 
 /* MATH 259 matrix results and row-operation viewer */
 [data-engineering-panel="matrix"] .engineering-result { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }

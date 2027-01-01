@@ -388,8 +388,11 @@ fn divider_pairs(params: std.json.Value) -> Divider fails { ExportProblem } {
 
 fn utility_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    match read_text(root, "op") {
+    er_utility_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_utility_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
+    match op {
         "unitNames" => std.json.encode(unit_names(params)?),
         "convertUnit" => std.json.encode(convert_unit(params)?),
         "searchConstants" => std.json.encode(search_constants(params)?),

@@ -1,0 +1,299 @@
+namespace planner
+
+// Welcome card, Help section splash cards, spotlight coach steps, and Help button.
+
+fn wt_rich(s: str) -> Vec<str> {
+    let out = none_yet()
+    let rest = s.clone()
+    loop {
+        let .Some(open_at) = text_place(rest, "<b>", 0) else {
+            if !rest.is_empty() { out.push(quoted(rest)) }
+            break
+        }
+        if open_at > 0 { out.push(quoted(rest[0..open_at].clone())) }
+        let after_open = after_text(rest, open_at + 3)
+        let .Some(close_at) = text_place(after_open, "</b>", 0) else {
+            out.push(quoted(rest[open_at..rest.len()].clone()))
+            break
+        }
+        let inner = after_open[0..close_at].clone()
+        out.push(tree("b", none_yet(), [quoted(inner)].to_vec()))
+        rest = after_text(after_open, close_at + 4)
+    }
+    out
+}
+
+fn wt_path(d: str) -> str { tree("path", [attr("d", d)].to_vec(), none_yet()) }
+fn wt_circle(cx: str, cy: str, r: str) -> str { tree("circle", [attr("cx", cx), attr("cy", cy), attr("r", r)].to_vec(), none_yet()) }
+fn wt_rect(x: str, y: str, w: str, h: str, rx: str) -> str { tree("rect", [attr("x", x), attr("y", y), attr("width", w), attr("height", h), attr("rx", rx)].to_vec(), none_yet()) }
+
+fn wt_icon(name: str) -> str {
+    let shapes = match name {
+        "routine" => [wt_rect("3.5", "5", "17", "15.5", "3"), wt_path("M3.5 10h17M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2")].to_vec(),
+        "assessments" => [wt_rect("5", "4.5", "14", "16.5", "2.5"), wt_path("M9 4.5V3h6v1.5M8.5 11l2 2 4-4M8.5 17h7")].to_vec(),
+        "results" => [wt_path("M4 20.5h16M7 17v-5M12 17V7M17 17v-8")].to_vec(),
+        "tuitions" => [wt_rect("3", "6.5", "18", "12", "3"), wt_circle("12", "12.5", "2.6"), wt_path("M6.5 9.5v.01M17.5 15.5v.01")].to_vec(),
+        "practice" => [wt_path("M14.5 4.5l5 5L9 20H4v-5z"), wt_path("M12.5 6.5l5 5")].to_vec(),
+        "study" => [wt_path("M3 5.5c3-1.5 6-1.5 9 .5 3-2 6-2 9-.5V19c-3-1.5-6-1.5-9 .5-3-2-6-2-9-.5z"), wt_path("M12 6v13.5")].to_vec(),
+        "sessions" => [wt_path("M4 5.5h16v10H9l-5 4z"), wt_path("M8 10h8")].to_vec(),
+        "knowledge" => [wt_circle("6", "7", "2.3"), wt_circle("18", "6", "2.3"), wt_circle("12", "17.5", "2.3"), wt_path("M8 8l2.8 7.4M16.5 7.8l-3.4 7.6M8.3 6.8l7.4-.6")].to_vec(),
+        "settings" => [wt_circle("12", "12", "3.2"), wt_path("M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M5.5 18.5l2.1-2.1M16.4 7.6l2.1-2.1")].to_vec(),
+        "assistant" => [wt_path("M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4z"), wt_path("M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z")].to_vec(),
+        "backup" => [wt_path("M7 18.5a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.4 1.5 3.8 3.8 0 0 1-.3 7.5z"), wt_path("M12 11v5.5M9.6 14l2.4 2.5 2.4-2.5")].to_vec(),
+        _ => [wt_circle("12", "12", "4.2"), wt_path("M12 2.5v2.3M12 19.2v2.3M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.3M19.2 12h2.3M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6")].to_vec()
+    }
+    tree("svg", [
+        attr("viewBox", "0 0 24 24"),
+        attr("fill", "none"),
+        attr("stroke", "currentColor"),
+        attr("stroke-width", "1.7"),
+        attr("stroke-linecap", "round"),
+        attr("stroke-linejoin", "round"),
+    ].to_vec(), shapes)
+}
+
+fn wt_glow() -> str {
+    tree("div", [attr("class", "wt-glow"), attr("aria-hidden", "true")].to_vec(), none_yet())
+}
+
+fn wt_btn(class: str, kind: str, label: str, action: str) -> str {
+    let attrs = [attr("type", kind), attr("class", class)].to_vec()
+    if !action.is_empty() {
+        attrs.push(attr("data-wt", action.clone()))
+        attrs.push(does("click", [action.clone()].to_vec()))
+    }
+    tree("button", attrs, [quoted(label)].to_vec())
+}
+
+fn wt_shell() -> str {
+    trees([
+        boxed("div", "wt-shade", none_yet()),
+        boxed("div", "wt-shade", none_yet()),
+        boxed("div", "wt-shade", none_yet()),
+        boxed("div", "wt-shade", none_yet()),
+        tree("div", [attr("class", "wt-hole"), attr("aria-hidden", "true")].to_vec(), none_yet()),
+        tree("div", [attr("class", "wt-tip"), attr("aria-live", "polite")].to_vec(), none_yet()),
+        boxed("div", "wt-backdrop", [boxed("div", "wt-card", none_yet())].to_vec()),
+    ].to_vec())
+}
+
+fn wt_guide_kids() -> str {
+    trees([
+        tree("span", [attr("class", "wt-guide-q"), attr("aria-hidden", "true")].to_vec(), [quoted("?")].to_vec()),
+        worded("span", "wt-guide-label", "Help"),
+    ].to_vec())
+}
+
+fn wt_card(root: std.json.Value) -> str {
+    let kind = read_text(root, "kind")
+    if kind == "splash" {
+        let logo = tree("svg", [attr("class", "wt-logo"), attr("viewBox", "0 0 748.7 196"), attr("aria-hidden", "true")].to_vec(), [
+            tree("use", [attr("href", "assets/buet-eee-logo.svg#logo")].to_vec(), none_yet()),
+        ].to_vec())
+        let title = tree("h2", [attr("id", "wt-title")].to_vec(), [quoted("Welcome to"), tree("br", none_yet(), none_yet()), quoted("BUET EEE Workspace")].to_vec())
+        let terms_kids = [tree("legend", none_yet(), [quoted("Which term are you in?")].to_vec())].to_vec()
+        for t in value_list(root, "terms") {
+            let radio = tree("input", [attr("type", "radio"), attr("name", "term"), attr("value", read_text(t, "id")), flag("required", true)].to_vec(), none_yet())
+            terms_kids.push(tree("label", none_yet(), [radio, quoted(" ${read_text(t, "label")}")].to_vec()))
+        }
+        let note2 = boxed("p", "wt-note", wt_rich("You can change it later at the top of the page. <b>Help</b> explains the page you are on."))
+        let actions = boxed("div", "wt-actions", [wt_btn("wt-primary", "submit", "Start", ""), wt_btn("wt-ghost", "button", "Skip", "close")].to_vec())
+        let form = tree("form", none_yet(), [boxed("fieldset", "wt-terms", terms_kids), note2, actions].to_vec())
+        return trees([
+            wt_glow(), logo, worded("p", "wt-kicker", "BUET EEE"), title,
+            worded("p", "wt-note", "A student-made project. Not an official site of BUET or the EEE department."),
+            form,
+        ].to_vec())
+    }
+    if kind == "section" {
+        let icon = tree("div", [attr("class", "wt-icon"), attr("aria-hidden", "true")].to_vec(), [wt_icon(read_text(root, "icon"))].to_vec())
+        let title = tree("h2", [attr("id", "wt-title")].to_vec(), [quoted(read_text(root, "name"))].to_vec())
+        let items = none_yet()
+        let titles = value_list(root, "titles")
+        for i in 0..titles.len() {
+            items.push(tree("li", [attr("style", "--i:$i")].to_vec(), [quoted(titles[i].as_str() ?? "")].to_vec()))
+        }
+        let actions = boxed("div", "wt-actions", [wt_btn("wt-primary", "button", "Show me how", "next"), wt_btn("wt-ghost", "button", "Not now", "close")].to_vec())
+        return trees([
+            wt_glow(), icon, worded("p", "wt-kicker", "Help"), title,
+            worded("p", "wt-lead", read_text(root, "lead")),
+            boxed("ol", "wt-learn", items),
+            actions,
+        ].to_vec())
+    }
+    let check_svg = tree("svg", [
+        attr("viewBox", "0 0 24 24"), attr("fill", "none"), attr("stroke", "currentColor"),
+        attr("stroke-width", "2.6"), attr("stroke-linecap", "round"), attr("stroke-linejoin", "round"),
+    ].to_vec(), [tree("path", [attr("class", "wt-tick"), attr("d", "M5 12.5l4.5 4.5L19 7.5")].to_vec(), none_yet())].to_vec())
+    let check = tree("div", [attr("class", "wt-check"), attr("aria-hidden", "true")].to_vec(), [check_svg].to_vec())
+    let short_name = read_text(root, "name").replace("Study \u{00b7} ", "")
+    let title = tree("h2", [attr("id", "wt-title")].to_vec(), [quoted("That\u{2019}s $short_name")].to_vec())
+    let lead = boxed("p", "wt-lead", wt_rich("Press <b>Help</b> on this page any time to see it again."))
+    let actions = boxed("div", "wt-actions", [wt_btn("wt-primary", "button", "Done", "close")].to_vec())
+    trees([wt_glow(), check, title, lead, actions].to_vec())
+}
+
+fn wt_tip(root: std.json.Value) -> str {
+    let pos = amount_at(root, "pos").to_i64()
+    let total = amount_at(root, "total").to_i64()
+    let pct = if total > 0 { pos.to_f64() / total.to_f64() * 100.0 } else { 0.0 }
+    let bar = boxed("div", "wt-tip-bar", [tree("span", [attr("style", "width:${number_words(pct)}%")].to_vec(), none_yet())].to_vec())
+    let kicker = boxed("p", "wt-kicker", [
+        boxed("span", "wt-mini", [wt_icon(read_text(root, "icon"))].to_vec()),
+        quoted("${read_text(root, "name")} \u{00b7} $pos of $total"),
+    ].to_vec())
+    let title = tree("h3", [attr("id", "wt-title")].to_vec(), [quoted(read_text(root, "title"))].to_vec())
+    let body = tree("p", none_yet(), wt_rich(read_text(root, "text")))
+    let kids = [bar, kicker, title, body].to_vec()
+    let click = true_flag(root, "click")
+    if click {
+        let sel = read_text(root, "target")
+        let noun = if sel.starts_with("nav") || sel.contains("study-tab") { "tab" } else { "button" }
+        kids.push(boxed("p", "wt-hint", [
+            boxed("span", "wt-hint-dot", none_yet()),
+            quoted("Click the highlighted $noun to continue"),
+        ].to_vec()))
+    }
+    let actions = none_yet()
+    if amount_at(root, "idx").to_i64() > 1 { actions.push(wt_btn("wt-ghost wt-sm", "button", "Back", "back")) }
+    actions.push(boxed("span", "wt-spacer", none_yet()))
+    actions.push(wt_btn("wt-link", "button", "Close", "close"))
+    if click { actions.push(wt_btn("wt-ghost wt-sm", "button", "Skip", "next")) }
+    else { actions.push(wt_btn("wt-primary wt-sm", "button", "Next", "next")) }
+    kids.push(boxed("div", "wt-tip-actions", actions))
+    trees(kids)
+}
+
+fn wt_step(target: str, title: str, text: str, extra: Vec<str>) -> str {
+    let fields = [attr("target", target), attr("title", title), attr("text", text)].to_vec()
+    for e in extra { fields.push(e.clone()) }
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn wt_sec(id: str, view: str, icon: str, name: str, lead: str, steps: Vec<str>, extra: Vec<str>) -> str {
+    let fields = [attr("id", id), attr("view", view), attr("icon", icon), attr("name", name), attr("lead", lead), "\"steps\":${trees(steps)}"].to_vec()
+    for e in extra { fields.push(e.clone()) }
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn wt_sections() -> str {
+    let empty = none_yet()
+    let s = [
+        wt_sec("today", "overview", "today", "Dashboard",
+            "Your active semester, today's agenda, and quick access to workspace tools.", [
+                wt_step(".today-summary", "Your next class", "The first card shows the active term, the date and your next scheduled class.", empty.clone()),
+                wt_step("#week-board", "See your week", "Press a class to move, cancel, change or delete it. Moved and extra classes show here too. <b>Edit routine</b> changes the timetable.", empty.clone()),
+                wt_step("#dashboard-add", "Add tests, tuitions and notes", "Press what you want to add. It gets its own box here, and you can drag boxes to swap them.", [attr("fallback", ".dashboard-grid")].to_vec()),
+                wt_step("#view-overview details.planner-panel", "Windows reminders", "Tick what you want reminders for. Press <b>Send test notification</b> to check they reach you.", [flag("open", true), "\"web\":\u{7b}${attr("title", "Browser reminders")}\u{7d}"].to_vec()),
+                wt_step("#semester-select", "Pick your term", "Everything (routine, tests, courses) follows the term chosen here. Switch it when a new term starts.", empty.clone()),
+                wt_step("[data-view=\"settings\"]", "Back up your data", "Open <b>Settings</b> to save or restore a JSON backup.", [attr("fallback", "nav .nav-more")].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("routine", "routine", "routine", "Routine",
+            "Your weekly class timetable, set up once from a screenshot and adjusted week by week.", [
+                wt_step("#routine-picture", "Fill from a picture", "Choose a routine image, drop it or paste it. Check the rows before pressing <b>Add Selected to Routine</b>.", [attr("fallback", "#scan-dropzone")].to_vec()),
+                wt_step("#routine-add-open", "Add a class", "Press an empty slot to fill in the day and time. Pick <b>Every week</b> or <b>Just once</b>.", empty.clone()),
+                wt_step("#routine-grid", "Change a class", "Press a class to move or cancel one date, change future weeks or delete it. Put a class back under the grid.", empty.clone()),
+                wt_step("#routine-dates-tab", "Term dates", "Check or change class dates and breaks here. On the website you can also add this term to Google Calendar.", empty.clone()),
+                wt_step("#week-next", "Look ahead", "Click the arrow to see next week. <b>This week</b> brings you back.", [attr("fallback", "#routine-week"), flag("click", true)].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("assessments", "assessments", "assessments", "Assessments",
+            "What is due next, then tests, assignments and attendance for every course.", [
+                wt_step(".course-assess-card", "One row per course", "Each course lists its CTs (or lab tests). Type the date when a test is announced; it shows up in Today and in reminders.", [attr("fallback", "#course-tracker-grid"), flag("open", true)].to_vec()),
+                wt_step(".assess-slot-row", "Log your score", "When you get a script back, type your <b>Score</b> and the total. It saves by itself and the course pill updates.", [attr("fallback", ".course-assess-card")].to_vec()),
+                wt_step(".assess-asgn-add", "Assignments and attendance", "Add an assignment with a title and due date, then press <b>+ Assignment</b>. Below it, mark each class Present, Late, Absent or Excused.", [attr("fallback", ".course-assess-card")].to_vec()),
+                wt_step("#grade-panel", "Marks breakdown and CT target", "Pick a course and set how many CTs count (best 3 of 4, say). The CT target tells you what you need in the tests left.", [flag("open", true)].to_vec()),
+                wt_step("#manual-assessments-wrap", "Anything else", "Open this for term final dates, custom events or marks a teacher shares outside the CT slots.", empty.clone()),
+            ].to_vec(), empty.clone()),
+        wt_sec("results", "results", "results", "Results",
+            "Your grades for every term, your CGPA and what you need to reach a target.", [
+                wt_step("#cgpa-import-form", "Bring in your grades", "Press <b>Ctrl+V</b> on this tab to paste your grade sheet, as copied text or a screenshot, or drop it here. Grades and the term are filled in on their own.", empty.clone()),
+                wt_step("#cgpa-terms", "Every term in one place", "Press a term\u{2019}s bar to list its courses and grades here. Change a grade any time and your GPA and CGPA update.", [attr("fallback", "#cgpa-counts")].to_vec()),
+                wt_step("#cgpa-target-form", "Plan for a target CGPA", "Type the CGPA you want, such as 3.80, and press <b>Plan</b>. It works out the GPA you need from the terms left.", empty.clone()),
+                wt_step("#cgpa-counts", "Your totals", "CGPA, credits done and terms recorded, always up to date.", [attr("fallback", "#cgpa-headline")].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("tuitions", "tuitions", "tuitions", "Tuitions",
+            "Keep track of the tuitions you teach and when each payment is due.", [
+                wt_step("#tuition-add-open", "Add a tuition", "Press this, then enter the student or place, the amount and how many days make one payment cycle, then press <b>Add Tuition</b>.", empty.clone()),
+                wt_step("#tuition-list", "Track each payment", "Press <b>Log today</b> after each day you teach. One block fills per day until the payment is due. Mark it paid when you get the money, and Today and reminders tell you when one is due.", empty.clone()),
+            ].to_vec(), empty.clone()),
+        wt_sec("academics", "academics", "study", "Academics",
+            "Find course materials, textbooks and past exams.", [
+                wt_step("#academics-courses", "Open a course", "Press a course for its topics or lab sheets. Its handbook, past questions and notes are beside it.", empty.clone()),
+            ].to_vec(), empty.clone()),
+        wt_sec("engineering", "engineering", "results", "Engineering Tools",
+            "Solve DC and AC circuits, sweep frequencies, and explore signals, control systems and digital logic offline.", [
+                wt_step("#engineering-picker", "Choose a tool", "Select a tool from the list. PSpice 9.2, which draws and simulates schematics, needs a BUET EEE sign-in.", empty.clone()),
+                wt_step("[data-engineering-panel]:not([hidden])", "Enter your inputs", "Edit the example and the results change as you type. In PSpice 9.2, use the Examples menu to load a circuit.", empty.clone()),
+            ].to_vec(), empty.clone()),
+        wt_sec("laboratory", "laboratory", "assessments", "Laboratory",
+            "Take one experiment from lab sheet to finished report.", [
+                wt_step(".lab-steps", "Two steps", "Open the lab sheet, then enter your readings. Press a step to turn to it.", empty.clone()),
+                wt_step("#lab-analysis", "Enter your readings", "Type or paste two columns. The graph and what it means appear beside them.", [attr("lab", "readings")].to_vec()),
+                wt_step("#lab-write", "Write the report", "Open this to add your text, then print it or save it as a PDF.", [attr("lab", "readings")].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("programming", "programming", "study", "Programming",
+            "Run numerical scripts, plot results, or compile C and C++ on the website.", [
+                wt_step(".code-lab-tablist", "Choose a lab", "Use Numeric Lab for calculations and plots after you sign in. On the website, choose C/C++ Lab to compile and run a program.", empty.clone()),
+                wt_step(".code-lab-panel:not([hidden]) [data-code-examples]", "Start with an example", "Pick an example (in Numeric Lab, sign in first, then look on the Home tab) and run it. Use Save to keep a copy.", [attr("fallback", "#num-panel .cl-gate")].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("notebooks", "notebooks", "study", "Notes \u{00b7} My pages",
+            "Write course notes, link related pages, and keep references to PDFs and Study lessons.", [
+                wt_step("#notebooks-new", "Start a page", "Create a page in a term and optionally assign it to a course.", empty.clone()),
+                wt_step("#notebooks-editor", "Write and link notes", "Use Markdown and LaTeX, run graphs and calculations in the preview, or open Handwritten sketch to draw with a pen or mouse.", [attr("fallback", "#notebooks-new")].to_vec()),
+                wt_step("#notebooks-history", "Recover a previous save", "Version history keeps earlier saved revisions so you can preview or restore them.", [attr("fallback", "#notebooks-new")].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("practice", "practice", "practice", "Term Final Practice",
+            "Real term-final questions from past years, sorted by course, chapter and lesson.", [
+                wt_step("[data-exam-tab=\"bank\"]", "Open the question bank", "Choose <b>Question bank</b> to browse past exams. Open <b>Question analytics</b> below the filters to see how often each topic came up.", [flag("click", true)].to_vec()),
+                wt_step("#tf-term", "Pick a term", "Start with your current term or choose another one.", empty.clone()),
+                wt_step(".tf-controls", "Narrow it down", "Choose a course, then filter by chapter, lesson, or exam year. Select questions to build a practice set.", empty.clone()),
+                wt_step(".tf-reveal", "Check your answer", "Solve it on paper first, then click <b>Show answer</b> to check against the handbook answer.", [flag("click", true), flag("optional", true)].to_vec()),
+                wt_step("#exam-tabs", "Practice and review", "Add questions in <b>Class tests</b>. In <b>My revision</b>, open a practice set for a timed mock, revisit mistakes or review cards.", empty.clone()),
+            ].to_vec(), empty.clone()),
+        wt_sec("study", "study", "study", "Study \u{00b7} Topics",
+            "Every topic of every course, and a tutor that teaches it to you.", [
+                wt_step(".learn-tabs", "Find your study materials", "Use <b>Topics</b> to choose what to learn, <b>Lessons</b> for past lessons, and <b>Notes \u{2192} From lessons</b> for saved ideas. Connect a tutor in <b>Settings</b>.", empty.clone()),
+                wt_step("#study-term", "Choose your course", "Pick the term and the course you want to study.", [attr("fallback", ".study-setup")].to_vec()),
+                wt_step(".study-root", "Your files (optional)", "If you keep slides or books for this term in a folder on your PC, paste its location here and press <b>Save folder</b>. The tutor will use them. No folder? Skip this, the tutor still works.", [attr("fallback", "#study-root"), flag("web", false)].to_vec()),
+                wt_step("#study-map-toggle", "See the map", "<b>Show map</b> shows which topics come first and how they connect.", empty.clone()),
+                wt_step(".study-topic", "Learn a topic", "Press <b>Teach me</b> for a lesson or <b>Practice</b> for problems. When you\u{2019}re done, mark it <b>Done</b> or <b>Revise again</b>.", [attr("fallback", "#study-topics")].to_vec()),
+            ].to_vec(), [attr("studyTab", "sections")].to_vec()),
+        wt_sec("settings", "settings", "settings", "Settings",
+            "Manage backups and connect AI for the tutor or Assistant.", [
+                wt_step("#backup-heading", "Back up or restore", "Use <b>Export JSON</b> to save a copy and <b>Import JSON</b> to restore it.", empty.clone()),
+                wt_step("#ai-connect-open", "Connect AI", "Press <b>Connect AI</b> to get free help inside this site, or to use your own Claude, ChatGPT or Antigravity app.", [attr("fallback", "#ai-connector")].to_vec()),
+                wt_step("#learn-set-advanced", "Have ChatGPT or Claude?", "Open <b>Other ways</b>, press <b>Install</b>, then <b>Sign in</b>, and log in with your usual account.", [flag("open", true), flag("web", false)].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("study-sessions", "study", "sessions", "Study \u{00b7} Lessons",
+            "Every lesson with the tutor is saved, so you can carry on later.", [
+                wt_step("#learn-new", "Start a lesson", "Press <b>New lesson</b> and say what you want to learn, or press <b>Teach me</b> on a topic.", empty.clone()),
+                wt_step("#learn-main", "Learning with the tutor", "The tutor asks a few questions to see what you know, then explains step by step. Type your answers, tap a choice, or draw your working. Stuck on something small? Press <b>Ask</b> beside a message.", empty.clone()),
+                wt_step("#learn-session-list", "Your past lessons", "Open any lesson to carry on. Press <b>Save to my notes</b> in a lesson to keep its main points.", empty.clone()),
+            ].to_vec(), [attr("studyTab", "sessions")].to_vec()),
+        wt_sec("study-knowledge", "notebooks", "knowledge", "Notes \u{00b7} From lessons",
+            "The main points you saved from lessons, all in one place.", [
+                wt_step("#knowledge-import", "Add notes from a file", "Have notes in a PDF or text file? Press <b>Add notes from a file</b> and the main points are pulled out for you.", empty.clone()),
+                wt_step("#knowledge-search", "Search", "Find any note by a word in it. Tick a few notes to start a new lesson from them.", empty.clone()),
+                wt_step("[data-kview=\"graph\"]", "See how ideas link", "Click <b>Graph</b> to see your notes as dots joined by arrows. <b>List</b> goes back.", [flag("click", true)].to_vec()),
+            ].to_vec(), empty.clone()),
+        wt_sec("assistant", "assistant", "assistant", "Assistant",
+            "Type what you need in plain words and the planner does it.", [
+                wt_step("#assistant-examples", "Try an example", "Click one to see how it works.", [attr("fallback", "#assistant-prompt")].to_vec()),
+                wt_step("#assistant-prompt", "Type it in plain words", "Try \u{201c}CT on EEE 205 next Sunday\u{201d} or \u{201c}what\u{2019}s due this week?\u{201d}. It copes with typos. If it changes something you didn\u{2019}t want, press <b>Undo</b> under the answer.", empty.clone()),
+                wt_step("#assistant-add", "Get study help", "Add a photo to read an equation or check your working. For a PDF, choose up to four pages and type a question. You can also ask for practice questions without a file.", empty.clone()),
+            ].to_vec(), empty.clone()),
+    ].to_vec()
+    trees(s)
+}
+
+fn wt_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "sections" => wt_sections(),
+        "shell" => wt_shell(),
+        "guide" => wt_guide_kids(),
+        "guideLabel" => quoted("Help with ${read_text(root, "name")}"),
+        "card" => wt_card(root),
+        "tip" => wt_tip(root),
+        _ => "null"
+    }
+}

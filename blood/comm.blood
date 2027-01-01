@@ -497,8 +497,10 @@ struct TailValue { value: f64 }
 
 fn comm_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    let op = read_text(root, "op")
+    er_comm_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_comm_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     if op == "modulation" { return modulated(params)? }
     if op == "ber" { return std.json.encode(bit_error_rates(params)?) }
     if op == "qfunc" { return std.json.encode(TailValue { value: q_tail(tool_number(read_text(params, "x"), "x")?) }) }

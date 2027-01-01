@@ -11,7 +11,7 @@ const { boot, stub, ROOT, MemoryStorage } = require("./harness");
 const BASE_SCRIPTS = [
   "bsd-store.js",
   "handbooks-manifest.js",
-  "planner-blood.js",
+  "planner-blood.js", "planner-view.js",
   "planner-tools.js",
   "sessional.js",
   "app.js",
@@ -37,6 +37,7 @@ function createDom() {
     let _className = "";
     const el = {
       tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
       parentNode: null,
       get id() { return _id; },
       set id(val) { _id = val; if (val) byId.set(val, el); },
@@ -47,7 +48,7 @@ function createDom() {
       },
       get textContent() {
         if (el.children.length === 0) return _text;
-        return (_text ? [_text] : []).concat(el.children.map(c => typeof c === "string" ? c : c.textContent)).join("");
+        return (_text ? [_text] : []).concat(el.children.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent)).join("");
       },
       set textContent(val) {
         _text = String(val ?? "");
@@ -80,7 +81,22 @@ function createDom() {
         },
         contains(c) { return this.set.has(c); },
       },
-      setAttribute(k, v) { this.attrs[k] = String(v); },
+      setAttribute(k, v) {
+        const s = String(v);
+        this.attrs[k] = s;
+        if (k === "class") this.className = s;
+        else if (k === "id") this.id = s;
+        else if (k === "type") this.type = s;
+        else if (k === "title") this.title = s;
+        else if (k === "value") this.value = s;
+        else if (k.startsWith("data-")) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = s;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+        if (k === "class") this.className = "";
+        else if (k === "id") this.id = "";
+        else if (k.startsWith("data-")) delete this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
+      },
       getAttribute(k) { return this.attrs[k] ?? null; },
       appendChild(item) { this.append(item); return item; },
       append(...items) {
@@ -112,6 +128,15 @@ function createDom() {
         for (const item of items) if (item && typeof item === "object") item.parentNode = this.parentNode;
         this.parentNode.children.splice(idx + 1, 0, ...items);
       },
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
       remove() {
         if (!this.parentNode) return;
         const idx = this.parentNode.children.indexOf(this);
@@ -128,14 +153,19 @@ function createDom() {
       },
       contains(node) {
         if (node === this) return true;
-        return this.children.some(c => typeof c !== "string" && c.contains(node));
+        return this.children.some(c => typeof c !== "string" && c.nodeType !== 3 && c.contains(node));
       },
       getClientRects() { return [{}]; },
       getBoundingClientRect() { return { top: 0, left: 0, width: 100, height: 44 }; },
       addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); },
       dispatchEvent(ev) {
-        const event = { target: this, preventDefault() {}, ...ev };
-        for (const fn of this.handlers[event.type] || []) fn(event);
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur.handlers?.[event.type] || []) fn(event);
+        }
         return true;
       },
       click() { this.dispatchEvent({ type: "click" }); },
@@ -148,7 +178,7 @@ function createDom() {
   };
 
   function matches(el, sel) {
-    if (!el || typeof el === "string") return false;
+    if (!el || typeof el === "string" || el.nodeType === 3) return false;
     if (sel.startsWith("#")) return el.id === sel.slice(1);
     if (sel.startsWith(".")) return el.classList.contains(sel.slice(1));
     const attrEq = /^\[([^=\]]+)="([^"]*)"\]$/.exec(sel);
@@ -159,7 +189,7 @@ function createDom() {
   }
   function findAll(root, sel, out = []) {
     for (const child of root.children || []) {
-      if (typeof child === "string") continue;
+      if (typeof child === "string" || child.nodeType === 3) continue;
       if (matches(child, sel)) out.push(child);
       findAll(child, sel, out);
     }
@@ -238,7 +268,26 @@ function createDom() {
     getElementById: id => byId.get(id) || (id === "tf-back-topic" ? null : stub()),
     createElement: makeNode,
     createElementNS: (_, tag) => makeNode(tag),
-    createTextNode: text => String(text),
+    createTextNode: text => {
+      const node = {
+        nodeType: 3, data: String(text), parentNode: null,
+        replaceWith(next) {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx < 0) return;
+          if (next && typeof next === "object") next.parentNode = this.parentNode;
+          this.parentNode.children[idx] = next;
+          this.parentNode = null;
+        },
+        remove() {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        },
+      };
+      return node;
+    },
     querySelector: sel => findAll(body, sel)[0] || null,
     querySelectorAll: sel => findAll(body, sel),
     addEventListener(type, fn) { (docEvents.get(type) || docEvents.set(type, []).get(type)).push(fn); },

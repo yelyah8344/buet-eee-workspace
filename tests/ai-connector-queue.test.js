@@ -6,6 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { boot, stub, ROOT } = require("./harness");
 const connector = fs.readFileSync(path.join(ROOT, "scripts", "ai-connector.js"), "utf8");
+const viewScript = fs.readFileSync(path.join(ROOT, "scripts", "planner-view.js"), "utf8");
 
 const reminder = { id: "c1-0", course: "Reminder", type: "assignment", title: "Review",
   date: "2027-01-10", time: "", place: "" };
@@ -124,11 +125,52 @@ function device(s, id = "A") {
       return apply(...args);
     };
     d.buttons = [];
-    document.createElement = tag => {
-      const element = stub();
+    const makeEl = (tag = "div") => {
+      const listeners = new Map();
+      const base = {
+        localName: tag.toLowerCase(),
+        nodeType: 1,
+        parentNode: null,
+        namespaceURI: "http://www.w3.org/1999/xhtml",
+        childNodes: [],
+        attrs: {},
+        style: stub(),
+        classList: stub(),
+        dataset: {},
+        hidden: false,
+        get textContent() { return base.childNodes.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent).join(""); },
+        set textContent(v) { base.childNodes = [String(v)]; },
+        get lastChild() { return base.childNodes.at(-1); },
+        setAttribute(k, v) { base.attrs[k] = v; },
+        removeAttribute(k) { delete base.attrs[k]; },
+        append(...kids) { for (const k of kids) if (k && typeof k === "object") k.parentNode = element; base.childNodes.push(...kids); },
+        replaceChildren(...kids) { base.childNodes = []; base.append(...kids); },
+        replaceWith(next) {
+          const i = base.parentNode?.childNodes.indexOf(element) ?? -1;
+          if (i >= 0) { if (next && typeof next === "object") next.parentNode = base.parentNode; base.parentNode.childNodes[i] = next; }
+        },
+        addEventListener(name, fn) { (listeners.get(name) || listeners.set(name, []).get(name)).push(fn); },
+        onclick() {
+          const path = [];
+          for (let cur = element; cur; cur = cur.parentNode) path.push(cur);
+          for (const cur of path) {
+            for (const fn of cur._listeners?.get("click") || []) {
+              fn({ type: "click", target: element, currentTarget: cur, composedPath: () => path });
+            }
+          }
+        },
+        _listeners: listeners,
+      };
+      const fallback = stub();
+      const element = new Proxy(base, {
+        get(target, prop) { return prop in target ? target[prop] : fallback[prop]; },
+      });
       if (tag === "button") d.buttons.push(element);
       return element;
     };
+    document.createElement = makeEl;
+    document.createTextNode = data => ({ nodeType: 3, data });
+    vm.runInContext(viewScript, h.window, { filename: "planner-view.js" });
     vm.runInContext(connector, h.window, { filename: "ai-connector.js" });
     document.dispatchEvent(new h.window.CustomEvent("planner:assistant-data", {
       detail: { snapshot: h.snapshot, apply: h.apply },

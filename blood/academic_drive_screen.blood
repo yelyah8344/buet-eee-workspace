@@ -1,0 +1,44 @@
+namespace planner
+
+// Academics Google Drive folders card.
+
+fn adrv_valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+fn adrv_folders(root: std.json.Value) -> str {
+    let items = none_yet()
+    for folder in value_list(root, "folders") {
+        let id = read_text(folder, "id")
+        if !adrv_valid_id(id) { continue }
+        let label = read_text(folder, "term")
+        let link = tree("a", [
+            attr("href", "https://drive.google.com/drive/folders/$id"),
+            attr("target", "_blank"),
+            attr("rel", "noopener noreferrer"),
+            does("click", ["open", id].to_vec())
+        ].to_vec(), [quoted(label)].to_vec())
+        items.push(tree("li", none_yet(), [link].to_vec()))
+    }
+    "\u{7b}\"items\":${trees(items)},${flag("hidden", items.is_empty())}\u{7d}"
+}
+
+fn adrv_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "openFailed" => "Windows could not open Google Drive.",
+        _ => ""
+    }
+}
+
+fn adrv_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "folders" => adrv_folders(root),
+        _ => quoted(adrv_message(root))
+    }
+}

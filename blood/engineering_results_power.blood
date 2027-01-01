@@ -1,0 +1,276 @@
+namespace planner
+
+fn er_show_rectifier(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("rectifier", fields)?)
+    page.view.push(eng_answer("Vdc = ${er_display(out, "dc")} V"))
+    er_add_plot(mut page, "Load voltage over two supply cycles", value_at(out, "waveform").encode(),
+        [attr("xLabel", "Time (ms)"), attr("yLabel", "V")].to_vec())
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Average load voltage Vdc (V)", er_display(out, "dc")].to_vec())
+    rows2.push(["RMS load voltage (V)", er_display(out, "rms")].to_vec())
+    rows2.push(["Average load current Idc (A)", er_display(out, "idc")].to_vec())
+    rows2.push(["RMS load current (A)", er_display(out, "irms")].to_vec())
+    rows2.push(["Load power (W)", er_display(out, "power")].to_vec())
+    rows2.push(["Ripple factor of the voltage", er_display(out, "ripple")].to_vec())
+    rows2.push(["Form factor of the voltage", er_display(out, "formFactor")].to_vec())
+    if !(value_at(out, "efficiency").is_null()) {
+        rows2.push(["Rectification efficiency", "${er_fmt(amount_at(out, "efficiency") * 100.0)} %"].to_vec())
+    }
+    rows2.push(["RMS supply current (A)", er_display(out, "supplyCurrent")].to_vec())
+    rows2.push(["Supply power factor", er_display(out, "powerFactor")].to_vec())
+    rows2.push(["Peak supply voltage across a blocking switch (V)", er_display(out, "peakInverse")].to_vec())
+    page.view.push(eng_data_table("Rectifier results", ["Quantity", "Value"].to_vec(), rows2))
+    return "Average load current ${er_display(out, "idc")} A."
+}
+
+fn er_show_converter(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("converter", fields)?)
+    page.view.push(eng_answer("Vo = ${if er_truth(value_at(out, "inverted")) { "−" } else { "" }}${er_display(out, "vo")} V"))
+    er_add_plot(mut page, "Inductor current over three switching periods", value_at(out, "current").encode(),
+        [attr("xLabel", "Time (µs)"), attr("yLabel", "A")].to_vec())
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Load current (A)", er_display(out, "io")].to_vec())
+    rows2.push(["Load power (W)", er_fmt((amount_at(out, "vo") * amount_at(out, "io")))].to_vec())
+    rows2.push(["Average inductor current (A)", er_display(out, "inductorAverage")].to_vec())
+    rows2.push(["Inductor current ripple, peak to peak (A)", er_display(out, "ripple")].to_vec())
+    rows2.push(["Peak inductor current (A)", er_display(out, "inductorPeak")].to_vec())
+    rows2.push(["Output voltage ripple, peak to peak (V)", if value_at(out, "voltageRipple").is_null() { "Not worked out in discontinuous mode" } else { er_display(out, "voltageRipple") }].to_vec())
+    rows2.push(["Smallest inductance for continuous current (H)", er_display(out, "criticalL")].to_vec())
+    page.view.push(eng_data_table("Converter results", ["Quantity", "Value"].to_vec(), rows2))
+    return "${if er_truth(value_at(out, "continuous")) { "Continuous conduction: the inductor current never reaches zero." } else { "Discontinuous conduction: the inductor current falls to zero in every period." }}${if er_truth(value_at(out, "inverted")) { " The output polarity is reversed." } else { "" }}"
+}
+
+fn er_show_transformer(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("transformer", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Core-loss resistance Rc (Ohm)", if value_at(value_at(out, "primary"), "rc").is_null() { "Infinite" } else { er_cell(value_at(value_at(out, "primary"), "rc")) }, if value_at(value_at(out, "secondary"), "rc").is_null() { "Infinite" } else { er_cell(value_at(value_at(out, "secondary"), "rc")) }].to_vec())
+    rows1.push(["Magnetizing reactance Xm (Ohm)", if value_at(value_at(out, "primary"), "xm").is_null() { "Infinite" } else { er_cell(value_at(value_at(out, "primary"), "xm")) }, if value_at(value_at(out, "secondary"), "xm").is_null() { "Infinite" } else { er_cell(value_at(value_at(out, "secondary"), "xm")) }].to_vec())
+    rows1.push(["Equivalent resistance Req (Ohm)", er_cell(value_at(value_at(out, "primary"), "req")), er_cell(value_at(value_at(out, "secondary"), "req"))].to_vec())
+    rows1.push(["Equivalent reactance Xeq (Ohm)", er_cell(value_at(value_at(out, "primary"), "xeq")), er_cell(value_at(value_at(out, "secondary"), "xeq"))].to_vec())
+    rows1.push(["Equivalent impedance |Zeq| (Ohm)", er_cell(value_at(value_at(out, "primary"), "zeq")), er_cell(value_at(value_at(out, "secondary"), "zeq"))].to_vec())
+    page.view.push(eng_data_table("Equivalent circuit parameters", ["Parameter", "Primary-referred (V1)", "Secondary-referred (V2)"].to_vec(), rows1))
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Turns ratio a = V1 / V2", er_display(out, "turnsRatio")].to_vec())
+    rows2.push(["Secondary load current I2 (A RMS)", er_display(out, "i2Mag")].to_vec())
+    rows2.push(["Referred primary voltage |V1/a| (V RMS)", er_cell(value_at(value_at(out, "v1Ref2"), "mag"))].to_vec())
+    rows2.push(["Voltage regulation (%)", er_display(out, "voltageRegulationPct")].to_vec())
+    rows2.push(["Output active power Pout (W)", er_display(out, "pOut")].to_vec())
+    rows2.push(["Core loss Pcore (W)", er_display(out, "pCore")].to_vec())
+    rows2.push(["Copper loss Pcu (W)", er_display(out, "pCu")].to_vec())
+    rows2.push(["Efficiency (%)", er_display(out, "efficiencyPct")].to_vec())
+    rows2.push(["Max efficiency load fraction", if value_at(out, "maxEffLoadFraction").is_null() { "N/A (Req = 0)" } else { er_display(out, "maxEffLoadFraction") }].to_vec())
+    rows2.push(["Max efficiency at this pf (%)", if value_at(out, "maxEfficiencyPct").is_null() { "N/A" } else { er_display(out, "maxEfficiencyPct") }].to_vec())
+    page.view.push(eng_data_table("Operating performance", ["Metric", "Value"].to_vec(), rows2))
+    let parts3 = none_yet()
+    parts3.push(er_object([er_field("x", number_words((amount_at(out, "loadFraction") * 100.0))), er_field("y", value_at(out, "efficiencyPct").encode()), attr("kind", "dot")].to_vec()))
+    er_add_plot(mut page, "Transformer efficiency vs load (dot: operating point)", value_at(out, "efficiencyCurve").encode(),
+        [attr("xLabel", "Load (% of rated kVA)"), attr("yLabel", "Efficiency (%)"), flag("xy", true), er_field("markers", trees(parts3))].to_vec())
+    return "Efficiency = ${er_display(out, "efficiencyPct")}%, VR = ${er_display(out, "voltageRegulationPct")}%."
+}
+
+fn er_show_dcmachine(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("dcMachine", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["No-load speed n0 (RPM)", er_display(out, "n0Rpm")].to_vec())
+    rows1.push(["Operating speed n (RPM)", er_display(out, "nRpm")].to_vec())
+    rows1.push(["Angular speed omega (rad/s)", er_display(out, "omega")].to_vec())
+    rows1.push(["Speed regulation (%)", er_display(out, "speedRegulationPct")].to_vec())
+    rows1.push(["Back EMF Ea (V)", er_display(out, "ea")].to_vec())
+    rows1.push(["Armature current Ia (A)", er_display(out, "ia")].to_vec())
+    rows1.push(["Field current If (A)", er_display(out, "ifield")].to_vec())
+    rows1.push(["Line current IL (A)", er_display(out, "iLine")].to_vec())
+    rows1.push(["Induced torque Tind (N*m)", er_display(out, "tauInd")].to_vec())
+    rows1.push(["Starting torque Tstart (N*m)", er_display(out, "tauStart")].to_vec())
+    rows1.push(["Starting current Istart (A)", er_display(out, "iaStart")].to_vec())
+    rows1.push(["Converted power Pconv (W)", er_display(out, "pConv")].to_vec())
+    rows1.push(["Shaft output power Pout (W)", er_display(out, "pOut")].to_vec())
+    rows1.push(["Electrical input power Pin (W)", er_display(out, "pIn")].to_vec())
+    rows1.push(["Efficiency (%)", er_display(out, "efficiencyPct")].to_vec())
+    page.view.push(eng_data_table("DC machine operating point (${er_raw(out, "mode")})", ["Metric", "Value"].to_vec(), rows1))
+    let parts2 = none_yet()
+    parts2.push(er_object([er_field("x", value_at(out, "tauInd").encode()), er_field("y", value_at(out, "nRpm").encode()), attr("kind", "dot")].to_vec()))
+    er_add_plot(mut page, "Torque-speed characteristic (dot: operating point)", value_at(out, "torqueSpeedCurve").encode(),
+        [attr("xLabel", "Induced torque (N*m)"), attr("yLabel", "Speed (RPM)"), flag("xy", true), flag("zeroLines", true), er_field("markers", trees(parts2))].to_vec())
+    return "Speed = ${er_display(out, "nRpm")} RPM, Ia = ${er_display(out, "ia")} A, efficiency = ${er_display(out, "efficiencyPct")}%."
+}
+
+fn er_show_induction(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("inductionMotor", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Synchronous speed n_sync (RPM)", er_display(out, "nSync")].to_vec())
+    rows1.push(["Rotor speed n_m (RPM)", er_display(out, "nRpm")].to_vec())
+    rows1.push(["Thevenin voltage Vth (V RMS/ph)", er_cell(value_at(value_at(out, "zTh"), "vThMag"))].to_vec())
+    rows1.push(["Thevenin impedance Rth + jXth (Ohm)", er_complex_text(amount_at(value_at(out, "zTh"), "rTh"), amount_at(value_at(out, "zTh"), "xTh"))].to_vec())
+    rows1.push(["Stator current I1 (A RMS)", er_cell(value_at(value_at(out, "i1"), "mag"))].to_vec())
+    rows1.push(["Power factor (lagging)", er_display(out, "pf")].to_vec())
+    rows1.push(["Induced torque Tind (N*m)", er_display(out, "tauInd")].to_vec())
+    rows1.push(["Starting torque Tstart (N*m)", er_display(out, "tauStart")].to_vec())
+    rows1.push(["Pullout (max) torque Tmax (N*m)", er_display(out, "tauMax")].to_vec())
+    rows1.push(["Pullout slip s_max", er_display(out, "sMax")].to_vec())
+    rows1.push(["Input power Pin (W)", er_display(out, "pIn")].to_vec())
+    rows1.push(["Air-gap power Pag (W)", er_display(out, "pAg")].to_vec())
+    rows1.push(["Converted power Pconv (W)", er_display(out, "pConv")].to_vec())
+    rows1.push(["Shaft output power Pout (W)", er_display(out, "pOut")].to_vec())
+    rows1.push(["Efficiency (%)", er_display(out, "efficiencyPct")].to_vec())
+    page.view.push(eng_data_table("Thevenin equivalent and operating point", ["Metric", "Value"].to_vec(), rows1))
+    let parts2 = none_yet()
+    parts2.push(er_object([er_field("x", value_at(out, "nRpm").encode()), er_field("y", value_at(out, "tauInd").encode()), attr("kind", "dot")].to_vec()))
+    er_add_plot(mut page, "Induction motor torque-speed curve (dot: operating point)", value_at(out, "torqueSpeedCurve").encode(),
+        [attr("xLabel", "Rotor speed (RPM)"), attr("yLabel", "Induced torque (N*m)"), flag("xy", true), flag("zeroLines", true), er_field("markers", trees(parts2))].to_vec())
+    return "Speed = ${er_display(out, "nRpm")} RPM, Tind = ${er_display(out, "tauInd")} N*m, efficiency = ${er_display(out, "efficiencyPct")}%."
+}
+
+fn er_show_syncmachine(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("synchronousMachine", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Phase terminal voltage Vph (V RMS)", er_display(out, "vPh")].to_vec())
+    rows1.push(["Armature current |Ia| (A RMS)", er_cell(value_at(value_at(out, "ia"), "mag"))].to_vec())
+    rows1.push(["Armature current angle (deg)", er_cell(value_at(value_at(out, "ia"), "deg"))].to_vec())
+    rows1.push(["Internal EMF |Ef| (V RMS/ph)", er_cell(value_at(value_at(out, "ef"), "mag"))].to_vec())
+    rows1.push(["Internal EMF line eq sqrt(3)*|Ef| (V)", er_display(out, "efLineEq")].to_vec())
+    rows1.push(["Power angle delta (deg)", er_display(out, "deltaDeg")].to_vec())
+    rows1.push(["Three-phase active power P (W)", er_display(out, "p3ph")].to_vec())
+    rows1.push(["Three-phase reactive power Q (VAR)", er_display(out, "q3ph")].to_vec())
+    rows1.push(["Pullout active power Pmax (W)", er_display(out, "pMax")].to_vec())
+    rows1.push(["Pullout angle delta_max (deg)", er_display(out, "deltaPulloutDeg")].to_vec())
+    rows1.push(["Synchronous speed (RPM)", er_display(out, "nSync")].to_vec())
+    rows1.push(["Torque (N*m)", er_display(out, "torque")].to_vec())
+    rows1.push(["Voltage regulation (%)", er_display(out, "voltageRegulationPct")].to_vec())
+    page.view.push(eng_data_table("Synchronous ${er_raw(out, "mode")} operating point", ["Metric", "Value"].to_vec(), rows1))
+    let parts2 = none_yet()
+    parts2.push(er_object([er_field("x", value_at(out, "deltaDeg").encode()), er_field("y", value_at(out, "p3ph").encode()), attr("kind", "dot")].to_vec()))
+    er_add_plot(mut page, "Round-rotor power-angle curve P(delta) (dot: operating point)", value_at(out, "powerAngleCurve").encode(),
+        [attr("xLabel", "Power angle delta (deg)"), attr("yLabel", "Three-phase power P (W)"), flag("xy", true), flag("zeroLines", true), er_field("markers", trees(parts2))].to_vec())
+    return "Ef = ${er_cell(value_at(value_at(out, "ef"), "mag"))} V/ph at delta = ${er_display(out, "deltaDeg")} deg, Pmax = ${er_fmt((amount_at(out, "pMax") / 1000.0))} kW."
+}
+
+fn er_show_perunit(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("perUnit", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    if !value_at(out, "zBaseOld").is_null() {
+        rows.push(["Old base impedance Z_base,old (Ohm)", er_display(out, "zBaseOld")].to_vec())
+        rows.push(["Old base current I_base,old (A)", er_display(out, "iBaseOld")].to_vec())
+        rows.push(["Old per-unit Z_pu,old (pu)", er_complex_text(amount_at(value_at(out, "zPuOld"), "re"), amount_at(value_at(out, "zPuOld"), "im"))].to_vec())
+    }
+    rows.push(["New base impedance Z_base,new (Ohm)", er_display(out, "zBaseNew")].to_vec())
+    rows.push(["New base current I_base,new (A)", er_display(out, "iBaseNew")].to_vec())
+    rows.push(["New base admittance Y_base,new (S)", er_display(out, "yBaseNew")].to_vec())
+    rows.push(["Actual impedance Z (Ohm)", er_complex_text(amount_at(value_at(out, "zActual"), "re"), amount_at(value_at(out, "zActual"), "im"))].to_vec())
+    rows.push(["Actual magnitude |Z| (Ohm)", er_cell(value_at(value_at(out, "zActual"), "mag"))].to_vec())
+    rows.push(["New per-unit Z_pu,new (pu)", er_complex_text(amount_at(value_at(out, "zPuNew"), "re"), amount_at(value_at(out, "zPuNew"), "im"))].to_vec())
+    rows.push(["New per-unit magnitude |Z_pu,new| (pu)", er_cell(value_at(value_at(out, "zPuNew"), "mag"))].to_vec())
+    rows.push(["New per-unit angle (deg)", er_cell(value_at(value_at(out, "zPuNew"), "deg"))].to_vec())
+    page.view.push(eng_data_table("Per-unit conversion (${er_raw(out, "systemType")})", ["Metric", "Value"].to_vec(), rows.clone()))
+    return "Z_pu,new = ${er_complex_text(amount_at(value_at(out, "zPuNew"), "re"), amount_at(value_at(out, "zPuNew"), "im"))} pu."
+}
+
+fn er_show_threephase(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("threePhase", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Load line voltage V_AB (V)", er_complex_text(amount_at(value_at(out, "vLineLoad"), "re"), amount_at(value_at(out, "vLineLoad"), "im")), er_cell(value_at(value_at(out, "vLineLoad"), "mag")), er_cell(value_at(value_at(out, "vLineLoad"), "deg"))].to_vec())
+    rows1.push(["Load phase voltage V_ph (V)", er_complex_text(amount_at(value_at(out, "vPhaseLoad"), "re"), amount_at(value_at(out, "vPhaseLoad"), "im")), er_cell(value_at(value_at(out, "vPhaseLoad"), "mag")), er_cell(value_at(value_at(out, "vPhaseLoad"), "deg"))].to_vec())
+    rows1.push(["Line current I_a (A)", er_complex_text(amount_at(value_at(out, "iLine"), "re"), amount_at(value_at(out, "iLine"), "im")), er_cell(value_at(value_at(out, "iLine"), "mag")), er_cell(value_at(value_at(out, "iLine"), "deg"))].to_vec())
+    rows1.push(["Load phase current I_ph (A)", er_complex_text(amount_at(value_at(out, "iPhase"), "re"), amount_at(value_at(out, "iPhase"), "im")), er_cell(value_at(value_at(out, "iPhase"), "mag")), er_cell(value_at(value_at(out, "iPhase"), "deg"))].to_vec())
+    page.view.push(eng_data_table("Three-phase ${er_raw(out, "connection")} load phasors", ["Quantity", "Rectangular", "Magnitude", "Angle (deg)"].to_vec(), rows1))
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Load active power P (W)", er_display(out, "pLoad")].to_vec())
+    rows2.push(["Load reactive power Q (VAR)", er_display(out, "qLoad")].to_vec())
+    rows2.push(["Load apparent power |S| (VA)", er_display(out, "sLoad")].to_vec())
+    rows2.push(["Load power factor", "${er_raw(out, "pf")} (${er_raw(out, "pfType")})"].to_vec())
+    rows2.push(["Source active power P_src (W)", er_display(out, "pSource")].to_vec())
+    rows2.push(["Line active loss P_line (W)", er_display(out, "pLineLoss")].to_vec())
+    rows2.push(["Equivalent Wye Z_Y (Ohm)", er_complex_text(amount_at(value_at(out, "zYEquiv"), "re"), amount_at(value_at(out, "zYEquiv"), "im"))].to_vec())
+    rows2.push(["Equivalent Delta Z_Delta (Ohm)", er_complex_text(amount_at(value_at(out, "zDeltaEquiv"), "re"), amount_at(value_at(out, "zDeltaEquiv"), "im"))].to_vec())
+    page.view.push(eng_data_table("Power and equivalent impedances", ["Metric", "Value"].to_vec(), rows2))
+    return "I_line = ${er_cell(value_at(value_at(out, "iLine"), "mag"))} A, P_load = ${er_display(out, "pLoad")} W, pf = ${er_display(out, "pf")} ${er_raw(out, "pfType")}."
+}
+
+fn er_show_pfcorrection(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("pfCorrection", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    rows.push(["Existing reactive power Q_old (VAR)", er_display(out, "qOld")].to_vec())
+    rows.push(["Target reactive power Q_new (VAR)", er_display(out, "qNew")].to_vec())
+    rows.push(["Required compensation Q_c (VAR)", er_display(out, "qComp")].to_vec())
+    rows.push(["Compensation type", er_display(out, "compensationKind")].to_vec())
+    rows.push(["Old apparent power S_old (VA)", er_display(out, "sOld")].to_vec())
+    rows.push(["New apparent power S_new (VA)", er_display(out, "sNew")].to_vec())
+    rows.push(["Old line current I_old (A)", er_display(out, "iOld")].to_vec())
+    rows.push(["New line current I_new (A)", er_display(out, "iNew")].to_vec())
+    rows.push(["Line current reduction (%)", er_display(out, "currentReductionPct")].to_vec())
+    rows.push(["Feeder I^2*R loss reduction (%)", er_display(out, "lossReductionPct")].to_vec())
+    if er_raw(out, "compensationKind") == "capacitive" {
+        er_insert(mut rows, 4, ["Capacitance per phase (${er_raw(out, "bankConnection")}) (F)", er_display(out, "cPerPhase")].to_vec())
+        er_insert(mut rows, 5, ["Capacitance per phase (uF)", er_fmt((amount_at(out, "cPerPhase") * 1000000.0))].to_vec())
+    }
+    else {
+        if er_raw(out, "compensationKind") == "inductive" {
+            er_insert(mut rows, 4, ["Inductance per phase (${er_raw(out, "bankConnection")}) (H)", er_display(out, "lPerPhase")].to_vec())
+        }
+    }
+    page.view.push(eng_data_table("Power factor correction summary", ["Metric", "Value"].to_vec(), rows.clone()))
+    return "Q_comp = ${er_fmt((amount_at(out, "qComp") / 1000.0))} kVAR; current reduced by ${er_display(out, "currentReductionPct")}%."
+}
+
+fn er_show_txline(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("transmissionLine", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["A (dimensionless)", er_complex_text(amount_at(value_at(out, "A"), "re"), amount_at(value_at(out, "A"), "im")), er_cell(value_at(value_at(out, "A"), "mag")), er_cell(value_at(value_at(out, "A"), "deg"))].to_vec())
+    rows1.push(["B (Ohm)", er_complex_text(amount_at(value_at(out, "B"), "re"), amount_at(value_at(out, "B"), "im")), er_cell(value_at(value_at(out, "B"), "mag")), er_cell(value_at(value_at(out, "B"), "deg"))].to_vec())
+    rows1.push(["C (S)", er_complex_text(amount_at(value_at(out, "C"), "re"), amount_at(value_at(out, "C"), "im")), er_cell(value_at(value_at(out, "C"), "mag")), er_cell(value_at(value_at(out, "C"), "deg"))].to_vec())
+    rows1.push(["D (dimensionless)", er_complex_text(amount_at(value_at(out, "D"), "re"), amount_at(value_at(out, "D"), "im")), er_cell(value_at(value_at(out, "D"), "mag")), er_cell(value_at(value_at(out, "D"), "deg"))].to_vec())
+    page.view.push(eng_data_table("ABCD parameters (${er_raw(out, "model")} line, ${er_display(out, "lengthKm")} km)", ["Parameter", "Rectangular", "Magnitude", "Angle (deg)"].to_vec(), rows1))
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Sending L-L voltage |Vs| (V RMS)", er_display(out, "vsLine")].to_vec())
+    rows2.push(["Sending phase voltage angle (deg)", er_cell(value_at(value_at(out, "vsPh"), "deg"))].to_vec())
+    rows2.push(["Sending current |Is| (A RMS)", er_cell(value_at(value_at(out, "is"), "mag"))].to_vec())
+    rows2.push(["Receiving current |Ir| (A RMS)", er_cell(value_at(value_at(out, "ir"), "mag"))].to_vec())
+    rows2.push(["Sending active power Ps (W)", er_display(out, "pSend")].to_vec())
+    rows2.push(["Sending reactive power Qs (VAR)", er_display(out, "qSend")].to_vec())
+    rows2.push(["Real power loss P_loss (W)", er_display(out, "pLoss")].to_vec())
+    rows2.push(["Voltage regulation (%)", er_display(out, "voltageRegulationPct")].to_vec())
+    rows2.push(["Transmission efficiency (%)", er_display(out, "efficiencyPct")].to_vec())
+    rows2.push(["Lossless surge impedance Z0 (Ohm)", if value_at(out, "z0Lossless").is_null() { "N/A (Y neglected)" } else { er_display(out, "z0Lossless") }].to_vec())
+    rows2.push(["Surge impedance loading SIL (W)", if value_at(out, "sil").is_null() { "N/A" } else { er_display(out, "sil") }].to_vec())
+    rows2.push(["|AD - BC - 1| check", er_display(out, "reciprocityError")].to_vec())
+    page.view.push(eng_data_table("Sending and receiving performance", ["Metric", "Value"].to_vec(), rows2))
+    return "|Vs| = ${er_fmt((amount_at(out, "vsLine") / 1000.0))} kV, VR = ${er_display(out, "voltageRegulationPct")}%, efficiency = ${er_display(out, "efficiencyPct")}%."
+}
+
+fn er_show_fault(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("faultAnalysis", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    rows1.push(["Base current I_base (A)", er_display(out, "iBase")].to_vec())
+    rows1.push(["Peak fault current (pu)", er_display(out, "faultCurrentPu")].to_vec())
+    rows1.push(["Peak fault current (A)", er_display(out, "faultCurrentA")].to_vec())
+    rows1.push(["Ground return current |3*Ia0| (pu)", er_cell(value_at(value_at(out, "groundCurrent"), "mag"))].to_vec())
+    rows1.push(["Ground return current (A)", er_fmt((amount_at(value_at(out, "groundCurrent"), "mag") * amount_at(out, "iBase")))].to_vec())
+    rows1.push(["Fault level (MVA)", er_display(out, "faultMva")].to_vec())
+    page.view.push(eng_data_table("Fault summary (${std.text.upper(er_raw(out, "faultType"))})", ["Metric", "Value"].to_vec(), rows1))
+    let rows2 = Vec.new<Vec<str>>()
+    rows2.push(["Zero (0)", er_complex_text(amount_at(value_at(value_at(out, "sequenceCurrents"), "i0"), "re"), amount_at(value_at(value_at(out, "sequenceCurrents"), "i0"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceCurrents"), "i0"), "mag")), er_complex_text(amount_at(value_at(value_at(out, "sequenceVoltages"), "v0"), "re"), amount_at(value_at(value_at(out, "sequenceVoltages"), "v0"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceVoltages"), "v0"), "mag"))].to_vec())
+    rows2.push(["Positive (1)", er_complex_text(amount_at(value_at(value_at(out, "sequenceCurrents"), "i1"), "re"), amount_at(value_at(value_at(out, "sequenceCurrents"), "i1"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceCurrents"), "i1"), "mag")), er_complex_text(amount_at(value_at(value_at(out, "sequenceVoltages"), "v1"), "re"), amount_at(value_at(value_at(out, "sequenceVoltages"), "v1"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceVoltages"), "v1"), "mag"))].to_vec())
+    rows2.push(["Negative (2)", er_complex_text(amount_at(value_at(value_at(out, "sequenceCurrents"), "i2"), "re"), amount_at(value_at(value_at(out, "sequenceCurrents"), "i2"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceCurrents"), "i2"), "mag")), er_complex_text(amount_at(value_at(value_at(out, "sequenceVoltages"), "v2"), "re"), amount_at(value_at(value_at(out, "sequenceVoltages"), "v2"), "im")), er_cell(value_at(value_at(value_at(out, "sequenceVoltages"), "v2"), "mag"))].to_vec())
+    page.view.push(eng_data_table("Sequence currents and voltages at fault bus (pu)", ["Sequence", "Current (pu)", "|I| (pu)", "Voltage (pu)", "|V| (pu)"].to_vec(), rows2))
+    let rows3 = Vec.new<Vec<str>>()
+    rows3.push(["Phase a", er_complex_text(amount_at(value_at(value_at(out, "phaseCurrents"), "a"), "re"), amount_at(value_at(value_at(out, "phaseCurrents"), "a"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseCurrents"), "a"), "mag") * amount_at(out, "iBase"))), er_complex_text(amount_at(value_at(value_at(out, "phaseVoltages"), "a"), "re"), amount_at(value_at(value_at(out, "phaseVoltages"), "a"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseVoltages"), "a"), "mag") * amount_at(out, "vBasePh")))].to_vec())
+    rows3.push(["Phase b", er_complex_text(amount_at(value_at(value_at(out, "phaseCurrents"), "b"), "re"), amount_at(value_at(value_at(out, "phaseCurrents"), "b"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseCurrents"), "b"), "mag") * amount_at(out, "iBase"))), er_complex_text(amount_at(value_at(value_at(out, "phaseVoltages"), "b"), "re"), amount_at(value_at(value_at(out, "phaseVoltages"), "b"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseVoltages"), "b"), "mag") * amount_at(out, "vBasePh")))].to_vec())
+    rows3.push(["Phase c", er_complex_text(amount_at(value_at(value_at(out, "phaseCurrents"), "c"), "re"), amount_at(value_at(value_at(out, "phaseCurrents"), "c"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseCurrents"), "c"), "mag") * amount_at(out, "iBase"))), er_complex_text(amount_at(value_at(value_at(out, "phaseVoltages"), "c"), "re"), amount_at(value_at(value_at(out, "phaseVoltages"), "c"), "im")), er_fmt((amount_at(value_at(value_at(out, "phaseVoltages"), "c"), "mag") * amount_at(out, "vBasePh")))].to_vec())
+    page.view.push(eng_data_table("Phase currents and voltages", ["Phase", "Current (pu)", "|I| (A)", "Voltage (pu)", "|V_ph| (V)"].to_vec(), rows3))
+    return "${std.text.upper(er_raw(out, "faultType"))} fault current = ${er_display(out, "faultCurrentPu")} pu (${er_display(out, "faultCurrentA")} A)."
+}
+
+fn er_show_loadflow(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_power_model("loadFlow", fields)?)
+    let rows1 = Vec.new<Vec<str>>()
+    for b in value_list(out, "buses") {
+        rows1.push([er_display(b, "id"), er_display(b, "type"), er_display(b, "vMag"), er_display(b, "angleDeg"), er_display(b, "pCalc"), er_display(b, "qCalc")].to_vec())
+    }
+    page.view.push(eng_data_table("Bus solution (${er_raw(out, "iterations")} NR iterations, max mismatch = ${exponent_words(amount_at(out, "maxMismatch"), 2)} pu)", ["Bus", "Type", "|V| (pu)", "Angle (deg)", "P_calc (pu)", "Q_calc (pu)"].to_vec(), rows1))
+    let rows3 = Vec.new<Vec<str>>()
+    for br in value_list(out, "branches") {
+        rows3.push([er_display(br, "from"), er_display(br, "to"), er_display(br, "pFromTo"), er_display(br, "qFromTo"), er_display(br, "pToFrom"), er_display(br, "qToFrom"), er_display(br, "pLoss"), er_display(br, "qLoss")].to_vec())
+    }
+    page.view.push(eng_data_table("Branch power flows and losses (pu)", ["From", "To", "P_ij (pu)", "Q_ij (pu)", "P_ji (pu)", "Q_ji (pu)", "P_loss (pu)", "Q_loss (pu)"].to_vec(), rows3))
+    page.view.push(eng_p("Total network loss: P_loss = ${er_cell(value_at(value_at(out, "totalLoss"), "p"))} pu, Q_loss = ${er_cell(value_at(value_at(out, "totalLoss"), "q"))} pu."))
+    return "Converged in ${er_raw(out, "iterations")} Newton-Raphson iterations across ${list_items(value_at(out, "buses")).len()} buses."
+}

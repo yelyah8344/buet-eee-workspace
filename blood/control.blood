@@ -723,9 +723,12 @@ fn state_space(params: std.json.Value, mut out: std.json.ObjectBuilder) fails { 
 
 fn control_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
+    er_control_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_control_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
     let out = std.json.object()
-    let params = value_at(root, "params")
-    if read_text(root, "op") == "stateSpace" { state_space(params, mut out)? } else { transfer_function(params, mut out)? }
+    if op == "stateSpace" { state_space(params, mut out)? } else { transfer_function(params, mut out)? }
     out.finish().encode()
 }
 

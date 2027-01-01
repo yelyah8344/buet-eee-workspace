@@ -2,7 +2,9 @@
 (function () {
   "use strict";
   const $ = id => document.getElementById(id);
-  const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const { ask, draw, replace } = window.PlannerView;
+  const screen = (part, data) => ask("academics", { part, ...data });
+
   function init() {
     if (!$("academics-heading")) return;
     const term = $("academics-term");
@@ -34,63 +36,64 @@
     }
     async function openHandbook(code, button) {
       button.disabled = true;
-      say("Opening the " + code + " handbook…");
+      say(screen("message", { key: "opening", code }));
       const opened = await window.Study.openHandbook(code);
       button.disabled = false;
       say(opened ? "" : $("study-status").textContent);
     }
 
-    function courseRow(item) {
-      const sem = term.value, lab = item.theory === false;
+    function run([action, first, second], event) {
+      if (action === "open") {
+        if (first === "topics") openTopics(second);
+        else if (first === "sheets") openSheets(second);
+        else openNotes(second);
+      } else if (action === "handbook") {
+        void openHandbook(first, event.target);
+      } else if (action === "questions") {
+        openQuestions(first);
+      } else if (action === "notes") {
+        openNotes(first);
+      }
+    }
+
+    function describeCourse(sem, item) {
       // Materials are filed under one code of a combined entry; notes stay under the entry itself.
       const codes = window.CGPA.codesOf(item.code);
       const study = window.BUET_STUDY?.[sem]?.find(c => codes.includes(c.code));
       const topics = study?.topics || [];
       const done = topics.filter(t => window.Study.statusOf(study.code, t.section) === "ready").length;
       const [asked, entries] = window.TermFinals.counts(sem).find(([code]) => codes.includes(code)) || [];
-      const sheets = lab && window.LabSheets?.has(item.code);
-      const notes = window.Notebooks?.list(sem, item.code).length || 0;
-
-      const row = el("li", "");
-      row.className = "shelf-row" + (lab ? " is-lab" : "");
-      row.style.setProperty("--share", topics.length ? done / topics.length : 0);
-      const part = (className, text) => Object.assign(el("span", text), { className });
-      const main = el("button", "");
-      main.type = "button";
-      main.className = "shelf-open";
-      main.append(part("shelf-code", item.code), part("shelf-name", item.name),
-        part("shelf-state", topics.length ? done + " of " + topics.length + " topics done" : sheets ? "Lab sheets" : "Notes only"));
-      main.addEventListener("click", () => topics.length ? openTopics(study.code) : sheets ? openSheets(item.code) : openNotes(item.code));
-
-      const more = el("div", "");
-      more.className = "shelf-more";
-      const add = (label, run, code) => {
-        const button = el("button", label);
-        button.type = "button";
-        button.className = "planner-button";
-        button.setAttribute("aria-label", item.code + ": " + label);
-        button.addEventListener("click", () => run(code, button));
-        more.append(button);
+      return {
+        code: item.code,
+        name: item.name,
+        lab: item.theory === false,
+        topicsTotal: topics.length,
+        topicsDone: done,
+        studyCode: study?.code || "",
+        askedCode: asked || "",
+        pastCount: entries || 0,
+        sheets: Boolean(item.theory === false && window.LabSheets?.has(item.code)),
+        notes: window.Notebooks?.list(sem, item.code).length || 0,
       };
-      if (topics.length) add("Handbook", openHandbook, study.code);
-      if (entries) add(entries + " past questions", openQuestions, asked);
-      add(notes ? notes + (notes === 1 ? " note" : " notes") : "Notes", openNotes, item.code);
-      row.append(main, more);
-      return row;
     }
 
     function renderCourses() {
-      const courses = catalog.SEMESTERS[term.value].courses;
-      const topics = window.BUET_STUDY?.[term.value] || [];
-      const total = topics.reduce((sum, c) => sum + c.topics.length, 0);
-      const done = topics.reduce((sum, c) => sum + c.topics.filter(t => window.Study.statusOf(c.code, t.section) === "ready").length, 0);
-      $("academics-fact").textContent = total ? done + " of " + total + " topics done." : courses.length + " courses this term. No topics or past questions yet.";
-      $("academics-courses").replaceChildren(...courses.map(courseRow));
-      say(topics.length ? "" : "Topics, handbooks, past questions and lab sheets are not ready for " + catalog.SEMESTERS[term.value].label +
-        " yet. Your notes, routine, marks and the tools all work. You can pick another term above.");
+      const sem = term.value;
+      const meta = catalog.SEMESTERS[sem];
+      const study = window.BUET_STUDY?.[sem] || [];
+      const view = screen("courses", {
+        termLabel: meta.label,
+        hasStudy: study.length > 0,
+        courses: meta.courses.map(item => describeCourse(sem, item)),
+      });
+      $("academics-fact").textContent = view.fact;
+      replace($("academics-courses"), view.rows, run);
+      say(view.status);
     }
 
-    for (const id of catalog.SEM_ORDER) term.add(new Option(catalog.SEMESTERS[id].label, id));
+    draw(term, screen("terms", {
+      terms: catalog.SEM_ORDER.map(id => ({ value: id, label: catalog.SEMESTERS[id].label })),
+    }), () => {});
     term.value = catalog.active();
     renderCourses();
     term.addEventListener("change", renderCourses);

@@ -1,11 +1,12 @@
-/* Read-only dashboard for the active semester. Planner tools continue to own schedule state. */
+/* The Dashboard. Blood draws its lists (blood/dashboard.blood); this file gathers the records and opens what is pressed.
+   Planner tools continue to own schedule state. */
 (function () {
   "use strict";
   const $ = id => document.getElementById(id);
   const tools = window.PlannerTools;
   const core = window.PlannerBlood;
-  const el = (tag, className, text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
-  const fingerprints = new Map();
+  const { ask, draw, create } = window.PlannerView;
+  const extra = (part, data) => ask("dashboardExtra", { part, ...data });
   const files = new Map();
   let current = null;
   let queued = false;
@@ -15,17 +16,10 @@
     return core.records(core.pending_work, lists).map(({ list, at, kind }) => ({ ...lists[list][at], kind }));
   }
 
-  function courseProgress(snapshot, outline, statusOf) {
-    const topics = new Map(outline.map(course => [course.code, course.topics]));
-    return snapshot.courses.filter(course => topics.get(course.code)?.length).map(course => {
-      const statuses = topics.get(course.code).map(topic => statusOf(course.code, topic.section));
-      return {
-        code: course.code, name: course.name, topics: statuses.length,
-        done: statuses.filter(status => status === "ready").length,
-        review: statuses.filter(status => status === "review").length,
-      };
-    });
-  }
+  const topicStatuses = (snapshot, outline, statusOf) => snapshot.courses.map(({ code, name }) => ({
+    code, name, statuses: (outline.find(course => course.code === code)?.topics || []).map(topic => statusOf(code, topic.section) || ""),
+  }));
+  const courseProgress = (snapshot, outline, statusOf) => ask("topics", { progress: topicStatuses(snapshot, outline, statusOf) });
 
   const openView = view => window.PlannerNav.go(view);
 
@@ -46,146 +40,35 @@
     }
   }
 
-  function button(label, action, className = "planner-button") {
-    const node = el("button", className, label);
-    node.type = "button";
-    node.addEventListener("click", action);
-    return node;
-  }
-
-  function list(id, rows, make, signature = rows) {
-    const stamp = JSON.stringify(signature);
-    if (fingerprints.get(id) === stamp) return;
-    fingerprints.set(id, stamp);
-    $(id).replaceChildren(...rows.map(make));
-  }
-
-  // A box shows only while it holds something. Below the boxes, a button to add each missing kind takes its place.
-  function showBox(id, filled) {
+  const filled = {};
+  function showBox(id, on) {
     const box = document.querySelector('[data-box="' + id + '"]');
     if (!box) return;
-    box.hidden = !filled;
+    filled[id] = Boolean(on);
+    box.hidden = !on;
     const buttons = [...document.querySelectorAll("[data-fills]")];
-    for (const node of buttons) {
-      node.hidden = node.dataset.fills.split(" ").every(name => !document.querySelector('[data-box="' + name + '"]').hidden);
+    const hidden = ask("addButtons", { filled, fills: buttons.map(node => node.dataset.fills) });
+    buttons.forEach((node, i) => { node.hidden = hidden[i]; });
+    $("dashboard-add").hidden = hidden.every(Boolean);
+  }
+
+  async function openFile(id) {
+    const status = $("dashboard-file-status");
+    status.textContent = "";
+    const opened = await Promise.resolve().then(() => files.get(current.snapshot.sem + "|" + id).open()).catch(() => false);
+    if (opened === false) status.textContent = extra("message", { key: "fileOpenFailed" });
+  }
+
+  function run([name, value, topics]) {
+    if (name === "go") openView(value);
+    else if (name === "course") openCourse(value, Boolean(topics));
+    else if (name === "file") openFile(value);
+    else if (name === "note") window.Notebooks?.open(value);
+    else if (name === "lesson") {
+      openView("study");
+      window.Learn?.showTab("sessions");
+      window.Learn?.open(value);
     }
-    $("dashboard-add").hidden = buttons.every(node => node.hidden);
-  }
-
-  function entry(title, detail, tag) {
-    const li = el("li", "dashboard-entry");
-    const labels = el("div", "dashboard-entry-copy");
-    labels.append(el("strong", "", title));
-    if (detail) labels.append(el("small", "", detail));
-    li.append(labels);
-    if (tag) li.append(el("span", "dashboard-tag", tag));
-    return li;
-  }
-
-  function dateText(date, today) {
-    return !date ? "No due date" : date === today ? "Today" : tools.dateLabel(date);
-  }
-
-  function counts(snapshot) {
-    const values = [
-      [snapshot.courses.length, "Courses", "academics"],
-      [snapshot.courses.reduce((sum, course) => sum + (window.CGPA?.credits(course) || 0), 0), "Credits on the term plan", "results"],
-    ];
-    const stamp = JSON.stringify(values);
-    if (fingerprints.get("counts") === stamp) return;
-    fingerprints.set("counts", stamp);
-    $("ov-counts").replaceChildren(...values.map(([value, label, view]) => {
-      const card = button("", () => openView(view), "count-box");
-      card.append(el("span", "num", String(value)), el("span", "lbl", label));
-      return card;
-    }));
-  }
-
-  function renderSchedule(snapshot, today, pending) {
-    const exams = pending.filter(event => ["ct", "lab", "exam"].includes(event.type) && event.date >= today && event.date <= tools.shiftDate(today, 14));
-    const reports = snapshot.courses.flatMap(course => window.Sessional?.workFor(snapshot.sem, course.code) || [])
-      .filter(item => item.kind === "report");
-    const work = workItems(snapshot, pending, reports);
-    counts(snapshot);
-    showBox("exams", exams.length);
-    showBox("work", work.length);
-    const kinds = { ct: "Class test", lab: "Lab assessment", exam: "Exam" };
-    list("ov-upcoming", exams, event =>
-      entry([event.course, event.title].filter(Boolean).join(" · "),
-        [dateText(event.date, today), event.time, event.place].filter(Boolean).join(" · "), kinds[event.type]), [today, exams]);
-    list("dashboard-work", work, item => {
-      const overdue = item.date && item.date < today;
-      const row = entry([item.course, item.title].filter(Boolean).join(" · "),
-        [item.kind, dateText(item.date, today), item.time].filter(Boolean).join(" · "), overdue ? "Overdue" : "");
-      if (overdue) row.classList.add("dashboard-overdue");
-      return row;
-    }, [today, work]);
-  }
-
-  function renderTerm(snapshot, today) {
-    if (!window.TermCalendar) return;
-    const rows = window.TermCalendar.summary(snapshot.sem, today);
-    showBox("term", rows.length);
-    list("dashboard-term", rows, row => entry(row.title, row.detail, row.tag));
-  }
-
-  function renderCourses(snapshot) {
-    const courses = courseProgress(snapshot, window.BUET_STUDY?.[snapshot.sem] || [],
-      (code, section) => window.Study?.statusOf(code, section));
-    showBox("courses", courses.length);
-    list("dashboard-courses", courses, course => {
-      const li = el("li", "dashboard-progress-row");
-      const title = button(course.code, () => openCourse(course.code, true), "dashboard-link");
-      title.title = course.name;
-      const progress = document.createElement("progress");
-      progress.value = course.done;
-      progress.max = course.topics;
-      progress.setAttribute("aria-label", course.code + " topics done");
-      li.append(title, progress, el("small", "", course.done + " of " + course.topics + " topics" + (course.review ? ", " + course.review + " to review" : "")));
-      return li;
-    }, [snapshot.sem, courses]);
-  }
-
-  function renderRecent(snapshot) {
-    const recent = [...files.values()].filter(file => file.sem === snapshot.sem).reverse().slice(0, 4);
-    list("dashboard-files", recent, file => {
-      const li = el("li");
-      li.append(button(file.title, async () => {
-        const status = $("dashboard-file-status");
-        status.textContent = "";
-        try {
-          const opened = await file.open();
-          if (opened === false) status.textContent = "Could not reopen this PDF. Open it again from Study or Academics.";
-        } catch {
-          status.textContent = "Could not reopen this PDF. Open it again from Study or Academics.";
-        }
-      }, "dashboard-link"));
-      return li;
-    }, [snapshot.sem, recent.map(({ id, title }) => [id, title])]);
-    const codes = new Set(snapshot.courses.map(course => course.code));
-    const sessions = (window.LearnStore?.listSessions() || []).map(session => ({
-      id: session.id, title: session.title, kind: session.kind, code: session.section?.course || session.folder,
-    })).filter(session => codes.has(session.code)).slice(0, 4);
-    list("dashboard-lessons", sessions, session => {
-      const li = el("li", "dashboard-entry");
-      li.append(button(session.title, () => {
-        openView("study");
-        window.Learn?.showTab("sessions");
-        window.Learn?.open(session.id);
-      }, "dashboard-link"), el("span", "dashboard-tag", session.kind === "practice" ? "Practice" : "Lesson"));
-      return li;
-    }, [snapshot.sem, sessions]);
-    const notebooks = (window.Notebooks?.list(snapshot.sem) || []).slice(0, 4);
-    list("dashboard-notebooks", notebooks, note => {
-      const li = el("li", "dashboard-entry");
-      li.append(button(note.title, () => window.Notebooks?.open(note.id), "dashboard-link"),
-        el("span", "dashboard-tag", note.course || "General"));
-      return li;
-    }, [snapshot.sem, notebooks.map(note => [note.id, note.title, note.course])]);
-    for (const [id, rows] of [["dashboard-files", recent], ["dashboard-lessons", sessions], ["dashboard-notebooks", notebooks]]) {
-      $(id).parentElement.hidden = !rows.length;
-    }
-    showBox("recent", recent.length || sessions.length || notebooks.length);
   }
 
   function render(snapshot, today, pending) {
@@ -194,11 +77,26 @@
     if (!$("view-overview").classList.contains("active")) return;
     $("dashboard-semester").textContent = window.BUET_CATALOG?.SEMESTERS[snapshot.sem]?.label || snapshot.sem;
     window.PlannerWeek?.render($("week-board"), snapshot, today, { openView, openCourse });
-    renderTerm(snapshot, today);
-    renderSchedule(snapshot, today, pending);
-    renderCourses(snapshot);
-    renderRecent(snapshot);
+    const { sem, courses, assignments } = snapshot;
+    const page = ask("dashboard", {
+      today, pending, assignments, courses: courses.map(({ code, name }) => ({ code, name })),
+      reports: courses.flatMap(course => window.Sessional?.workFor(sem, course.code) || []).filter(item => item.kind === "report"),
+      credits: courses.reduce((sum, course) => sum + (window.CGPA?.credits(course) || 0), 0),
+      term: window.TermCalendar?.summary(sem, today) || [],
+      progress: topicStatuses(snapshot, window.BUET_STUDY?.[sem] || [], (code, section) => window.Study?.statusOf(code, section)),
+      files: [...files.values()].filter(file => file.sem === sem).reverse().slice(0, 4).map(({ id, title }) => ({ id, title })),
+      lessons: (window.LearnStore?.listSessions() || []).map(({ id, title, kind, section, folder }) => ({ id, title, kind, code: section?.course || folder })),
+      notebooks: (window.Notebooks?.list(sem) || []).map(({ id, title, course }) => ({ id, title, course })),
+    });
+    for (const [id, kids] of Object.entries(page.parts)) {
+      if (!$(id)) continue;
+      draw($(id), kids, run);
+      if (/files|lessons|notebooks/.test(id)) $(id).parentElement.hidden = !kids.length;
+    }
+    for (const [id, on] of Object.entries(page.boxes)) showBox(id, on);
   }
+
+  const redraw = () => { if (current) render(current.snapshot, current.today, current.pending); };
 
   function recordFile(file) {
     if (!file.sem || !file.id) return;
@@ -206,8 +104,7 @@
     files.delete(key);
     files.set(key, file);
     if (files.size > 24) files.delete(files.keys().next().value);
-    fingerprints.delete("dashboard-files");
-    if (current && $("view-overview").classList.contains("active")) renderRecent(current.snapshot);
+    redraw();
   }
 
   // Boxes swap places by dragging a heading or its handle, or with the arrow keys on the handle.
@@ -221,14 +118,11 @@
   }
 
   function termBox() {
-    const box = el("section", "card"), head = el("div", "dashboard-card-head"), rows = el("ul", "");
-    const heading = el("h3", "", "Term calendar");
-    box.dataset.box = "term";
-    box.hidden = true;
-    box.setAttribute("aria-labelledby", heading.id = "dashboard-term-heading");
-    rows.id = "dashboard-term";
-    head.append(heading, el("span", "dashboard-tag", "Tentative"), button("All dates", () => window.TermCalendar.open(current.snapshot.sem)));
-    box.append(head, rows);
+    const view = extra("termBox");
+    const box = create(view);
+    draw(box, view[2], ([action]) => {
+      if (action === "allDates") window.PlannerNav.termDates();
+    });
     return box;
   }
 
@@ -247,16 +141,12 @@
 
     for (const [id, box] of boxes) {
       const heading = box.querySelector("h3");
-      const handle = button("⠿", () => {}, "dashboard-move");
-      handle.setAttribute("aria-label", "Move " + heading.textContent + ". Drag it onto another box, or use the arrow keys.");
-      handle.title = "Drag onto another box to swap them";
+      const handle = create(extra("moveHandle", { heading: heading.textContent }));
       heading.before(handle);
       handle.addEventListener("keydown", event => {
-        const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-        if (!step) return;
+        if (!event.key.startsWith("Arrow")) return;
         event.preventDefault();
-        const shown = order.filter(name => !boxes.get(name).hidden);
-        const other = shown[shown.indexOf(id) + step];
+        const other = ask("nextBox", { id, key: event.key, shown: order.filter(name => !boxes.get(name).hidden) });
         if (other) { swap(id, other); handle.focus(); }
       });
       const start = event => {
@@ -302,13 +192,14 @@
 
   function init() {
     if (!$("dashboard-semester")) return;
+    const labels = extra("notesLabels");
     const heading = $("dashboard-notebooks")?.previousElementSibling;
-    if (heading) heading.textContent = "Recent notes pages";
+    if (heading) heading.textContent = labels.heading;
     for (const link of document.querySelectorAll('[data-dashboard-go="notebooks"]')) {
       const title = link.querySelector("strong");
-      if (title) title.textContent = "Notes";
+      if (title) title.textContent = labels.cardTitle;
       else {
-        link.textContent = "Notes page";
+        link.textContent = labels.addLabel;
         link.addEventListener("click", () => window.Notebooks?.selectPane("pages"));
       }
     }
@@ -316,9 +207,7 @@
     for (const action of document.querySelectorAll("[data-dashboard-go]")) {
       action.addEventListener("click", () => openView(action.dataset.dashboardGo));
     }
-    document.addEventListener("planner:notebooks-changed", () => {
-      if (current && $("view-overview").classList.contains("active")) renderRecent(current.snapshot);
-    });
+    document.addEventListener("planner:notebooks-changed", redraw);
     document.addEventListener("planner:store-change", ({ detail }) => {
       if (!/^bsd_(?:planner_tools|study|learn_sessions|cgpa|sessional|term_calendar)_v1$/.test(detail?.key) || queued) return;
       queued = true;
@@ -330,9 +219,7 @@
   }
 
   function removeFile(sem, id) {
-    if (files.delete(sem + "|" + id) && current && $("view-overview").classList.contains("active")) {
-      renderRecent(current.snapshot);
-    }
+    if (files.delete(sem + "|" + id)) redraw();
   }
 
   window.PlannerDashboard = Object.freeze({ render, showBox, recordFile, removeFile, workItems, courseProgress, swapped, savedOrder });

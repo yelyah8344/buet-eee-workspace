@@ -1,0 +1,161 @@
+namespace planner
+
+// Lab sheets (lab-sheets.js), course books (books.js), and engineering picker (engineering-picker.js).
+
+fn lbt_opt(value: str, label: str) -> str {
+    tree("option", [attr("value", value)].to_vec(), [quoted(label)].to_vec())
+}
+
+// ── lab-sheets.js ──
+
+fn lbs_no_sheets(term: str) -> str {
+    "There are no lab sheets for $term yet. Your readings and report still work."
+}
+
+fn lbs_term_options(root: std.json.Value) -> str {
+    let out = none_yet()
+    for label in text_items(root, "terms") { out.push(lbt_opt(label.clone(), label)) }
+    trees(out)
+}
+
+fn lbs_course_options(root: std.json.Value) -> str {
+    let out = none_yet()
+    for label in text_items(root, "courses") { out.push(lbt_opt(label.clone(), label)) }
+    trees(out)
+}
+
+fn lbs_experiments(root: std.json.Value) -> str {
+    let out = none_yet()
+    for g in value_list(root, "groups") {
+        let label = read_text(g, "label")
+        let opts = none_yet()
+        for s in value_list(g, "sheets") {
+            opts.push(lbt_opt(read_text(s, "file"), read_text(s, "title")))
+        }
+        if label.is_empty() {
+            for o in opts { out.push(o.clone()) }
+        } else {
+            out.push(tree("optgroup", [attr("label", label)].to_vec(), opts))
+        }
+    }
+    trees(out)
+}
+
+fn lbs_msg(root: std.json.Value) -> str {
+    let term = read_text(root, "term")
+    match read_text(root, "key") {
+        "noSheets" => lbs_no_sheets(term),
+        "noSheetsPick" => "${lbs_no_sheets(term)} Pick another term to see its sheets.",
+        "noSheetsSignedOut" => "${lbs_no_sheets(term)} To open another term's sheets, sign in with your BUET EEE account in Settings.",
+        "downloading" => "Downloading PDF…",
+        "opening" => "Opening PDF…",
+        "loadFailed" => "Could not load this lab sheet. Check your connection and BUET EEE sign-in.",
+        "readerTitle" => "${read_text(root, "course")} · ${read_text(root, "title")}",
+        _ => ""
+    }
+}
+
+// ── books.js ──
+
+fn bks_terms(root: std.json.Value) -> str {
+    let out = none_yet()
+    for label in text_items(root, "terms") { out.push(lbt_opt(label.clone(), label)) }
+    trees(out)
+}
+
+fn bks_chapters(root: std.json.Value) -> str {
+    let out = none_yet()
+    for folder in value_list(root, "folders") {
+        let books = value_list(folder, "books")
+        let n = books.len()
+        let count_text = if n == 1 { "$n book" } else { "$n books" }
+        let lis = none_yet()
+        for b in books {
+            let key = read_text(b, "key")
+            lis.push(tree("li", none_yet(), [
+                tree("button", [attr("type", "button"), attr("class", "planner-button"), attr("data-book-key", key.clone()), does("click", ["open", key].to_vec())].to_vec(),
+                    [quoted(read_text(b, "title"))].to_vec())
+            ].to_vec()))
+        }
+        out.push(boxed("details", "books-folder", [
+            boxed("summary", "", [
+                worded("span", "books-folder-name", read_text(folder, "label")),
+                worded("span", "books-folder-count", count_text)
+            ].to_vec()),
+            boxed("ul", "books-chapters", lis)
+        ].to_vec()))
+    }
+    trees(out)
+}
+
+fn bks_msg(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "opening" => "Opening PDF…",
+        "limit" => "Book request limit reached. Try again later.",
+        "openFailed" => "Could not open this PDF. Try again.",
+        _ => ""
+    }
+}
+
+// ── engineering-picker.js ──
+
+fn eng_shell(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_u64()
+    let chosen = read_text(root, "chosen")
+    let has_chosen = !chosen.is_empty()
+    let expanded = true_flag(root, "expanded")
+    trees([
+        boxed("div", "engineering-picker-bar", [
+            worded("strong", "engineering-current-tool", if has_chosen { chosen } else { "Choose a tool" }),
+            tree("button", [attr("type", "button"), attr("aria-controls", "engineering-picker-list"),
+                attr("aria-expanded", "$expanded"), flag("hidden", !has_chosen)].to_vec(), [quoted("Change tool")].to_vec()),
+            tree("input", [attr("type", "search"), attr("aria-label", "Search engineering tools"),
+                attr("aria-controls", "engineering-picker-list"), attr("placeholder", "Search $count tools…")].to_vec(), none_yet())
+        ].to_vec()),
+        tree("div", [attr("id", "engineering-picker-list"), flag("hidden", !expanded)].to_vec(), none_yet())
+    ].to_vec())
+}
+
+fn eng_list(root: std.json.Value) -> str {
+    let groups = value_list(root, "groups")
+    if groups.is_empty() {
+        return trees([tree("p", [attr("role", "status")].to_vec(), [quoted("No matching tools.")].to_vec())].to_vec())
+    }
+    let selected = read_text(root, "selected")
+    let out = none_yet()
+    for g in groups {
+        let label = read_text(g, "label")
+        let chips = none_yet()
+        for t in value_list(g, "tools") {
+            let value = read_text(t, "value")
+            let kids = [quoted(read_text(t, "label"))].to_vec()
+            let parts = text_items(t, "parts")
+            if !parts.is_empty() {
+                kids.push(worded("small", "", std.text.join(parts, ", ")))
+            }
+            chips.push(tree("button", [attr("type", "button"), attr("data-tool", value.clone()),
+                attr("aria-pressed", "${value == selected}"), does("click", ["pick", value].to_vec())].to_vec(), kids))
+        }
+        out.push(tree("details", [flag("open", true_flag(g, "open"))].to_vec(), [
+            tree("summary", [does("click", ["toggle", label.clone()].to_vec())].to_vec(), [quoted(label)].to_vec()),
+            boxed("div", "engineering-chips", chips)
+        ].to_vec()))
+    }
+    trees(out)
+}
+
+fn lbt_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "sheetTerms" => lbs_term_options(root),
+        "sheetCourses" => lbs_course_options(root),
+        "sheetExperiments" => lbs_experiments(root),
+        "sheetMessage" => quoted(lbs_msg(root)),
+        "bookTerms" => bks_terms(root),
+        "bookChapters" => bks_chapters(root),
+        "bookMessage" => quoted(bks_msg(root)),
+        "engShell" => eng_shell(root),
+        "engList" => eng_list(root),
+        "engTermLabel" => quoted("This term (${read_text(root, "label")})"),
+        _ => "null"
+    }
+}

@@ -1,6 +1,8 @@
 namespace planner
 
 struct ScheduledRow {
+    since: str
+    until: str
     id: str
     date: str
     day: i64
@@ -73,6 +75,7 @@ fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrenc
     loop {
         let .Some(item) = routine.next_elem()? else { break }
         rows.push(ScheduledRow {
+            since: field_text(item, "validFrom"), until: field_text(item, "validUntil"),
             id: field_text(item, "id"), date: field_text(item, "date"),
             day: item.i64_or("day", -1) ?? -1, start: field_text(item, "start"), end: field_text(item, "end")
         })
@@ -81,7 +84,7 @@ fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrenc
     for i in 0..rows.len() {
         let row = rows[i]
         let runs = if row.date.is_empty() { held && day >= 0 && row.day == day.to_i64() } else { row.date == date }
-        if runs && !suppressed.contains(row.id) {
+        if runs && date >= row.since && (row.until.is_empty() || date < row.until) && !suppressed.contains(row.id) {
             let value = Occurrence { row: i, change: .None, day }
             entries.push(TimedOccurrence { value, start: row.start.clone(), end: row.end.clone(), order: i })
         }
@@ -91,7 +94,7 @@ fn scheduled(root: std.json.Cursor, date: str, held: bool) -> Vec<TimedOccurrenc
         for i in 0..rows.len() {
             let row = rows[i]
             if row.id != change.id { continue }
-            if change_fits(row.date, row.day, change.original) {
+            if change.original >= row.since && (row.until.is_empty() || change.original < row.until) && change_fits(row.date, row.day, change.original) {
                 let value = Occurrence { row: i, change: .Some(change.source), day }
                 entries.push(TimedOccurrence { value, start: change.start.clone(), end: if change.end.is_empty() { row.end.clone() } else { change.end.clone() }, order: rows.len() + change.source })
             }

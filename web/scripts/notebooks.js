@@ -8,7 +8,9 @@
   const SKETCH = Object.freeze({ width: 1000, height: 560 });
   let sketchPad, historyPad;
   const $ = id => document.getElementById(id);
-  const el = (tag, value = "", className = "") => Object.assign(document.createElement(tag), { textContent: value, className });
+  const { ask, create, replace } = window.PlannerView;
+  const page = (part, data) => ask("notebooks", { part, ...data });
+  const labels = page("labels");
   const now = () => new Date().toISOString();
 
   // Cleaning, limits and page versions are in blood/notes.blood.
@@ -43,7 +45,7 @@
 
   function restoreVersion(id, index) {
     const snapshot = byId(id)?.history?.[index];
-    if (!Number.isInteger(index) || !snapshot) throw new Error("This page version is unavailable.");
+    if (!Number.isInteger(index) || !snapshot) throw new Error(labels.unavailable);
     return save({ ...snapshot, id });
   }
 
@@ -54,30 +56,24 @@
   let draft = null, dirty = false;
   const feedback = message => { $("notebooks-status").textContent = message; };
 
-  function action(label, listener) {
-    const button = el("button", label, "planner-button");
-    button.type = "button";
-    button.addEventListener("click", listener);
-    return button;
-  }
-
-  function options(select, entries, blank) {
+  function options(select, choices) {
     const previous = select.value;
-    select.replaceChildren(...(blank ? [new Option(blank, "")] : []), ...entries.map(([value, label]) => new Option(label, value)));
-    if ([...select.options].some(option => option.value === previous)) select.value = previous;
+    select.replaceChildren(...choices.map(create));
+    if (choices.some(([, attrs]) => attrs.value === previous)) select.value = previous;
   }
 
-  function courseOptions(id, sem, blank) {
+  function courseOptions(id, sem) {
     const courses = window.BUET_CATALOG?.SEMESTERS[sem]?.courses || [];
-    options($(id), courses.map(course => [course.code, course.code + " · " + course.name]), blank);
+    options($(id), page("choices", { courses, editor: id === "notebooks-note-course" }));
   }
 
   function selectPane(name) {
-    $("notes-pages").hidden = name !== "pages";
-    $("learn-pane-knowledge").hidden = name !== "lessons";
+    const pane = page("pane", { name });
+    $("notes-pages").hidden = pane.hidePages;
+    $("learn-pane-knowledge").hidden = pane.hideLessons;
     for (const button of document.querySelectorAll("[data-notes-pane]")) {
-      const active = button.dataset.notesPane === name;
-      button.classList.toggle("is-on", active);
+      const active = pane[button.dataset.notesPane];
+      button.classList.toggle(pane.class, active);
       button.setAttribute("aria-pressed", String(active));
     }
     window.LearnKnowledge?.render();
@@ -94,48 +90,36 @@
   }
 
   function renderList() {
-    const notes = list($("notebooks-filter-term").value, $("notebooks-filter-course").value, $("notebooks-search").value);
-    $("notes-page-count").textContent = "(" + notes.length + ")";
-    const target = $("notebooks-list");
-    target.replaceChildren(...notes.map(note => {
-      const li = el("li");
-      const link = action(note.title, () => open(note.id));
-      if (draft?.id === note.id) link.setAttribute("aria-current", "true");
-      const time = Date.parse(note.updated);
+    const sem = $("notebooks-filter-term").value, course = $("notebooks-filter-course").value;
+    const search = $("notebooks-search").value;
+    const notes = list(sem, course, search).map(({ id, title, course, updated }) => {
+      const time = Date.parse(updated);
       const day = Number.isFinite(time) ? new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
-      li.append(link, el("small", [note.course || "General", day].filter(Boolean).join(" · "), "cgpa-hint"));
-      return li;
-    }));
-    const total = state.notes.length, term = $("notebooks-filter-term").value;
-    const where = $("notebooks-search").value.trim() ? "match your search"
-      : "in " + ($("notebooks-filter-course").value || window.BUET_CATALOG.SEMESTERS[term]?.label || "this term");
-    $("notebooks-fact").textContent = !total ? "Nothing written yet." : notes.length
-      ? notes.length + (notes.length === 1 ? " page " : " pages ") + where.replace("match", notes.length === 1 ? "matches" : "match") + "."
-      : "No pages " + where + ".";
-    $("notebooks-empty").textContent = !total ? "Start with one page. Text, equations, graphs, circuits and sketches all go in it."
-      : notes.length ? "Open a page to keep writing." : "You have " + total + (total === 1 ? " page" : " pages") + " elsewhere. Try another term or course.";
-    $("view-notebooks").classList.toggle("is-blank", !total);
+      return { id, title, course, day };
+    });
+    const view = page("list", { notes, id: draft?.id, total: state.notes.length,
+      term: window.BUET_CATALOG.SEMESTERS[sem]?.label, course, search });
+    $("notes-page-count").textContent = view.count;
+    replace($("notebooks-list"), view.view, runLink);
+    $("notebooks-fact").textContent = view.fact;
+    $("notebooks-empty").textContent = view.empty;
+    $("view-notebooks").classList.toggle(view.class, view.blank);
   }
 
   function changed() {
     dirty = true;
-    feedback("Unsaved changes.");
+    feedback(labels.dirty);
   }
 
   function showGraph(output, expression, from, to) {
     const { points, plot } = window.EngineeringTools.graph(expression, from, to);
-    const chart = window.PlannerPlots.chart("Function graph", plot, { xLabel: "x", yLabel: "f(x)" });
-    const label = el("label", "Inspect sample");
-    const probe = el("input");
-    probe.type = "range";
-    probe.min = "0";
-    probe.max = String(points.length - 1);
-    probe.value = String(Math.floor(points.length / 2));
-    label.append(probe);
-    const value = el("p", "", "cgpa-hint");
+    const chart = window.PlannerPlots.chart(labels.graph, plot, { xLabel: labels.x, yLabel: labels.y });
+    const [label, value] = page("graph", { count: points.length }).map(create);
+    const probe = label.querySelector("input");
     function inspect() {
       const [x, y] = points[Number(probe.value)];
-      const pair = "x = " + window.PlannerPlots.format(x) + " · f(x) = " + (y === null ? "undefined" : window.PlannerPlots.format(y));
+      const pair = page("sample", { x: window.PlannerPlots.format(x), missing: y === null,
+        y: y === null ? null : window.PlannerPlots.format(y) });
       value.textContent = pair;
       probe.setAttribute("aria-valuetext", pair);
     }
@@ -149,170 +133,139 @@
     const rendered = window.LearnUI.md(body);
     for (const code of rendered.querySelectorAll("pre > code[data-notebook-block]")) {
       const kind = code.dataset.notebookBlock;
-      const container = el("div", "", "notebook-runner");
-      const controls = el("div", "", "planner-actions");
-      const output = el("div", "", "notebook-block-output");
-      output.setAttribute("role", "status");
-      const axisField = (caption, value) => {
-        const label = el("label", caption), input = el("input");
-        input.type = "text";
-        input.inputMode = "decimal";
-        input.value = value;
-        input.maxLength = 30;
-        label.append(input);
-        controls.append(label);
-        return input;
-      };
-      const x = kind === "calc" ? axisField("Value of x", "0") : null;
-      const from = kind === "plot" ? axisField("Lower x bound", "-6.28") : null;
-      const to = kind === "plot" ? axisField("Upper x bound", "6.28") : null;
-      const labels = { calc: "Run calculation", circuit: "Solve DC circuit", plot: "Plot function" };
-      const run = action(labels[kind], () => {
+      const container = create(page("runner", { kind }));
+      const output = container.lastElementChild;
+      const inputs = container.querySelectorAll("input");
+      const run = container.querySelector("button");
+      run.addEventListener("click", () => {
         output.replaceChildren();
         try {
           const source = code.textContent.trim();
           if (kind === "calc") {
-            if (source.length > 200) throw new Error("Use an expression of up to 200 characters.");
-            const result = window.EngineeringTools.math(source, "value", x.value);
-            output.textContent = "Result: " + window.PlannerPlots.format(result);
+            if (source.length > 200) throw new Error(labels.expression);
+            const result = window.EngineeringTools.math(source, "value", inputs[0].value);
+            output.textContent = page("result", { value: window.PlannerPlots.format(result) });
           } else if (kind === "plot") {
-            showGraph(output, source, from.value, to.value);
+            showGraph(output, source, inputs[0].value, inputs[1].value);
           } else {
-            if (source.length > 6000) throw new Error("Use a netlist of up to 6,000 characters.");
+            if (source.length > 6000) throw new Error(labels.netlist);
             const { nodes, branches } = window.EngineeringTools.circuit(source);
-            output.append(window.PlannerPlots.table("Node voltages", ["Node", "Voltage (V)"], nodes),
-              window.PlannerPlots.table("Branch results", ["Component", "Voltage (V)", "Current (A)"], branches));
+            output.append(window.PlannerPlots.table(labels.nodes, labels.nodeHeads, nodes),
+              window.PlannerPlots.table(labels.branches, labels.branchHeads, branches));
           }
         } catch (error) { output.textContent = error.message; }
       });
-      for (const input of [x, from, to].filter(Boolean)) input.addEventListener("keydown", event => {
+      for (const input of inputs) input.addEventListener("keydown", event => {
         if (event.key === "Enter") { event.preventDefault(); run.click(); }
       });
-      controls.append(run);
-      container.append(controls, output);
       code.parentElement.after(container);
     }
     return rendered;
   }
 
   function preview() {
-    $("notebooks-preview").replaceChildren(draft?.body.trim()
-      ? runnablePreview(draft.body)
-      : el("p", "Write a note to see its formatted preview.", "cgpa-hint"));
+    const view = page("preview", { body: draft?.body });
+    $("notebooks-preview").replaceChildren(...view.view.map(create), ...(view.markdown ? [runnablePreview(draft.body)] : []));
   }
 
   function previewVersion() {
     const selected = $("notebooks-version-select").value;
     const item = selected ? byId(draft?.id)?.history?.[Number(selected)] : null;
-    $("notebooks-version-restore").disabled = !item;
-    const preview = $("notebooks-version-preview");
-    preview.replaceChildren();
-    $("notebooks-version-ink").hidden = !item?.ink.length;
+    const view = page("version", { present: !!item, title: item?.title, body: item?.body, course: item?.course,
+      term: window.BUET_CATALOG?.SEMESTERS[item?.sem]?.label || item?.sem, ink: !!item?.ink.length });
+    $("notebooks-version-restore").disabled = view.disabled;
+    $("notebooks-version-ink").hidden = view.hideInk;
     historyPad?.setInk(item?.ink || []);
-    if (!item) return;
-    const term = window.BUET_CATALOG?.SEMESTERS[item.sem]?.label || item.sem;
-    preview.append(el("h4", item.title), el("p", [term, item.course].filter(Boolean).join(" · "), "cgpa-hint"),
-      item.body.trim() ? window.LearnUI.md(item.body) : el("p", "This version has no body text.", "cgpa-hint"));
+    $("notebooks-version-preview").replaceChildren(...view.view.map(create), ...(view.markdown ? [window.LearnUI.md(item.body)] : []));
   }
 
   function renderHistory() {
-    $("notebooks-history").hidden = !draft.id;
-    const history = byId(draft.id)?.history || [];
+    const history = (byId(draft.id)?.history || []).map(({ updated, title }) => {
+      const time = Date.parse(updated);
+      return { title, stamp: Number.isFinite(time) ? new Date(time).toLocaleString() : "" };
+    });
+    const view = page("history", { history });
     const select = $("notebooks-version-select");
-    options(select, history.map((item, index) => {
-      const time = Date.parse(item.updated);
-      const stamp = Number.isFinite(time) ? new Date(time).toLocaleString() : "Date unavailable";
-      return [String(index), stamp + " · " + item.title];
-    }), "Choose a saved version");
-    select.value = history.length ? "0" : "";
-    select.disabled = !history.length;
-    $("notebooks-history-empty").hidden = !!history.length;
+    options(select, view.choices);
+    select.value = view.value;
+    select.disabled = view.disabled;
+    $("notebooks-history-empty").hidden = view.hideEmpty;
     previewVersion();
   }
 
+  function runLink([action, id]) {
+    if (action === "open") return open(id);
+    if (action === "unlink") {
+      draft.links = draft.links.filter(link => link !== id);
+      changed();
+      renderLinks();
+    }
+  }
+
   function renderLinks() {
-    const outgoing = $("notebooks-links"), incoming = $("notebooks-backlinks");
-    const existing = draft.links.map(byId).filter(Boolean);
-    outgoing.replaceChildren(...existing.map(note => {
-      const row = el("li");
-      const unlink = action("Unlink", () => { draft.links = draft.links.filter(id => id !== note.id); changed(); renderLinks(); });
-      unlink.setAttribute("aria-label", "Unlink " + note.title);
-      row.append(action(note.title, () => open(note.id)), unlink);
-      return row;
-    }));
-    const inbound = draft.id ? backlinks(draft.id) : [];
-    incoming.replaceChildren(...inbound.map(note => {
-      const row = el("li");
-      row.append(action(note.title, () => open(note.id)));
-      return row;
-    }));
-    if (!existing.length) outgoing.append(el("li", "No linked pages.", "cgpa-hint"));
-    if (!inbound.length) incoming.append(el("li", "No other pages link here yet.", "cgpa-hint"));
-    const available = list().filter(note => note.id !== draft.id && !draft.links.includes(note.id));
+    const notes = list().map(({ id, title, course, sem, links }) =>
+      ({ id, title, course, sem, incoming: !!draft.id && links.includes(draft.id) }));
+    const view = page("links", { id: draft.id, links: draft.links, notes });
+    replace($("notebooks-links"), view.outgoing, runLink);
+    replace($("notebooks-backlinks"), view.incoming, runLink);
     const select = $("notebooks-link-select");
-    options(select, available.map(note => [note.id, note.title + " · " + (note.course || note.sem)]), "Choose a page");
-    select.disabled = !available.length || draft.links.length >= MAX_LINKS;
-    $("notebooks-link-add").disabled = select.disabled;
+    options(select, view.choices);
+    $("notebooks-link-add").disabled = select.disabled = view.disabled;
   }
 
-  function renderSource() {
-    const target = $("notebooks-source"), source = draft.source;
-    target.replaceChildren();
-    target.hidden = !source;
-    if (!source) return;
-    const label = source.label + (source.type === "pdf" ? " · page " + source.page : "");
-    const link = action(label, async () => {
-      try {
-        if (source.type === "pdf") await window.AcademicLibrary.openSource(source.id, source.page);
-        else {
-          if (!window.LearnStore.getSession(source.id)) throw new Error("This Study lesson is unavailable.");
-          if (window.PlannerNav) window.PlannerNav.open("study");
-          else document.querySelector('nav [data-view="study"]')?.click();
-          window.Learn.showTab("sessions");
-          window.Learn.open(source.id);
-        }
-      } catch (error) { feedback(error.message); }
-    });
-    target.append(el("span", "Source", "cgpa-hint"), link);
+  async function openSource() {
+    const { source } = draft;
+    try {
+      if (source.type === "pdf") await window.AcademicLibrary.openSource(source.id, source.page);
+      else {
+        if (!window.LearnStore.getSession(source.id)) throw new Error(labels.lesson);
+        if (window.PlannerNav) window.PlannerNav.open("study");
+        else document.querySelector('nav [data-view="study"]')?.click();
+        window.Learn.showTab("sessions");
+        window.Learn.open(source.id);
+      }
+    } catch (error) { feedback(error.message); }
   }
 
-  function renderEditor() {
-    for (const id of ["notebooks-empty", "notebooks-fact"]) $(id).hidden = !!draft;
-    $("notebooks-close").hidden = !draft;
-    $("view-notebooks").classList.toggle("is-writing", !!draft);
-    $("notebooks-editor").hidden = !draft;
-    if (!draft) return;
+  const editorState = () => page("editor", { writing: !!draft, id: draft?.id, source: draft?.source, ink: !!draft?.ink?.length });
+
+  function renderEditor(view = editorState()) {
+    for (const id of ["notebooks-empty", "notebooks-fact"]) $(id).hidden = view.hideIntro;
+    $("notebooks-close").hidden = $("notebooks-editor").hidden = view.hideEditor;
+    $("view-notebooks").classList.toggle(view.class, view.hideIntro);
+    if (view.hideEditor) return;
     $("notebooks-title").value = draft.title;
     $("notebooks-note-term").value = draft.sem;
-    courseOptions("notebooks-note-course", draft.sem, "General (no course)");
+    courseOptions("notebooks-note-course", draft.sem);
     $("notebooks-note-course").value = draft.course;
     $("notebooks-body").value = draft.body;
-    $("notebooks-delete").hidden = !draft.id;
+    $("notebooks-delete").hidden = $("notebooks-history").hidden = view.hideSaved;
     sketchPad?.setInk(draft.ink || []);
-    const points = (draft.ink || []).reduce((count, stroke) => count + stroke.points.length, 0);
-    showSketchCount(points);
-    renderSource();
+    showSketchCount((draft.ink || []).reduce((count, stroke) => count + stroke.points.length, 0));
+    $("notebooks-source").hidden = view.hideSource;
+    replace($("notebooks-source"), view.source, openSource);
     renderLinks();
     renderHistory();
     preview();
   }
 
   function openDraft(note, unsaved = false) {
-    if (dirty && !confirm("Discard unsaved changes to this notes page?")) return false;
+    if (dirty && !confirm(labels.discard)) return false;
     draft = { ...note, links: [...(note.links || [])] };
     dirty = unsaved;
-    $("notebooks-history").open = false;
-    $("notebooks-sketch").open = !!draft.ink?.length;
+    const view = editorState();
+    $("notebooks-history").open = view.historyOpen;
+    $("notebooks-sketch").open = view.sketch;
     $("notebooks-filter-term").value = draft.sem;
-    courseOptions("notebooks-filter-course", draft.sem, "All courses");
+    courseOptions("notebooks-filter-course", draft.sem);
     $("notebooks-filter-course").value = "";
     $("notebooks-search").value = "";
     selectPane("pages");
     if (window.PlannerNav) window.PlannerNav.open("notebooks");
     else document.querySelector('nav [data-view="notebooks"]')?.click();
-    renderEditor();
+    renderEditor(view);
     renderList();
-    feedback(dirty ? "Unsaved changes." : "");
+    feedback(dirty ? labels.dirty : "");
     $("notebooks-title").focus();
     $("notebooks-title").setSelectionRange(0, 0); // a long title shows from its start
     return true;
@@ -330,7 +283,7 @@
   }
 
   function close() {
-    if (dirty && !confirm("Discard unsaved changes to this notes page?")) return false;
+    if (dirty && !confirm(labels.discard)) return false;
     draft = null;
     dirty = false;
     renderEditor();
@@ -342,7 +295,7 @@
   // Lists one course's pages. An unsaved draft the user keeps stays open beside them.
   function show(sem, course) {
     $("notebooks-filter-term").value = sem;
-    courseOptions("notebooks-filter-course", sem, "All courses");
+    courseOptions("notebooks-filter-course", sem);
     $("notebooks-filter-course").value = course;
     $("notebooks-search").value = "";
     selectPane("pages");
@@ -367,20 +320,19 @@
 
   function fromPdf(item, page, note) {
     return openDraft({
-      ...blank(item.term, item.course), title: (item.title + " · p. " + page).slice(0, 120),
+      ...blank(item.term, item.course), title: ask("notebooks", { part: "pdfTitle", title: item.title, page }).slice(0, 120),
       body: note, source: { type: "pdf", id: item.id, label: item.title, page },
     }, true);
   }
 
   function showSketchCount(count) {
-    $("notebooks-sketch-status").textContent = count >= MAX_INK_POINTS ? "Sketch is full. Erase a stroke to make room."
-      : count ? "Sketch goes into the page when saved." : "";
+    $("notebooks-sketch-status").textContent = page("sketch", { count });
   }
 
   function init() {
     if (!$("view-notebooks")) return;
-    sketchPad = window.StudyDraw?.createPad({ sheet: SKETCH, maxPoints: MAX_INK_POINTS, label: "Notes sketch pad" });
-    historyPad = window.StudyDraw?.createPad({ sheet: SKETCH, readOnly: true, label: "Sketch from saved version" });
+    sketchPad = window.StudyDraw?.createPad({ sheet: SKETCH, maxPoints: MAX_INK_POINTS, label: labels.pad });
+    historyPad = window.StudyDraw?.createPad({ sheet: SKETCH, readOnly: true, label: labels.historyPad });
     const sketch = $("notebooks-sketch-pad");
     sketchPad?.mount(sketch);
     historyPad?.mount($("notebooks-version-ink"));
@@ -391,12 +343,12 @@
       changed();
     });
     const catalog = window.BUET_CATALOG;
-    const terms = catalog.SEM_ORDER.map(sem => [sem, catalog.SEMESTERS[sem].label]);
+    const terms = page("choices", { terms: catalog.SEM_ORDER.map(sem => ({ sem, label: catalog.SEMESTERS[sem].label })) });
     const filter = $("notebooks-filter-term");
     options(filter, terms);
     options($("notebooks-note-term"), terms);
     filter.value = catalog.active();
-    function changeFilter() { courseOptions("notebooks-filter-course", filter.value, "All courses"); renderList(); }
+    function changeFilter() { courseOptions("notebooks-filter-course", filter.value); renderList(); }
     changeFilter();
     window.LearnKnowledge?.render();
     $("semester-select").addEventListener("change", () => { filter.value = catalog.active(); changeFilter(); });
@@ -414,7 +366,7 @@
     $("notebooks-title").addEventListener("input", event => { draft.title = event.target.value; changed(); });
     $("notebooks-note-term").addEventListener("change", event => {
       draft.sem = event.target.value;
-      courseOptions("notebooks-note-course", draft.sem, "General (no course)");
+      courseOptions("notebooks-note-course", draft.sem);
       draft.course = $("notebooks-note-course").value;
       changed();
     });
@@ -435,27 +387,22 @@
     });
     for (const button of document.querySelectorAll("[data-notebook-insert]")) {
       button.addEventListener("click", () => {
-        const input = $("notebooks-body"), insertions = {
-          heading: "## Heading\n", equation: "\\[\nE = mc^2\n\\]", list: "- Item\n",
-          calc: "\n```calc\nsqrt(3^2 + 4^2)\n```\n",
-          plot: "\n```plot\nsin(x)\n```\n",
-          circuit: "\n```circuit\nV1 in 0 12\nR1 in out 1k\nR2 out 0 2k\n```\n",
-        };
-        const snippet = insertions[button.dataset.notebookInsert];
+        const input = $("notebooks-body");
+        const snippet = page("insert", { kind: button.dataset.notebookInsert });
         if (input.value.length + snippet.length - (input.selectionEnd - input.selectionStart) > MAX_BODY) return;
         input.setRangeText(snippet, input.selectionStart, input.selectionEnd, "end");
         input.dispatchEvent(new Event("input"));
         input.focus();
       });
     }
-    document.addEventListener("planner:unsaved-work", event => { if (draft && dirty) event.detail.unsaved.push("your notes page"); });
+    document.addEventListener("planner:unsaved-work", event => { if (draft && dirty) event.detail.unsaved.push(labels.work); });
     // Before the app restarts for an update.
     document.addEventListener("planner:save-work", event => {
       if (!draft || !dirty) return;
       try {
-        draft = structuredClone(save({ ...draft, title: draft.title.trim() || "Untitled page" }));
+        draft = structuredClone(save({ ...draft, title: draft.title.trim() || labels.untitled }));
         dirty = false;
-      } catch { event.detail.unsaved.push("your notes page"); }
+      } catch { event.detail.unsaved.push(labels.work); }
     });
     $("notebooks-editor").addEventListener("submit", event => {
       event.preventDefault();
@@ -464,50 +411,50 @@
         dirty = false;
         if (filter.value !== draft.sem) {
           filter.value = draft.sem;
-          courseOptions("notebooks-filter-course", draft.sem, "All courses");
+          courseOptions("notebooks-filter-course", draft.sem);
         }
         const courseFilter = $("notebooks-filter-course");
         if (courseFilter.value !== draft.course) courseFilter.value = "";
         renderEditor();
         renderList();
-        feedback("Notes page saved.");
+        feedback(labels.saved);
       } catch (error) { feedback(error.message); }
     });
     $("notebooks-version-select").addEventListener("change", previewVersion);
     $("notebooks-version-restore").addEventListener("click", () => {
       const selected = $("notebooks-version-select").value;
       if (!draft?.id || !selected) return;
-      if (dirty && !confirm("Discard unsaved changes and restore the selected version?")) return;
+      if (dirty && !confirm(labels.restore)) return;
       try {
         draft = structuredClone(restoreVersion(draft.id, Number(selected)));
         dirty = false;
         filter.value = draft.sem;
-        courseOptions("notebooks-filter-course", draft.sem, "All courses");
+        courseOptions("notebooks-filter-course", draft.sem);
         $("notebooks-filter-course").value = "";
         renderEditor();
         renderList();
-        feedback("Page version restored.");
+        feedback(labels.restored);
       } catch (error) { feedback(error.message); }
     });
     $("notebooks-delete").addEventListener("click", () => {
-      if (!confirm("Delete this notes page?")) return;
+      if (!confirm(labels.delete)) return;
       try {
         remove(draft.id);
         draft = null;
         dirty = false;
         renderEditor();
         renderList();
-        feedback("Notes page deleted.");
+        feedback(labels.deleted);
       } catch (error) { feedback(error.message); }
     });
     $("notebooks-export").addEventListener("click", () => {
-      if (!draft.title.trim()) { feedback("Enter a page title before exporting."); $("notebooks-title").focus(); return; }
+      if (!draft.title.trim()) { feedback(labels.needTitle); $("notebooks-title").focus(); return; }
       const label = draft.title.trim().replace(/[\\/:*?"<>|\r\n]/g, " ").slice(0, 80).trim() || "Notes page";
       const parts = ["# " + draft.title.trim().replace(/\s+/g, " "), draft.body];
-      if (draft.source) parts.push("Source: " + draft.source.label + (draft.source.type === "pdf" ? " (PDF page " + draft.source.page + ")" : ""));
+      if (draft.source) parts.push(window.PlannerView.ask("words", { key: "noteSource", label: draft.source.label, page: draft.source.type === "pdf" ? String(draft.source.page) : "" }));
       if (draft.links.length) parts.push("## Related notes\n" + draft.links.map(byId).filter(Boolean).map(note => "- " + note.title).join("\n"));
       window.LearnUI.download(label + ".md", parts.join("\n\n") + "\n");
-      feedback("Markdown export prepared.");
+      feedback(labels.exported);
     });
     document.addEventListener("planner:notebooks-changed", renderList);
     document.addEventListener("planner:backup-restored", () => { renderList(); renderEditor(); });

@@ -45,165 +45,20 @@ legend('Samples','Quadratic fit');
 xlabel('x'); ylabel('y');
 grid on` }
   };
-  const plotColors = { r: "#c04550", b: "#3778b9", g: "#358468", k: "#555555", m: "#ac559b", c: "#28869a", y: "#9e761f", w: "#aaaaaa" };
-  const darkPlotColors = { r: "#ef8391", b: "#79b8f0", g: "#6cba9b", k: "#b7b2ac", m: "#db91cb", c: "#69becd", y: "#e2b76a", w: "#e5dfd8" };
-  // Line order and colors students see in MATLAB: blue, orange, yellow, purple, green, light blue, dark red.
-  const palette = ["#0072bd", "#d95319", "#edb120", "#7e2f8e", "#77ac30", "#4dbeee", "#a2142f"];
-  const darkPalette = ["#268cdd", "#f56729", "#ffd04a", "#b678ff", "#8fce3f", "#4dbeee", "#ff6482"];
-
-  // Axis rules, colours and sections are in blood/pages.blood.
   const pagesTool = (op, input) => window.PlannerBlood.ask("pages_tool", op, input);
-  const ticks = (min, max, log, count) => pagesTool("ticks", { min, max, log, count });
-  function renderFigure(canvas, figure, space) {
-    const width = canvas.clientWidth;
-    if (!width) return;
-    const [nr, nc] = figure.grid;
-    const rowHeight = Math.max(150, Math.floor(space / nr));
-    const height = nr * rowHeight;
-    const ratio = Math.min(2, devicePixelRatio || 1);
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    canvas.style.height = height + "px";
-    const ctx = canvas.getContext("2d");
-    ctx.scale(ratio, ratio);
-    const style = getComputedStyle(canvas);
-    const ink = style.color;
-    const line = style.getPropertyValue("--c-line").trim();
-    const dark = document.documentElement.dataset.theme === "dark";
-    const colors = dark ? darkPlotColors : plotColors, order = dark ? darkPalette : palette;
-    ctx.fillStyle = style.getPropertyValue("--c-surface").trim();
-    ctx.fillRect(0, 0, width, height);
-    ctx.font = "11px system-ui";
-    for (const [index, axis] of Object.entries(figure.axes)) {
-      const x0 = ((index - 1) % nc) * width / nc, y0 = Math.floor((index - 1) / nc) * rowHeight;
-      const w = width / nc;
-      const left = x0 + 68, right = x0 + w - 20, top = y0 + 30, bottom = y0 + rowHeight - 44;
-      if (right <= left) continue;
-      const xLog = axis.series.some(s => s.kind === "semilogx" || s.kind === "loglog");
-      const yLog = axis.series.some(s => s.kind === "semilogy" || s.kind === "loglog");
-      const tx = xLog ? Math.log10 : x => x;
-      const ty = yLog ? Math.log10 : y => y;
-      let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
-      const series = axis.series.map(s => {
-        const points = s.x.map((x, i) => [tx(x), ty(s.y[i])]);
-        for (const [x, y] of points) if (Number.isFinite(x) && Number.isFinite(y)) {
-          xmin = Math.min(xmin, x); xmax = Math.max(xmax, x);
-          ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
-        }
-        if (!yLog && ["bar", "stem"].includes(s.kind)) { ymin = Math.min(0, ymin); ymax = Math.max(0, ymax); }
-        return { ...s, points };
-      });
-      const bars = axis.series.filter(s => s.kind === "bar");
-      if (bars.length && !xLog) {
-        const room = .6 * (xmax - xmin || 1) / Math.max(1, Math.max(...bars.map(s => s.x.length)) - 1);
-        xmin -= room; xmax += room;
-      }
-      const xCount = Math.min(8, Math.max(2, Math.floor((right - left) / 75)));
-      const yCount = Math.min(8, Math.max(2, Math.floor((bottom - top) / 28)));
-      // Automatic limits end on a tick, as in MATLAB.
-      function domain(limits, a, b, convert, log, count) {
-        return pagesTool("range", { limits: limits?.map(convert), low: a, high: b, log, count });
-      }
-      [xmin, xmax] = domain(axis.xlim, xmin, xmax, tx, xLog, xCount);
-      [ymin, ymax] = domain(axis.ylim, ymin, ymax, ty, yLog, yCount);
-      const px = x => left + (x - xmin) / (xmax - xmin) * (right - left);
-      const py = y => bottom - (y - ymin) / (ymax - ymin) * (bottom - top);
-      const label = (x, log) => Number((log ? 10 ** x : x).toPrecision(4)).toString();
-      ctx.fillStyle = ink;
-      ctx.textAlign = "center";
-      ctx.save();
-      ctx.font = "bold 12px system-ui";
-      ctx.fillText(axis.title || "", (left + right) / 2, y0 + 20, right - left);
-      ctx.translate(x0 + 14, (top + bottom) / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.font = "12px system-ui";
-      ctx.fillText(axis.ylabel || "", 0, 0, bottom - top);
-      ctx.restore();
-      ctx.fillText(axis.xlabel || "", (left + right) / 2, y0 + rowHeight - 10, right - left);
-      const mark = (x, y, dx, dy) => { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + dx, y + dy); ctx.stroke(); };
-      ctx.strokeStyle = line;
-      for (const x of ticks(xmin, xmax, xLog, xCount)) {
-        if (axis.grid) {
-          mark(px(x), top, 0, bottom - top);
-        }
-        ctx.strokeStyle = ink;
-        mark(px(x), bottom, 0, -5); mark(px(x), top, 0, 5);
-        ctx.strokeStyle = line;
-        ctx.textAlign = px(x) < left + 12 ? "left" : px(x) > right - 12 ? "right" : "center";
-        ctx.fillText(label(x, xLog), px(x), bottom + 16);
-      }
-      for (const y of ticks(ymin, ymax, yLog, yCount)) {
-        if (axis.grid) {
-          mark(left, py(y), right - left, 0);
-        }
-        ctx.strokeStyle = ink;
-        mark(left, py(y), 5, 0); mark(right, py(y), -5, 0);
-        ctx.strokeStyle = line;
-        ctx.textAlign = "right";
-        ctx.fillText(label(y, yLog), left - 5, py(y) + 4, left - x0 - 24);
-      }
-      ctx.strokeStyle = ink;
-      ctx.strokeRect(left, top, right - left, bottom - top);
-      ctx.save();
-      ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
-      const traceColor = (s, i) => colors[s.spec.match(/[rbkmgcyw]/)?.[0]] || order[i % order.length];
-      series.forEach((s, i) => {
-        const marker = s.spec.match(/[o.+x*s^dv]/)?.[0];
-        const dash = s.spec.includes("--") ? [6, 4] : s.spec.includes(":") ? [2, 4] : [];
-        const connect = !marker || /[-:]/.test(s.spec);
-        ctx.strokeStyle = ctx.fillStyle = traceColor(s, i);
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash(dash);
-        ctx.beginPath();
-        let previous = false;
-        for (const [x, y] of s.points) {
-          if (!Number.isFinite(x) || !Number.isFinite(y)) { previous = false; continue; }
-          const a = px(x), b = py(y), zero = py(Math.max(ymin, Math.min(ymax, 0)));
-          if (s.kind === "bar") {
-            const bw = Math.min(28, Math.max(2, (right - left) / s.points.length * .7));
-            ctx.fillRect(a - bw / 2, Math.min(b, zero), bw, Math.abs(b - zero));
-          } else if (s.kind === "stem") {
-            ctx.moveTo(a, zero); ctx.lineTo(a, b);
-          } else if (connect) {
-            if (previous) ctx.lineTo(a, b); else ctx.moveTo(a, b);
-          }
-          previous = true;
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-        if (marker || s.kind === "stem") for (const [x, y] of s.points) {
-          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-          const a = px(x), b = py(y);
-          ctx.beginPath();
-          if (marker === "+" || marker === "x" || marker === "*") {
-            const diagonal = marker === "x";
-            ctx.moveTo(a - 3, b - (diagonal ? 3 : 0)); ctx.lineTo(a + 3, b + (diagonal ? 3 : 0));
-            ctx.moveTo(a + (diagonal ? 3 : 0), b - 3); ctx.lineTo(a - (diagonal ? 3 : 0), b + 3);
-          } else if (marker === "s") ctx.rect(a - 3, b - 3, 6, 6);
-          else ctx.arc(a, b, marker === "." ? 1 : 3, 0, 2 * Math.PI);
-          ctx.stroke();
-        }
-      });
-      ctx.restore();
-      const legend = (axis.legend || []).slice(0, series.length);
-      if (legend.length) {
-        const boxWidth = Math.min(right - left - 16, 40 + Math.max(...legend.map(text => ctx.measureText(text).width)));
-        const boxLeft = right - boxWidth - 8;
-        ctx.fillStyle = style.getPropertyValue("--c-surface").trim();
-        ctx.fillRect(boxLeft, top + 8, boxWidth, legend.length * 16 + 6);
-        ctx.strokeStyle = line;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(boxLeft, top + 8, boxWidth, legend.length * 16 + 6);
-        ctx.textAlign = "left";
-        legend.forEach((text, i) => {
-          const y = top + 19 + i * 16;
-          ctx.fillStyle = traceColor(series[i], i);
-          ctx.fillRect(boxLeft + 6, y - 1, 20, 2);
-          ctx.fillStyle = ink;
-          ctx.fillText(text, boxLeft + 32, y + 4, boxWidth - 36);
-        });
-      }
+  let ruler;
+  function renderFigure(canvas, { grid, axes }, space) {
+    if (!canvas.clientWidth) return;
+    const widths = {};
+    for (const [index, axis] of Object.entries(axes)) {
+      if (!axis.legend?.length) continue;
+      ruler ??= document.createElement("canvas").getContext("2d");
+      ruler.font = "11px system-ui";
+      widths[index] = axis.legend.map(label => ruler.measureText(label).width);
     }
+    window.PlannerPlots.replay(canvas, { kind: "numlab", grid, axes }, {
+      space, widths, dark: document.documentElement.dataset.theme === "dark",
+    });
   }
 
   // Splits a script into [kind, text] runs that join back to the exact source.
@@ -223,52 +78,6 @@ grid on` }
     return { start, end: starts[index + 1] ?? code.length, line: code.slice(0, start).split("\n").length - 1, starts };
   }
 
-  const icons = {
-    script: '<path class="paper" d="M3 1.5h7l3 3v10H3z"/><path d="M5 7h6M5 9.5h6M5 12h4"/>',
-    folder: '<path class="gold" d="M1.5 3.5h5l1.5 2h6.500v8h-13z"/>',
-    save: '<path class="paper" d="M2 2h10l2 2v10H2z"/><path d="M5 2v4h6V2M4.5 14V9h7v5"/>',
-    import: '<path class="paper" d="M2 8v6h12V8"/><path class="green" d="M8 1.500v8M5 7l3 3 3-3"/>',
-    export: '<path class="paper" d="M2 8v6h12V8"/><path class="green" d="M8 10V2M5 4.500l3-3 3 3"/>',
-    search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.500l4 4"/>',
-    grid: '<path class="paper" d="M2 2h12v12H2z"/><path class="blue" d="M8 2v12M2 8h12"/>',
-    newvar: '<path class="paper" d="M2 4h10v10H2z"/><path class="blue" d="M7 4v10M2 9h10"/><path class="gold" d="M12 1v6M9 4h6"/>',
-    clear: '<path class="gold" d="M9 7l5-5M4 8l5 4-2 2.500H2.500z"/><path d="M4 8l2-1.5 5 4-2 1.5"/>',
-    star: '<path class="gold" d="M8 1.500l2 4.300 4.5.500-3.300 3.200.900 4.700L8 11.900l-4.100 2.300.900-4.700L1.5 6.300 6 5.800z"/>',
-    timer: '<circle class="paper" cx="8" cy="9" r="5.5"/><path d="M8 9V5.500M6.5 1.500h3M8 1.500v2"/>',
-    layout: '<path class="paper" d="M2 2h12v12H2z"/><path class="blue" d="M6.5 2v12M2 8h4.5"/>',
-    gear: '<circle cx="8" cy="8" r="2.5"/><path d="M8 1.500v2.500M8 12v2.500M1.5 8H4M12 8h2.500M3.400 3.400l1.800 1.800M10.800 10.800l1.800 1.800M3.400 12.600l1.800-1.800M10.800 5.200l1.800-1.800"/>',
-    help: '<circle class="blue" cx="8" cy="8" r="6.5"/><path d="M6 6.300C6 4 10 4 10 6.300 10 8 8 7.800 8 9.500M8 11.500v.500"/>',
-    goto: '<path d="M2 3h7M2 6h4M2 10h4M2 13h7"/><path class="green" d="M8 8h6M11.5 5.500L14 8l-2.5 2.5"/>',
-    comment: '<path class="green" d="M12.5 3l-9 10"/><circle class="green" cx="4.5" cy="4.5" r="2"/><circle class="green" cx="11.5" cy="11.5" r="2"/>',
-    uncomment: '<path class="green" d="M12.5 3l-9 10"/><circle class="green" cx="4.5" cy="4.5" r="2"/><circle class="green" cx="11.5" cy="11.5" r="2"/><path class="red" d="M2 2l12 12"/>',
-    indent: '<path d="M2 3h12M8 6.500h6M8 9.500h6M2 13h12"/><path class="blue" d="M2 6l3 2-3 2"/>',
-    outdent: '<path d="M2 3h12M8 6.500h6M8 9.500h6M2 13h12"/><path class="blue" d="M5 6L2 8l3 2"/>',
-    section: '<path class="paper" d="M2 2h12v5H2zM2 9h12v5H2z"/><path class="green fill" d="M6 9.700l4 1.800-4 1.800z"/>',
-    advance: '<path class="paper" d="M2 2h12v5H2z"/><path class="green fill" d="M5.5 2.700l4 1.800-4 1.800z"/><path class="blue" d="M8 9v5M5.5 11.500L8 14l2.5-2.5"/>',
-    break: '<path d="M2 3h12M2 13h12"/><path class="blue" d="M2 8h2M6 8h4M12 8h2"/>',
-    toend: '<path class="green fill" d="M3 3l7 5-7 5z"/><path d="M12.5 3v10"/>',
-    run: '<path class="green fill" d="M3.5 2l10 6-10 6z"/>',
-    stop: '<path class="red fill" d="M3 3h10v10H3z"/>',
-    undo: '<path d="M3 6h7a3.5 3.5 0 010 7H6M6 3L3 6l3 3"/>',
-    redo: '<path d="M13 6H6a3.5 3.5 0 000 7h4M10 3l3 3-3 3"/>',
-    history: '<path class="paper" d="M2 2h12v12H2z"/><path d="M4 5h5M4 8h3"/><circle class="blue" cx="10.5" cy="10.5" r="3"/><path d="M10.5 9v1.500h1.200"/>',
-    files: '<path class="paper" d="M5 1.500h6l2.5 2.500v8H5z"/><path d="M5 4H2.500v10.500H11V12"/>',
-    command: '<path class="paper" d="M1.5 2.500h13v11h-13z"/><path d="M4 6l2.5 2L4 10M8 10.500h4"/>',
-    figure: '<path class="paper" d="M2 2h12v12H2z"/><path class="blue" d="M4 11c2-9 4 3 8-6"/>',
-    plot: '<path d="M2.5 2v11.500H14"/><path class="blue" d="M4 11c2-9 4 3 9-7"/>',
-    stem: '<path d="M2 13.500h12"/><path class="blue" d="M4 13V8M8 13V4M12 13V6.5"/><circle class="blue" cx="4" cy="7" r="1.200"/><circle class="blue" cx="8" cy="3" r="1.200"/><circle class="blue" cx="12" cy="5.5" r="1.200"/>',
-    bar: '<path d="M2 13.500h12"/><path class="blue fill" d="M3 9h2.500v4.500H3zM7 4h2.500v9.500H7zM11 6.500h2.500v7H11z"/>',
-    log: '<path d="M2.5 2v11.500H14M6 2v11.500M8.5 2v11.500M10 2v11.500M11 2v11.5"/><path class="blue" d="M3 12L13 3"/>'
-  };
-  function icon(name) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("class", "nl-icon");
-    svg.setAttribute("aria-hidden", "true");
-    svg.innerHTML = icons[name];
-    return svg;
-  }
-
   // Section title, then columns. A column with one entry is a large button. [action, label, icon, opens a menu]
   const strips = {
     Home: [
@@ -282,7 +91,7 @@ grid on` }
     ],
     Plots: [
       ["Selection", []],
-      ["Plots", ...["plot", "bar", "semilogx", "semilogy", "loglog", "stem"].map(kind => [["plot:" + kind, kind, icons[kind] ? kind : "log"]])],
+      ["Plots", ...["plot", "bar", "semilogx", "semilogy", "loglog", "stem"].map(kind => [["plot:" + kind, kind, ["plot", "bar", "stem"].includes(kind) ? kind : "log"]])],
       ["Options", []]
     ],
     Editor: [
@@ -312,22 +121,14 @@ grid on` }
   function init() {
     const panel = byId("panel");
     if (!panel) return;
+    const { ask: askView, draw: drawView, create: createView, mount: mountView } = window.PlannerView;
+    const screen = (part, data) => askView("numlab", { part, ...data });
+    const msg = (key, data) => screen("message", { key, ...data });
     const log = byId("output"), consoleBox = byId("console"), prompt = byId("command"), marker = prompt.previousElementSibling;
     const status = byId("status"), progress = byId("progress"), canvas = byId("canvas");
     const pane = name => panel.querySelector(`[data-nl-pane="${name}"]`);
     const say = text => { byId("file-status").textContent = text; };
     const fileName = name => /\.m$/i.test(name) ? name : name + ".m";
-    const button = (text, className, run) => {
-      const node = el("button", text, className);
-      node.type = "button";
-      if (run) node.onclick = run;
-      return node;
-    };
-    // Lists open on double-click, as in MATLAB. Enter and a tap open too.
-    function opens(node, open, select) {
-      node.onclick = event => { select?.(event); if (event.detail === 0 || event.pointerType === "touch") open(); };
-      node.ondblclick = open;
-    }
 
     /* Menus */
     let shown;
@@ -340,15 +141,17 @@ grid on` }
       const again = focus && shown?.anchor === anchor;
       closeMenu();
       if (again || !items.length) return;
-      const box = el("div", undefined, "nl-menu");
-      box.setAttribute("role", "menu");
-      for (const [label, run, checked] of items) {
-        if (!run) { box.append(el("div", label, "nl-menu-title")); continue; }
-        const item = button(label, "", () => { closeMenu(); run(); });
-        item.setAttribute("role", checked === undefined ? "menuitem" : "menuitemcheckbox");
-        if (checked !== undefined) item.setAttribute("aria-checked", String(checked));
-        box.append(item);
-      }
+      const tree = screen("menu", {
+        items: items.map(([label, run, checked], index) => ({
+          label, index, isTitle: !run, hasCheck: checked !== undefined, checked: !!checked
+        }))
+      });
+      const box = mountView(panel, tree, ([action, index]) => {
+        if (action !== "pick") return;
+        const run = items[Number(index)]?.[1];
+        closeMenu();
+        run?.();
+      });
       box.onkeydown = event => {
         const all = [...box.querySelectorAll("button")], at = all.indexOf(document.activeElement);
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -357,7 +160,6 @@ grid on` }
         } else if (event.key === "Escape") { event.stopPropagation(); closeMenu(); anchor.focus(); }
         else if (event.key === "Tab") closeMenu();
       };
-      panel.append(box);
       const from = anchor.getBoundingClientRect(), base = panel.getBoundingClientRect();
       box.style.left = Math.max(0, Math.min(from.left - base.left, base.width - box.offsetWidth - 4)) + "px";
       box.style.top = Math.max(0, Math.min(from.bottom - base.top, base.height - box.offsetHeight - 4)) + "px";
@@ -381,7 +183,7 @@ grid on` }
       if (!state) return false;
       try { change(state); numeric.restoreBackup(state); return true; }
       catch (error) {
-        say(error.name === "QuotaExceededError" ? "Browser storage is full. Export the file to keep a copy." : error.message);
+        say(error.name === "QuotaExceededError" ? msg("quotaFull") : error.message);
         return false;
       }
     }
@@ -389,21 +191,17 @@ grid on` }
     const freeNumber = () => { let n = 1; while (docs.some(item => item.name === null && item.number === n)) n++; return n; };
     const title = item => item.name === null ? "Untitled" + (item.number > 1 ? item.number : "") + ".m" : fileName(item.name);
     function showTabs() {
-      byId("doc-tabs").replaceChildren(...docs.map(item => tab(title(item) + (dirty(item) ? "*" : ""), item === doc,
-        () => activate(item), () => closeFile(item))), button("+", "nl-add", () => actions.new()));
-      byId("doc-tabs").lastChild.setAttribute("aria-label", "New script");
-      byId("editor-title").textContent = doc ? "Editor - " + title(doc) : "Editor";
-      byId("path-file").textContent = doc ? "› " + title(doc) : "";
-    }
-    function tab(label, on, select, close) {
-      const wrap = el("span", undefined, "nl-tab");
-      const main = button(label, "", select);
-      main.setAttribute("role", "tab");
-      main.setAttribute("aria-selected", String(on));
-      const x = button("×", "nl-x", close);
-      x.setAttribute("aria-label", "Close " + label);
-      wrap.append(main, x);
-      return wrap;
+      const view = screen("docTabs", {
+        docs: docs.map(item => ({ label: title(item), dirty: dirty(item), active: item === doc })),
+        activeTitle: doc ? title(doc) : ""
+      });
+      drawView(byId("doc-tabs"), view.tabs, ([action, index]) => {
+        if (action === "new") actions.new();
+        else if (action === "select") activate(docs[Number(index)]);
+        else if (action === "close") closeFile(docs[Number(index)]);
+      });
+      byId("editor-title").textContent = view.editorTitle;
+      byId("path-file").textContent = view.pathFile;
     }
     function paint(item) {
       // shortcut: scripts over 60,000 characters stay uncolored, color only visible lines if students write longer ones.
@@ -420,12 +218,12 @@ grid on` }
       if (label && label.textContent !== text) label.textContent = text;
     }
     function position() {
-      if (!doc) { byId("position").textContent = ""; return; }
+      if (!doc) { byId("position").textContent = screen("position", { hasDoc: false }); return; }
       const before = doc.code.value.slice(0, doc.code.selectionStart).split("\n");
       const { start, end, line } = sectionAt(doc.code.value, doc.code.selectionStart);
       doc.box.style.setProperty("--from", line);
       doc.box.style.setProperty("--rows", /^\s*%%(\s|$)/m.test(doc.code.value) ? doc.code.value.slice(start, end).replace(/\n$/, "").split("\n").length : 0);
-      byId("position").textContent = `Script   Ln ${before.length}  Col ${before.at(-1).length + 1}`;
+      byId("position").textContent = screen("position", { hasDoc: true, line: before.length, col: before.at(-1).length + 1 });
     }
     function createDoc(name, code) {
       const box = el("div", undefined, "nl-doc"), gutter = el("pre", undefined, "nl-lines"), body = el("div", undefined, "nl-code");
@@ -476,7 +274,7 @@ grid on` }
       else showTabs();
     }
     function closeFile(item = doc) {
-      if (item && (!dirty(item) || confirm("Close " + title(item) + " without saving your changes?"))) dropDoc(item);
+      if (item && (!dirty(item) || confirm(msg("closeUnsaved", { name: title(item) })))) dropDoc(item);
     }
     function askName(question, value) {
       const name = window.prompt(question, value)?.trim().replace(/\.m$/i, "");
@@ -486,7 +284,7 @@ grid on` }
       if (!item) return false;
       const name = !as && item.name !== null ? item.name : askName("Save file as", item.name ?? title(item));
       if (!name) return false;
-      if (name !== item.name && library()?.scripts.some(file => file.name === name)) { say("A saved file already uses that name."); return false; }
+      if (name !== item.name && library()?.scripts.some(file => file.name === name)) { say(msg("nameExists")); return false; }
       return storeFile(item, name);
     }
     function storeFile(item, name) {
@@ -499,13 +297,13 @@ grid on` }
       if (!saved) return false;
       Object.assign(item, { name, baseline: code });
       showTabs(); showFiles();
-      say("Saved " + fileName(name));
+      say(msg("saved", { name: fileName(name) }));
       return true;
     }
     function renameFile(name) {
       const next = askName("Rename file", name);
       if (!next || next === name) return;
-      if (library()?.scripts.some(file => file.name === next)) { say("A saved file already uses that name."); return; }
+      if (library()?.scripts.some(file => file.name === next)) { say(msg("nameExists")); return; }
       if (!update(state => {
         state.scripts.find(file => file.name === name).name = next;
         if (state.lastOpen === name) state.lastOpen = next;
@@ -516,7 +314,7 @@ grid on` }
       showTabs(); showFiles();
     }
     function deleteFile(name) {
-      if (!confirm("Delete " + fileName(name) + "?")) return;
+      if (!confirm(msg("deleteConfirm", { name: fileName(name) }))) return;
       if (!update(state => {
         state.scripts = state.scripts.filter(file => file.name !== name);
         if (state.lastOpen === name) state.lastOpen = null;
@@ -525,7 +323,7 @@ grid on` }
       if (open) dropDoc(open);
       fileChoice = null;
       showFiles();
-      say("Deleted " + fileName(name));
+      say(msg("deleted", { name: fileName(name) }));
     }
     function exportFile(name = doc?.name, code = doc?.code.value) {
       if (code !== undefined) textDownload(exportName(name ?? "script"), code);
@@ -534,31 +332,44 @@ grid on` }
       ["Open", () => openFile(name)], ["Rename", () => renameFile(name)], ["Delete", () => deleteFile(name)],
       ["Export .m File", () => { const file = library()?.scripts.find(item => item.name === name); if (file) exportFile(name, file.code); }]
     ];
+    const filesBox = byId("files");
+    function selectFileRow(name) {
+      fileChoice = name;
+      for (const other of filesBox.querySelectorAll("[data-nl-file]")) other.setAttribute("aria-pressed", String(other.dataset.nlFile === name));
+    }
+    filesBox.addEventListener("click", event => {
+      const row = event.target.closest("[data-nl-file]");
+      if (!row) return;
+      selectFileRow(row.dataset.nlFile);
+      if (event.detail === 0 || event.pointerType === "touch") openFile(row.dataset.nlFile);
+    });
+    filesBox.addEventListener("dblclick", event => {
+      const row = event.target.closest("[data-nl-file]");
+      if (row) openFile(row.dataset.nlFile);
+    });
+    filesBox.addEventListener("contextmenu", event => {
+      const row = event.target.closest("[data-nl-file]");
+      if (!row) return;
+      event.preventDefault();
+      selectFileRow(row.dataset.nlFile);
+      menu(row, fileActions(row.dataset.nlFile));
+    });
     function showFiles() {
       const find = byId("find-files").value.trim().toLowerCase();
       const files = (library()?.scripts ?? []).filter(file => (file.name + "\n" + file.code).toLowerCase().includes(find))
         .sort((a, b) => a.name.localeCompare(b.name));
       if (!files.some(file => file.name === fileChoice)) fileChoice = null;
-      const rows = files.map(file => {
-        const row = button(undefined, "nl-row");
-        row.append(icon("script"), fileName(file.name));
-        row.setAttribute("aria-pressed", String(file.name === fileChoice));
-        const select = () => {
-          fileChoice = file.name;
-          for (const other of rows) other.setAttribute("aria-pressed", String(other === row));
-        };
-        opens(row, () => openFile(file.name), select);
-        row.oncontextmenu = event => { event.preventDefault(); select(); menu(row, fileActions(file.name)); };
-        return row;
-      });
-      byId("files").replaceChildren(...rows.length ? rows : [el("p", find ? "No matching files" : "No saved scripts", "nl-empty")]);
+      drawView(filesBox, screen("files", {
+        files: files.map(file => ({ name: file.name, displayName: fileName(file.name), selected: file.name === fileChoice })),
+        query: find
+      }), () => {});
     }
     byId("find-files").oninput = showFiles;
     byId("import").onchange = event => {
       const file = event.target.files[0];
       event.target.value = "";
       if (!file) return;
-      if (file.size > 200 * 1024) { say("Scripts can hold up to 200 KB."); return; }
+      if (file.size > 200 * 1024) { say(msg("tooLarge")); return; }
       file.text().then(text => openDraft(text.replace(/\r\n?/g, "\n"))).catch(error => say(error.message));
     };
     document.addEventListener("planner:unsaved-work", event => {
@@ -626,7 +437,7 @@ grid on` }
       let at = direction > 0 ? text.indexOf(query, doc.code.selectionEnd)
         : doc.code.selectionStart > 0 ? text.lastIndexOf(query, doc.code.selectionStart - 1) : -1;
       if (at < 0) at = direction > 0 ? text.indexOf(query) : text.lastIndexOf(query);
-      if (at < 0) { say("No matches found."); return false; }
+      if (at < 0) { say(msg("noMatches")); return false; }
       jump(at);
       doc.code.setSelectionRange(at, at + query.length);
       return true;
@@ -651,7 +462,7 @@ grid on` }
         const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
         const count = value.match(pattern)?.length ?? 0;
         if (count) insert(0, value.length, value.replace(pattern, () => replacement));
-        say(`Replaced ${count} match${count === 1 ? "" : "es"}.`);
+        say(msg("replaced", { count }));
       }
     };
 
@@ -677,16 +488,25 @@ grid on` }
       if (next.length > plots.length) currentFigure = next.at(-1).id;
       plots = next;
       if (!plots.some(fig => fig.id === currentFigure)) currentFigure = plots[0]?.id;
-      byId("figures").replaceChildren(...plots.map(fig => tab("Figure " + fig.id, fig.id === currentFigure,
-        () => { currentFigure = fig.id; showPlots(plots); }, () => execute(`close(${fig.id})`))));
+      drawView(byId("figures"), screen("figureTabs", {
+        figures: plots.map(fig => ({ id: fig.id, active: fig.id === currentFigure }))
+      }), ([action, id]) => {
+        const figId = Number(id);
+        if (action === "select") { currentFigure = figId; showPlots(plots); }
+        else if (action === "close") execute(`close(${figId})`);
+      });
       layout();
       draw();
     }
     function showVariables() {
       openVars = openVars.filter(name => vars.some(item => item.name === name));
       if (!openVars.includes(currentVar)) currentVar = openVars.at(-1) ?? null;
-      byId("var-tabs").replaceChildren(...openVars.map(name => tab(name, name === currentVar,
-        () => openVariable(name), () => { openVars = openVars.filter(other => other !== name); showVariables(); })));
+      drawView(byId("var-tabs"), screen("varTabs", {
+        vars: openVars.map(name => ({ name, active: name === currentVar }))
+      }), ([action, name]) => {
+        if (action === "select") openVariable(name);
+        else if (action === "close") { openVars = openVars.filter(other => other !== name); showVariables(); }
+      });
       byId("value").textContent = vars.find(item => item.name === currentVar)?.display ?? "";
       layout();
     }
@@ -695,47 +515,57 @@ grid on` }
       currentVar = name;
       showVariables();
     }
-    function showSelection() {
-      panel.querySelector("[data-nl-selection]").textContent = selected.join(", ") || "No Variable Selected";
+    const varsBox = byId("vars");
+    function showSelection(selectionText) {
+      panel.querySelector("[data-nl-selection]").textContent = selectionText ?? screen("workspace", { vars: [], selected }).selectionText;
       refresh();
     }
+    varsBox.addEventListener("click", event => {
+      const btn = event.target.closest("[data-nl-var]");
+      if (!btn) return;
+      const name = btn.dataset.nlVar, on = selected.includes(name);
+      selected = event.ctrlKey || event.metaKey ? (on ? selected.filter(item => item !== name) : [...selected, name]) : [name];
+      [...varsBox.rows].forEach((other, i) => other.querySelector("button")?.setAttribute("aria-pressed", String(selected.includes(vars[i].name))));
+      showSelection();
+      if (event.detail === 0 || event.pointerType === "touch") openVariable(name);
+    });
+    varsBox.addEventListener("dblclick", event => {
+      const btn = event.target.closest("[data-nl-var]");
+      if (btn) openVariable(btn.dataset.nlVar);
+    });
+    varsBox.addEventListener("keydown", event => {
+      const btn = event.target.closest("[data-nl-var]");
+      if (btn && event.key === "Delete") command("clear " + btn.dataset.nlVar);
+    });
     function showWorkspace(next) {
       vars = next;
       selected = selected.filter(name => vars.some(item => item.name === name));
-      byId("vars").replaceChildren(...vars.map(variable => {
-        const size = variable.size.replace(/ /g, "");
-        const row = el("tr"), name = el("td"), open = button(undefined, "nl-row");
-        open.append(icon("grid"), variable.name);
-        open.setAttribute("aria-pressed", String(selected.includes(variable.name)));
-        name.append(open);
-        row.append(name, el("td", window.PlannerBlood.ask("pages_tool", "workspace", { variable })), el("td", size), el("td", variable.class));
-        opens(open, () => openVariable(variable.name), event => {
-          const on = selected.includes(variable.name);
-          selected = event.ctrlKey || event.metaKey ? on ? selected.filter(item => item !== variable.name) : [...selected, variable.name] : [variable.name];
-          [...byId("vars").rows].forEach((other, i) => other.querySelector("button").setAttribute("aria-pressed", String(selected.includes(vars[i].name))));
-          showSelection();
-        });
-        open.onkeydown = event => { if (event.key === "Delete") command("clear " + variable.name); };
-        return row;
-      }));
-      showSelection();
+      const view = screen("workspace", {
+        vars: vars.map(variable => ({
+          name: variable.name,
+          preview: window.PlannerBlood.ask("pages_tool", "workspace", { variable }),
+          size: variable.size.replace(/ /g, ""),
+          className: variable.class,
+          selected: selected.includes(variable.name)
+        })),
+        selected
+      });
+      drawView(varsBox, view.rows, () => {});
+      showSelection(view.selectionText);
       showVariables();
     }
     function refresh() {
-      const running = busy();
-      for (const node of panel.querySelectorAll("[data-nl]")) {
-        const name = node.dataset.nl;
-        node.disabled = name === "stop" ? !running
-          : name.startsWith("plot:") ? running || !selected.length
-          : ["run", "runTime", "runSection", "runAdvance", "runToEnd", "newVariable", "clearWorkspace"].includes(name) && running;
-      }
+      const nodes = [...panel.querySelectorAll("[data-nl]")];
+      const view = screen("refresh", { phase, selectedCount: selected.length, names: nodes.map(node => node.dataset.nl) });
+      nodes.forEach((node, i) => { node.disabled = view.disabled[i]; });
     }
     function state(next, text) {
       phase = next;
-      status.textContent = text;
-      progress.hidden = next !== "loading";
-      prompt.readOnly = next === "running";
-      panel.classList.toggle("nl-busy", next === "running");
+      const view = screen("state", { phase: next, text });
+      status.textContent = view.statusText;
+      progress.hidden = view.hideProgress;
+      prompt.readOnly = view.promptReadOnly;
+      panel.classList.toggle("nl-busy", view.busyClass);
       refresh();
     }
     function resetPrompt() {
@@ -746,7 +576,7 @@ grid on` }
     }
     function startRunTimer() {
       deadline = performance.now() + remaining;
-      timer = setTimeout(() => shutdown("Time limit reached. The workspace was cleared."), remaining);
+      timer = setTimeout(() => shutdown(msg("timeLimit")), remaining);
     }
     function shutdown(text) {
       clearTimeout(timer);
@@ -757,15 +587,15 @@ grid on` }
     }
     function start() {
       if (worker) return;
-      state("loading", "Loading …");
+      state("loading", msg("loading"));
       const current = new Worker("scripts/numlab-worker.js");
       worker = current;
-      timer = setTimeout(() => shutdown("Numeric engine load timed out. Run again to retry."), 30000);
+      timer = setTimeout(() => shutdown(msg("loadTimeout")), 30000);
       current.onmessage = ({ data }) => {
         if (current !== worker) return;
         clearTimeout(timer);
         if (data.type === "ready") {
-          state("ready", "Ready");
+          state("ready", msg("ready"));
           if (pending) { const next = pending; pending = null; execute(...next); }
         } else if (data.type === "load-error") shutdown(data.message);
         else if (data.type === "input-request") {
@@ -775,23 +605,23 @@ grid on` }
           prompt.value = "";
           prompt.setAttribute("aria-label", data.prompt.trim() || "Script input");
           marker.textContent = "";
-          state("input", "Waiting for input");
+          state("input", msg("waitingInput"));
           prompt.focus();
         } else if (data.type === "result") {
           append(data.out + (data.err ? data.err + "\n" : ""));
           if (started) append(`Elapsed time is ${((performance.now() - started) / 1000).toFixed(6)} seconds.\n`);
           showWorkspace(data.vars); showPlots(data.plots);
-          state("ready", data.err ? "Stopped at an error" : "Ready");
+          state("ready", data.err ? msg("errorStop") : msg("ready"));
         }
       };
-      current.onerror = event => shutdown(event.message || "Unable to start Numeric Lab.");
+      current.onerror = event => shutdown(event.message || msg("unableStart"));
     }
     function execute(source, offset = 0, timed = false) {
       if (!source.trim() || phase === "running" || phase === "input") return;
       if (!worker || phase === "loading") { pending = [source, offset, timed]; start(); return; }
       started = timed ? performance.now() : 0;
       worker.postMessage({ type: "run", code: source, offset });
-      state("running", "Busy");
+      state("running", msg("busy"));
       remaining = Math.min(60, Math.max(1, Number(byId("limit").value) || 10)) * 1000;
       startRunTimer();
     }
@@ -804,13 +634,18 @@ grid on` }
     function runRange(from, to) {
       if (doc && !busy()) execute(doc.code.value.slice(from, to), doc.code.value.slice(0, from).split("\n").length - 1);
     }
+    const historyBox = byId("history");
+    historyBox.addEventListener("click", event => {
+      const row = event.target.closest("[data-nl-hist]");
+      if (row && (event.detail === 0 || event.pointerType === "touch")) command(history[Number(row.dataset.nlHist)]);
+    });
+    historyBox.addEventListener("dblclick", event => {
+      const row = event.target.closest("[data-nl-hist]");
+      if (row) command(history[Number(row.dataset.nlHist)]);
+    });
     function showHistory() {
-      byId("history").replaceChildren(...history.map(text => {
-        const row = button(text, "nl-row");
-        opens(row, () => command(text));
-        return row;
-      }));
-      byId("history").scrollTop = byId("history").scrollHeight;
+      drawView(historyBox, screen("history", { items: history }), () => {});
+      historyBox.scrollTop = historyBox.scrollHeight;
     }
     function command(text) {
       if (busy()) return;
@@ -861,32 +696,30 @@ grid on` }
     const panes = { files: true, workspace: true, history: false, command: true };
     const names = { files: "Files", workspace: "Workspace", history: "Command History", command: "Command Window" };
     function layout() {
-      pane("editor").hidden = !docs.length;
-      pane("figures").hidden = !plots.length;
-      pane("variables").hidden = !openVars.length;
-      const documents = byId("documents"), empty = !docs.length && !plots.length && !openVars.length;
-      documents.hidden = empty;
-      // As in MATLAB, the Editor tab is there only while a file is open.
       const editorTab = byId("strip-tabs").querySelector('[data-nl-strip="Editor"]');
-      editorTab.hidden = !docs.length;
-      if (editorTab.hidden && editorTab.getAttribute("aria-selected") === "true") showStrip("Home");
+      const view = screen("layout", {
+        docs: docs.length, plots: plots.length, openVars: openVars.length, panes,
+        editorTabSelected: editorTab.getAttribute("aria-selected") === "true"
+      });
+      pane("editor").hidden = view.hideEditor;
+      pane("figures").hidden = view.hideFigures;
+      pane("variables").hidden = view.hideVariables;
+      byId("documents").hidden = view.hideDocuments;
+      editorTab.hidden = view.hideEditorTab;
+      if (view.switchToHome) showStrip("Home");
       for (const name in panes) pane(name).hidden = !panes[name];
       for (const node of panel.querySelectorAll("[data-nl-toggle]")) node.setAttribute("aria-pressed", String(panes[node.dataset.nlToggle]));
-      const left = panes.files || panes.workspace || panes.history;
-      byId("left").hidden = !left;
-      panel.querySelector('[data-nl-grip="left"]').hidden = !left;
-      panel.querySelector('[data-nl-grip="command"]').hidden = empty || !panes.command;
-      panel.classList.toggle("nl-command-only", empty);
+      byId("left").hidden = view.hideLeft;
+      panel.querySelector('[data-nl-grip="left"]').hidden = view.hideLeftGrip;
+      panel.querySelector('[data-nl-grip="command"]').hidden = view.hideCommandGrip;
+      panel.classList.toggle("nl-command-only", view.commandOnly);
     }
     const toggle = name => { panes[name] = !panes[name]; layout(); draw(); };
-    for (const [name, image] of [["files", "files"], ["workspace", "grid"], ["history", "history"], ["command", "command"]]) {
-      const node = button(undefined, "", () => toggle(name));
-      node.append(icon(image));
-      node.dataset.nlToggle = name;
-      node.title = names[name];
-      node.setAttribute("aria-label", names[name]);
-      byId(name === "command" ? "bottom" : "side").append(node);
-    }
+    const toggleView = screen("toggles", {
+      items: [["files", "files"], ["workspace", "grid"], ["history", "history"], ["command", "command"]].map(([name, icon]) => ({ name, label: names[name], icon }))
+    });
+    drawView(byId("side"), toggleView.side, ([action, name]) => { if (action === "toggle") toggle(name); });
+    drawView(byId("bottom"), toggleView.bottom, ([action, name]) => { if (action === "toggle") toggle(name); });
     for (const grip of panel.querySelectorAll("[data-nl-grip]")) {
       const side = grip.dataset.nlGrip === "left";
       const target = side ? byId("left") : pane("command");
@@ -940,7 +773,7 @@ grid on` }
         const name = window.prompt("New variable name", "unnamed")?.trim();
         if (!name) return;
         if (/^[A-Za-z]\w*$/.test(name) && !keywords.test(name)) command(name + " = 0;");
-        else say("Start the name with a letter. Use letters, digits and underscores.");
+        else say(msg("badVarName"));
       },
       openVariable: anchor => menu(anchor, vars.length ? vars.map(item => [item.name, () => openVariable(item.name)]) : [["No variables"]]),
       clearWorkspace: anchor => menu(anchor, [["All Variables", () => command("clear")],
@@ -999,7 +832,7 @@ grid on` }
       previousSection() { const { start, starts } = section(); jump(starts.findLast(at => at < start) ?? 0); },
       nextSection() { const { end } = section(); if (end < doc.code.value.length) jump(end); },
       run: () => runDoc(false),
-      stop: () => { if (busy()) shutdown("Stopped. The workspace was cleared."); },
+      stop: () => { if (busy()) shutdown(msg("stopped")); },
       search: () => byId("search").focus(),
       undo: () => { doc?.code.focus(); document.execCommand("undo"); },
       redo: () => { doc?.code.focus(); document.execCommand("redo"); },
@@ -1008,7 +841,7 @@ grid on` }
         draw();
         const name = "figure-" + currentFigure + ".png";
         canvas.toBlob(blob => {
-          if (!blob) { say("The figure could not be saved."); return; }
+          if (!blob) { say(msg("saveFigFailed")); return; }
           const url = URL.createObjectURL(blob);
           download(name, url);
           setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1019,57 +852,21 @@ grid on` }
       actions["plot:" + kind] = () => command((panel.querySelector("[data-nl-new-figure]").checked ? "figure; " : "") + `${kind}(${selected.slice(0, 2).join(", ")})`);
 
     const keysFor = name => shortcuts.filter(([, action]) => action === name).map(([keys]) => keys.replace("Arrow", "").replace("+ ", "+Space")).join(", ");
-    function actionButton([name, label, image, opensMenu], className) {
-      const node = button(undefined, className, () => actions[name](node));
-      node.append(icon(image), el("span", label));
-      node.dataset.nl = name;
-      const keys = keysFor(name);
-      node.title = label + (keys ? ` (${keys})` : "") + (name === "stop" ? ". Clears the workspace." : "");
-      if (opensMenu) node.setAttribute("aria-haspopup", "menu");
-      if (name === "examples") node.setAttribute("data-code-examples", "");
-      return node;
-    }
-    for (const [name, sections] of Object.entries(strips)) {
-      const head = button(name, "", () => showStrip(name));
-      head.setAttribute("role", "tab");
-      head.setAttribute("aria-controls", "num-strip");
-      head.dataset.nlStrip = name;
-      byId("strip-tabs").append(head);
-      const strip = el("div", undefined, "nl-strip-page");
-      strip.dataset.nlStrip = name;
-      for (const [label, ...columns] of sections) {
-        const group = el("div", undefined, "nl-section"), body = el("div", undefined, "nl-section-body");
-        group.setAttribute("role", "group");
-        group.setAttribute("aria-label", label);
-        for (const column of columns) {
-          if (!column.length) continue;
-          const node = el("div", undefined, "nl-column");
-          node.append(...column.map(item => actionButton(item, column.length === 1 ? "nl-big" : "nl-small")));
-          body.append(node);
-        }
-        if (label === "Selection") {
-          const node = el("div", undefined, "nl-selection");
-          node.dataset.nlSelection = "";
-          body.append(node);
-        }
-        if (label === "Options") {
-          const node = el("div");
-          for (const text of ["Reuse Figure", "New Figure"]) {
-            const choice = el("label"), box = el("input");
-            Object.assign(box, { type: "radio", name: "num-figure-target", checked: text === "Reuse Figure" });
-            if (text === "New Figure") box.dataset.nlNewFigure = "";
-            choice.append(box, " " + text);
-            node.append(choice);
-          }
-          body.append(node);
-        }
-        if (name === "Plots" && label === "Plots") body.classList.add("nl-gallery");
-        if (name === "Editor" && label === "Code") body.classList.add("nl-icons-only");
-        group.append(body, el("div", label, "nl-section-name"));
-        strip.append(group);
-      }
-      byId("strip").append(strip);
-    }
+    const stripView = screen("strips", {
+      strips: Object.entries(strips).map(([name, sections]) => ({
+        name,
+        sections: sections.map(([label, ...columns]) => ({
+          label,
+          columns: columns.map(col => col.map(([act, lbl, img, opensMenu]) => ({
+            name: act, label: lbl, icon: img, opensMenu: !!opensMenu, keys: keysFor(act)
+          })))
+        }))
+      }))
+    });
+    drawView(byId("strip-tabs"), stripView.tabs, ([action, name]) => { if (action === "strip") showStrip(name); });
+    drawView(byId("strip"), stripView.pages, ([action, name], event) => {
+      if (action === "action") actions[name]?.(event.target.closest("button"));
+    });
     byId("strip-tabs").onkeydown = event => {
       const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
       if (!step) return;
@@ -1077,12 +874,16 @@ grid on` }
       showStrip(next.dataset.nlStrip);
       next.focus();
     };
-    for (const [name, label] of [["save", "Save"], ["undo", "Undo"], ["redo", "Redo"], ["help", "Help"]]) {
-      const node = actionButton([name, label, name]);
-      node.lastChild.remove();
-      node.setAttribute("aria-label", label);
-      if (name === "undo" || name === "redo") node.onpointerdown = event => event.preventDefault();
-      byId("quick").append(node);
+    drawView(byId("quick"), screen("quick", {
+      items: [["save", "Save"], ["undo", "Undo"], ["redo", "Redo"], ["help", "Help"]].map(([name, label]) => ({
+        name, label, icon: name, keys: keysFor(name)
+      }))
+    }), ([action, name], event) => {
+      if (action === "action") actions[name]?.(event.target.closest("button"));
+    });
+    for (const name of ["undo", "redo"]) {
+      const node = byId("quick").querySelector(`[data-nl="${name}"]`);
+      if (node) node.onpointerdown = event => event.preventDefault();
     }
     const paneMenus = {
       files: () => [["New Script", actions.new], ...fileChoice === null ? [] : [[fileName(fileChoice)], ...fileActions(fileChoice)]],
@@ -1097,19 +898,18 @@ grid on` }
       command: () => [["Clear Command Window", () => { log.textContent = ""; }]]
     };
     for (const [name, items] of Object.entries(paneMenus)) {
-      const node = button("⋮", "nl-more", () => menu(node, [...items(), ...name in panes ? [["Hide Panel", () => toggle(name)]] : []]));
-      node.setAttribute("aria-label", pane(name).querySelector("h3").textContent + " actions");
-      node.setAttribute("aria-haspopup", "menu");
+      const heading = pane(name).querySelector("h3");
+      const controls = screen("paneControls", { title: heading.textContent });
+      const node = createView(controls.more);
+      node.onclick = () => menu(node, [...items(), ...name in panes ? [["Hide Panel", () => toggle(name)]] : []]);
       pane(name).querySelector(".nl-title").append(node);
       if (!["files", "workspace", "history"].includes(name)) continue;
-      const heading = pane(name).querySelector("h3");
-      const fold = button("▾", "nl-fold", () => {
+      const fold = createView(controls.fold);
+      fold.onclick = () => {
         const closed = pane(name).classList.toggle("nl-folded");
         fold.textContent = closed ? "▸" : "▾";
         fold.setAttribute("aria-expanded", String(!closed));
-      });
-      fold.setAttribute("aria-label", "Collapse " + heading.textContent);
-      fold.setAttribute("aria-expanded", "true");
+      };
       heading.before(fold);
     }
     const search = byId("search");
@@ -1131,10 +931,11 @@ grid on` }
       else if (event.key === "ArrowDown" && shown) { event.preventDefault(); shown.box.querySelector("button").focus(); }
       else if (event.key === "Enter") { const first = matches()[0]; closeMenu(); first?.[1](); }
     };
-    byId("shortcuts").append(...shortcuts.filter(([, , text]) => text).flatMap(([keys, , text]) =>
-      [el("dt", keys.replace("Arrow", "").replace("+ ", "+Space")), el("dd", text)]));
+    drawView(byId("shortcuts"), screen("shortcuts", {
+      items: shortcuts.map(([keys, , desc]) => ({ keys: keys.replace("Arrow", "").replace("+ ", "+Space"), desc }))
+    }), () => {});
     for (const node of panel.querySelectorAll("[data-nl-close]")) node.onclick = () => node.closest("dialog").close();
-    for (const node of panel.querySelectorAll("[data-nl-icon]")) node.append(icon(node.dataset.nlIcon));
+    for (const node of panel.querySelectorAll("[data-nl-icon]")) node.append(createView(screen("icon", { name: node.dataset.nlIcon })));
     byId("docs").addEventListener("focusin", () => showStrip("Editor"));
     panel.addEventListener("keydown", event => {
       const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;

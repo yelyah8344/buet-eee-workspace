@@ -1,0 +1,48 @@
+namespace planner
+
+// Website data-preservation reminder and storage warning bar.
+
+fn kp_reminder(root: std.json.Value) -> str {
+    if !true_flag(root, "due") {
+        return "\u{7b}${flag("show", false)}\u{7d}"
+    }
+    let signed_in = true_flag(root, "signedIn")
+    let sync_label = if signed_in { "Turn on sync" } else { "Sign in" }
+    let sync_text = if signed_in { "Turn on sync" } else { "Sign in to sync it" }
+    let copy = "Your planner is saved only in this browser, and some browsers clear old site data. $sync_text, or export a backup."
+    let actions = boxed("div", "planner-actions", [
+        press("planner-button", sync_label, ["settings"].to_vec()),
+        press("planner-button", "Export a backup", ["export"].to_vec()),
+        press("planner-button", "Not now", ["later"].to_vec())
+    ].to_vec())
+    let section = tree("section", [
+        attr("id", "backup-reminder"),
+        attr("class", "card"),
+        attr("aria-label", "Keep a copy of your planner")
+    ].to_vec(), [tree("p", none_yet(), [quoted(copy)].to_vec()), actions].to_vec())
+    "\u{7b}${flag("show", true)},\"node\":$section\u{7d}"
+}
+
+fn kp_warning(root: std.json.Value) -> str {
+    let words = match read_text(root, "problem") {
+        "blocked" => "This browser is blocking storage for this site, so nothing you add or change here can be saved. Allow site data for this page, or leave private browsing, then reload.",
+        "outdated" => "Your planner changed in another tab, so this one is out of date and cannot save over it. Copy anything you are still typing, then reload.",
+        _ => ""
+    }
+    if words.is_empty() {
+        return "\u{7b}${flag("show", false)}\u{7d}"
+    }
+    let bar = tree("div", [attr("id", "storage-warning"), attr("role", "alert")].to_vec(), [
+        tree("p", none_yet(), [quoted(words)].to_vec()),
+        press("planner-button", "Reload", ["reload"].to_vec())
+    ].to_vec())
+    "\u{7b}${flag("show", true)},${attr("text", words)},\"node\":$bar\u{7d}"
+}
+
+fn kp_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "reminder" => kp_reminder(root),
+        "warning" => kp_warning(root),
+        _ => "null"
+    }
+}

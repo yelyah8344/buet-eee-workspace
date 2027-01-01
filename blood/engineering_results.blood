@@ -1,0 +1,233 @@
+namespace planner
+
+// The view and its canvas bindings travel together, in document order.
+struct ErPage {
+    view: Vec<str>
+    charts: Vec<str>
+    steps: str
+    smith: str
+}
+
+fn er_object(fields: Vec<str>) -> str { "\u{7b}${std.text.join(fields, ",")}\u{7d}" }
+fn er_field(key: str, json: str) -> str { "${quoted(key)}:$json" }
+fn er_parse(json: str) -> std.json.Value { std.json.Value.parse(json) ?? std.json.Value.Null }
+fn er_at(value: std.json.Value, i: u64) -> std.json.Value {
+    if value is .List { items } { if i < items.len() { return items[i].clone() } }
+    std.json.Value.Null
+}
+fn er_fmt(n: f64) -> str { number_words(significant(n, 7)) }
+fn er_words(v: std.json.Value) -> str {
+    if v.as_f64() is .Some(x) { return number_words(x) }
+    if v.is_null() { return "" }
+    v.as_str() ?? v.encode()
+}
+fn er_truth(v: std.json.Value) -> bool {
+    if v.is_null() { return false }
+    if v.as_f64() is .Some(n) { return n != 0.0 }
+    if v.as_str() is .Some(s) { return !s.is_empty() }
+    v.as_bool() ?? true
+}
+fn er_cell(v: std.json.Value) -> str {
+    if v.as_f64() is .Some(x) { er_fmt(x) } else { er_words(v) }
+}
+fn er_cells(row: std.json.Value) -> Vec<str> {
+    let cells = none_yet()
+    for v in list_items(row) { cells.push(er_cell(v)) }
+    cells
+}
+fn er_rows(values: std.json.Value) -> Vec<Vec<str>> {
+    let rows = Vec.new<Vec<str>>()
+    for row in list_items(values) { rows.push(er_cells(row)) }
+    rows
+}
+fn er_insert(mut rows: Vec<Vec<str>>, at: u64, row: Vec<str>) {
+    rows.push(row.clone())
+    let i = rows.len() - 1
+    while i > at { rows[i] = rows[i - 1].clone(); i -= 1 }
+    rows[at] = row.clone()
+}
+fn er_complex_text(re: f64, im: f64) -> str {
+    "${er_fmt(re)}${if im < 0.0 { " - j" } else { " + j" }}${er_fmt(std.f64.abs(im))}"
+}
+fn er_pair(fields: std.json.Value, key: str, unit: str) -> str fails { ExportProblem } {
+    let a = constant_value(read_text(fields, "${key}a"), "The first box")?
+    let b = constant_value(read_text(fields, "${key}b"), "The second box")?
+    let sep = if read_text(fields, "${key}form") == "rect" { "," } else { "<" }
+    let z = typed_complex("${number_words(a)}$sep${number_words(b)}", unit)?
+    "${number_words(z.re)},${number_words(z.im)}"
+}
+fn er_complex_value(fields: std.json.Value, op: str, unit: str) -> std.json.Value fails { ExportProblem } {
+    let a = er_pair(fields, "z1", unit)?
+    let b = if op == "convert" { "" } else { er_pair(fields, "z2", unit)? }
+    er_parse(er_maths_model(op, er_parse(er_object([attr("a", a), attr("b", b), attr("unit", unit)].to_vec())))?)
+}
+fn er_plot(mut page: ErPage, title: str, points: str, options: Vec<str>) -> str {
+    let spec = [attr("kind", "plot"), er_field("points", points), "\"height\":180"].to_vec()
+    spec.append_move(options.clone())
+    page.charts.push(er_object(spec))
+    plt_chart(er_parse(er_object([attr("title", title)].to_vec())))
+}
+fn er_diagram(mut page: ErPage, kind: str, title: str, data: std.json.Value) -> str {
+    let payload = if kind == "polar" { er_object([er_field("polarPoints", value_at(data, "polarPoints").encode())].to_vec()) }
+        else { data.encode() }
+    page.charts.push(er_object([attr("kind", kind), er_field("data", payload)].to_vec()))
+    eng_figure(er_parse(er_object([attr("kind", kind), attr("title", title)].to_vec())))
+}
+fn er_defined(points: std.json.Value) -> bool {
+    for p in list_items(points) { if !er_at(p, 1).is_null() { return true } }
+    false
+}
+fn er_peak(points: std.json.Value) -> f64 {
+    let peak = 0.0
+    for p in list_items(points) {
+        if er_at(p, 0).as_f64() is .Some(re) { peak = std.f64.max(peak, std.f64.hypot(re, er_at(p, 1).as_f64() ?? 0.0)) }
+    }
+    peak
+}
+fn er_strongest(points: std.json.Value) -> std.json.Value {
+    let best = Vec.new<std.json.Value>()
+    for point in list_items(points) {
+        let mag = er_at(point, 1).as_f64() ?? 0.0
+        let i = best.len()
+        if i < 8 { best.push(point.clone()) }
+        while i > 0 && (er_at(best[i - 1], 1).as_f64() ?? 0.0) < mag {
+            if i < 8 { best[i] = best[i - 1].clone() }
+            i -= 1
+        }
+        if i < 8 { best[i] = point.clone() }
+    }
+    er_parse(std.json.encode(best))
+}
+
+fn er_show_formulas(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_utility_model("searchFormulas", fields)?)
+    let items = value_list(out, "items")
+    let total = er_words(value_at(out, "totalCount"))
+    if items.is_empty() {
+        page.view.push(eng_p("No EEE formulas matched your search."))
+        return "0 of $total formulas matched."
+    }
+    let seen = none_yet()
+    for item in items {
+        let subject = read_text(item, "subject")
+        if seen.contains(subject) { continue }
+        seen.push(subject.clone())
+        let rows = Vec.new<Vec<str>>()
+        for f in items {
+            if read_text(f, "subject") == subject {
+                rows.push([read_text(f, "name"), read_text(f, "expression"), read_text(f, "variables"), read_text(f, "notes")].to_vec())
+            }
+        }
+        page.view.push(eng_data_table("$subject (${rows.len()})", ["Formula", "Expression", "Variables and units", "Notes"].to_vec(), rows))
+    }
+    "Showing ${er_words(value_at(out, "matchCount"))} of $total standard EEE formulas."
+}
+
+fn er_run(panel: str, fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    match panel {
+        "math" => er_show_math(fields, mut page)?,
+        "rectifier" => er_show_rectifier(fields, mut page)?,
+        "converter" => er_show_converter(fields, mut page)?,
+        "dsp" => er_show_dsp(fields, mut page)?,
+        "control" => er_show_control(fields, mut page)?,
+        "tf" => er_show_tf(fields, mut page)?,
+        "statespace" => er_show_statespace(fields, mut page)?,
+        "logic" => er_show_logic(fields, mut page)?,
+        "numconv" => er_show_numconv(fields, mut page)?,
+        "kmap" => er_show_kmap(fields, mut page)?,
+        "sequential" => er_show_sequential(fields, mut page)?,
+        "matrix" => er_show_matrix(fields, mut page)?,
+        "complex" => er_show_complex(fields, mut page)?,
+        "stats" => er_show_stats(fields, mut page)?,
+        "transformer" => er_show_transformer(fields, mut page)?,
+        "dcmachine" => er_show_dcmachine(fields, mut page)?,
+        "induction" => er_show_induction(fields, mut page)?,
+        "syncmachine" => er_show_syncmachine(fields, mut page)?,
+        "perunit" => er_show_perunit(fields, mut page)?,
+        "threephase" => er_show_threephase(fields, mut page)?,
+        "pfcorrection" => er_show_pfcorrection(fields, mut page)?,
+        "txline" => er_show_txline(fields, mut page)?,
+        "fault" => er_show_fault(fields, mut page)?,
+        "loadflow" => er_show_loadflow(fields, mut page)?,
+        "modulation" => er_show_modulation(fields, mut page)?,
+        "ber" => er_show_ber(fields, mut page)?,
+        "infotheory" => er_show_infotheory(fields, mut page)?,
+        "smith" => er_show_smith(fields, mut page)?,
+        "fieldmap" => er_show_fieldmap(fields, mut page)?,
+        "antenna" => er_show_antenna(fields, mut page)?,
+        "pnjunction" => er_show_pnjunction(fields, mut page)?,
+        "semiconductor" => er_show_semiconductor(fields, mut page)?,
+        "convolution" => er_show_convolution(fields, mut page)?,
+        "sampling" => er_show_sampling(fields, mut page)?,
+        "fir" => er_show_fir(fields, mut page)?,
+        "unitconv" => er_show_unitconv(fields, mut page)?,
+        "constants" => er_show_constants(fields, mut page)?,
+        "resistor" => er_show_resistor(fields, mut page)?,
+        "eseries" => er_show_eseries(fields, mut page)?,
+        "formulas" => er_show_formulas(fields, mut page)?,
+        _ => fail problem("This tool could not read its inputs.")
+    }
+}
+
+fn er_result(root: std.json.Value) -> str {
+    let panel = read_text(root, "panel")
+    let page = ErPage { view: none_yet(), charts: none_yet(), steps: "null", smith: "null" }
+    if has(root, "invalid") {
+        let message = "${read_text(root, "label")}: ${read_text(root, "invalid")}"
+        return er_object([attr("error", message), flag("clear", panel == "matrix")].to_vec())
+    }
+    let message = er_run(panel, value_at(root, "fields"), mut page) catch {
+        ExportProblem { message } => return er_object([attr("error", message), flag("clear", panel == "matrix")].to_vec())
+    }
+    let copies = none_yet()
+    for node in page.view { if node.contains("engineering-table") { er_copies(er_parse(node), mut copies) } }
+    return er_object([attr("status", message), er_field("copies", trees(copies)), er_field("view", trees(page.view)), er_field("charts", trees(page.charts)), er_field("steps", page.steps), er_field("smith", page.smith)].to_vec())
+}
+
+// Only initial tables get a copy button. A later step redraw replaces the table.
+fn er_copies(node: std.json.Value, mut buttons: Vec<str>) {
+    let parts = list_items(node)
+    if parts.len() != 3 { return }
+    let kids = list_items(parts[2])
+    if read_text(parts[1], "class").starts_with("engineering-table") {
+        if !kids.is_empty() {
+            let caption = er_at(er_at(kids[0], 2), 0)
+            let label = er_at(er_at(caption, 2), 0).as_str() ?? ""
+            buttons.push(eng_copy(er_parse(er_object([attr("caption", label)].to_vec()))))
+        }
+        return
+    }
+    for child in kids { er_copies(child, mut buttons) }
+}
+
+fn er_reform(f: std.json.Value, old: str, unit: str, polar: bool) -> str fails { ExportProblem } {
+    let a = constant_value(read_text(f, "a"), "The first box")?
+    let b = constant_value(read_text(f, "b"), "The second box")?
+    let sep = if read_text(f, "previous") == "rect" { "," } else { "<" }
+    let z = complex_answer("convert", er_parse(er_object([attr("a", "${number_words(a)}$sep${number_words(b)}"), attr("unit", old)].to_vec())))?
+    let angle = if unit == "deg" { z.angleDeg ?? 0.0 } else { z.angleRad ?? 0.0 }
+    std.json.encode([er_fmt(if polar { z.magnitude } else { z.re }), er_fmt(if polar { angle } else { z.im })].to_vec())
+}
+
+fn er_display(row: std.json.Value, key: str) -> str { er_cell(value_at(row, key)) }
+fn er_raw(row: std.json.Value, key: str) -> str { er_words(value_at(row, key)) }
+
+fn er_add_plot(mut page: ErPage, title: str, points: str, options: Vec<str>) {
+    let figure = er_plot(mut page, title, points, options)
+    page.view.push(figure)
+}
+
+fn er_smith_load(root: std.json.Value) -> str {
+    let im = amount_at(root, "im")
+    "${number_words(amount_at(root, "re"))}${if im < 0.0 { " - j" } else { " + j" }}${number_words(std.f64.abs(im))}"
+}
+
+fn er_unit_fields(root: std.json.Value) -> str {
+    let units = value_at(er_parse(er_utility_model("unitNames", root) ?? "null"), "units")
+    let options = none_yet()
+    for i in 0..2 {
+        let args = er_parse(er_object([er_field("units", units.encode()), "\"selected\":$i"].to_vec()))
+        options.push(er_object([er_field("view", eng_unit_options(args)), er_field("value", value_at(er_at(units, i), "id").encode())].to_vec()))
+    }
+    trees(options)
+}

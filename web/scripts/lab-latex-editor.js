@@ -45,6 +45,8 @@
     const pagesEl = $("lab-tex-pages"), logsPane = $("lab-tex-logs"), errorsEl = $("lab-tex-errors");
     const logTextEl = $("lab-tex-log-text");
 
+    const screen = (part, data) => window.PlannerBlood.ask("screen_tool", "labLatex", { part, ...data });
+    const msg = (key, data) => screen("message", { key, ...data });
     const narrow = window.matchMedia("(max-width: 759px)");
     let opts = null, split = 50, lineCount = 0, tabLeaves = false;
     let compiling = false, edited = false, compileSeq = 0, autoTimer = 0, unsupported = [];
@@ -53,9 +55,10 @@
 
     const placeCompile = () => (narrow.matches ? tabs.append(compileBtn) : pdfBar.prepend(compileBtn));
     const setPane = pane => {
-      dialog.dataset.pane = pane;
-      tabCode.setAttribute("aria-selected", String(pane === "code"));
-      tabPdf.setAttribute("aria-selected", String(pane === "pdf"));
+      const view = screen("pane", { pane });
+      dialog.dataset.pane = view.pane;
+      tabCode.setAttribute("aria-selected", view.codeSelected);
+      tabPdf.setAttribute("aria-selected", view.pdfSelected);
     };
     const setSplit = pct => {
       split = Math.max(MIN_SPLIT, Math.min(MAX_SPLIT, Math.round(pct * 10) / 10));
@@ -63,10 +66,7 @@
       divider.setAttribute("aria-valuenow", String(Math.round(split)));
     };
     const setStatus = message => {
-      const note = unsupported.length
-        ? " These characters cannot be printed and show as ?: " + [...new Set(unsupported)].join(" ")
-        : "";
-      statusEl.textContent = message + note;
+      statusEl.textContent = screen("status", { message, unsupported: [...new Set(unsupported)] });
     };
     const syncScroll = () => {
       highlight.scrollTop = input.scrollTop;
@@ -88,11 +88,12 @@
     };
     const showLogs = open => {
       logsOpen = !!open;
-      logsPane.hidden = !logsOpen;
-      pdfScroll.hidden = logsOpen;
-      logsBtn.setAttribute("aria-pressed", String(logsOpen));
+      const view = screen("logsToggle", { open: logsOpen });
+      logsPane.hidden = view.hideLogs;
+      pdfScroll.hidden = view.hidePdf;
+      logsBtn.setAttribute("aria-pressed", view.ariaPressed);
     };
-    const setCompiling = active => { compiling = active; compileBtn.textContent = active ? "Stop" : "Recompile"; };
+    const setCompiling = active => { compiling = active; compileBtn.textContent = screen("compiling", { active }).label; };
     const fitScale = () => (baseWidth && pdfScroll.clientWidth ? Math.max(0.3, Math.min(3, (pdfScroll.clientWidth - 32) / baseWidth)) : scale);
     const destroyPdf = () => {
       renderSeq++;
@@ -107,7 +108,7 @@
       const seq = ++renderSeq, doc = pdfDoc;
       const keepTop = pdfScroll.scrollTop, keepLeft = pdfScroll.scrollLeft;
       if (fitMode) scale = fitScale();
-      zoomLabel.textContent = Math.round(scale * 100) + "%";
+      zoomLabel.textContent = msg("zoom", { percent: Math.round(scale * 100) });
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const frag = document.createDocumentFragment();
       for (let n = 1; n <= doc.numPages; n++) {
@@ -119,7 +120,7 @@
         canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
         canvas.style.width = Math.round(viewport.width / dpr) + "px";
         canvas.style.height = Math.round(viewport.height / dpr) + "px";
-        canvas.setAttribute("aria-label", "Page " + n);
+        canvas.setAttribute("aria-label", msg("pageLabel", { page: n }));
         await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport }).promise;
         if (seq !== renderSeq) return;
         frag.append(canvas);
@@ -158,33 +159,26 @@
     }
 
     function renderLogs(errors, log) {
-      errorsEl.replaceChildren();
-      for (const error of errors) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "planner-button lab-tex-error-item";
-        button.textContent = error.line ? "Line " + error.line + ": " + error.message : error.message;
-        button.addEventListener("click", () => goToLine(error.line || 1));
-        errorsEl.append(button);
-      }
-      if (!errors.length) {
-        const ok = document.createElement("p");
-        ok.className = "lab-tex-no-errors";
-        ok.textContent = log ? "No errors reported." : "No log yet.";
-        errorsEl.append(ok);
-      }
+      const view = screen("logs", {
+        errors: errors.map(error => ({ line: Number(error.line) || 0, message: error.message || "" })),
+        hasLog: !!log
+      });
+      window.PlannerView.draw(errorsEl, view.view, ([action, line]) => {
+        if (action === "goto") goToLine(Number(line) || 1);
+      });
       logTextEl.textContent = log || "";
-      logsBtn.textContent = errors.length ? "Logs (" + errors.length + ")" : "Logs";
-      logsBtn.classList.toggle("is-error", errors.length > 0);
+      logsBtn.textContent = view.buttonText;
+      logsBtn.classList.toggle("is-error", view.isError);
     }
 
     function invalidatePdf() {
       pdfBytes = null;
       downloadBtn.disabled = true;
       destroyPdf();
+      const view = screen("empty", { kind: "changed" });
       emptyEl.hidden = false;
-      emptyEl.textContent = "The source changed. Recompile to preview and download the current PDF.";
-      setStatus("Recompile to update the PDF.");
+      emptyEl.textContent = view.emptyText;
+      setStatus(view.statusText);
     }
 
     function scheduleAuto() {
@@ -202,15 +196,14 @@
       edited = false;
       const seq = ++compileSeq, started = performance.now();
       setCompiling(true);
-      setStatus("Starting...");
+      setStatus(msg("starting"));
       try {
         const images = opts.images ? await opts.images() : {};
         if (seq !== compileSeq || !dialog.open || edited) return;
         const result = await window.LatexCompiler.compile(input.value, images, event => {
           if (seq !== compileSeq || !dialog.open || edited) return;
-          if (event.stage === "download") setStatus("Getting the LaTeX files, first time only: " + Math.round(event.bytes / 1e6) + " MB");
-          else if (event.stage === "open") setStatus("Opening the LaTeX compiler...");
-          else if (event.stage === "compile") setStatus("Compiling...");
+          const text = screen("stage", { stage: event.stage || "", mb: Math.round((event.bytes || 0) / 1e6) });
+          if (text) setStatus(text);
         });
         if (seq !== compileSeq || !dialog.open || edited) return;
         const errors = result.errors || [];
@@ -227,9 +220,9 @@
           showLogs(true);
         }
         const secs = ((performance.now() - started) / 1000).toFixed(1);
-        setStatus(errors.length ? errors.length + (errors.length === 1 ? " error. Open Logs to see it." : " errors. Open Logs to see them.") : "Done in " + secs + " s.");
+        setStatus(screen("done", { errorCount: errors.length, secs }));
       } catch (error) {
-        if (seq === compileSeq && dialog.open && !edited) setStatus(error?.message || "Could not compile.");
+        if (seq === compileSeq && dialog.open && !edited) setStatus(error?.message || msg("failed"));
       } finally {
         if (seq === compileSeq) { setCompiling(false); if (edited) scheduleAuto(); }
       }
@@ -247,7 +240,7 @@
     fillBtn.addEventListener("click", () => {
       if (!opts) return;
       const built = opts.build();
-      if (input.value !== built.source && !confirm("Replace this LaTeX with a fresh copy from your report? Your changes here will be lost.")) return;
+      if (input.value !== built.source && !confirm(msg("confirmReplace"))) return;
       unsupported = Array.isArray(built.unsupported) ? built.unsupported : [];
       invalidatePdf();
       input.value = built.source;
@@ -333,10 +326,8 @@
       input.value = next.source || "";
       lineCount = 0; syncCode(); renderLogs([], ""); showLogs(false);
       emptyEl.hidden = false;
-      emptyEl.textContent = isDesktop()
-        ? "Press Recompile to see your PDF."
-        : "Press Recompile to see your PDF. The first time, this gets the LaTeX compiler (about 38 MB), and Bangla or fontspec needs 15 MB more. After that it works without a download.";
-      setStatus(""); zoomLabel.textContent = "100%";
+      emptyEl.textContent = screen("empty", { kind: "open", desktop: isDesktop() }).emptyText;
+      setStatus(""); zoomLabel.textContent = msg("zoom", { percent: 100 });
       setPane("code"); placeCompile();
       if (!dialog.open) dialog.showModal();
       input.focus();

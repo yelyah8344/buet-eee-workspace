@@ -1,0 +1,18 @@
+namespace planner
+
+// Calendar sync validation messages.
+
+fn cs_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "dtstampType" => "DTSTAMP must be a Date or YYYYMMDDTHHMMSSZ string.",
+        "dtstampInvalid" => "Invalid DTSTAMP date.",
+        "dataObject" => "Planner data must be an object.",
+        "boundsUnreadable" => "Planner dates could not be read.",
+        "exportObject" => "Planner export data must be an object.",
+        _ => ""
+    }
+}
+
+fn cs_page(root: std.json.Value) -> str {
+    quoted(cs_message(root))
+}

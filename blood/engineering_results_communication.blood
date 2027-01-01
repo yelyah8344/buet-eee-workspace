@@ -1,0 +1,244 @@
+namespace planner
+
+fn er_show_modulation(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_comm_model("modulation", fields)?)
+    if er_raw(out, "mode") == "am" {
+        let parts1 = none_yet()
+        parts1.push(er_object([er_field("points", value_at(out, "upperEnvelopePoints").encode()), flag("dashed", true)].to_vec()))
+        parts1.push(er_object([er_field("points", value_at(out, "lowerEnvelopePoints").encode()), flag("dashed", true)].to_vec()))
+        er_add_plot(mut page, "AM waveform and envelope (1 Ohm load)", value_at(out, "waveformPoints").encode(),
+            [attr("xLabel", "Time (s)"), attr("yLabel", "Amplitude (V)"), er_field("extraTraces", trees(parts1))].to_vec())
+        let rows3 = Vec.new<Vec<str>>()
+        rows3.push(["Modulation index mu", er_display(out, "mu")].to_vec())
+        rows3.push(["Envelope state", if er_truth(value_at(out, "overmodulated")) { "Overmodulated (mu > 1)" } else { "Linear envelope (mu <= 1)" }].to_vec())
+        rows3.push(["Carrier power Pc (W, 1 Ohm)", er_display(out, "pc")].to_vec())
+        rows3.push(["Total sideband power Psb (W, 1 Ohm)", er_display(out, "psb")].to_vec())
+        rows3.push(["Total power Pt (W, 1 Ohm)", er_display(out, "pTotal")].to_vec())
+        rows3.push(["Power efficiency (%)", er_display(out, "efficiencyPct")].to_vec())
+        rows3.push(["Transmission bandwidth (Hz)", er_display(out, "bandwidth")].to_vec())
+        rows3.push(["Peak / trough envelope (V)", "${er_display(out, "aMax")} / ${er_display(out, "aMin")}"].to_vec())
+        page.view.push(eng_data_table("AM modulation metrics", ["Metric", "Value"].to_vec(), rows3))
+        return "AM waveform: mu = ${er_display(out, "mu")}, efficiency = ${er_display(out, "efficiencyPct")}%, BW = ${er_display(out, "bandwidth")} Hz."
+    }
+    if er_raw(out, "mode") == "fm" {
+        er_add_plot(mut page, "FM waveform s(t)", value_at(out, "waveformPoints").encode(),
+            [attr("xLabel", "Time (s)"), attr("yLabel", "Amplitude (V)")].to_vec())
+        er_add_plot(mut page, "Instantaneous frequency fi(t)", value_at(out, "instFreqPoints").encode(),
+            [attr("xLabel", "Time (s)"), attr("yLabel", "Frequency (Hz)")].to_vec())
+        let rows6 = Vec.new<Vec<str>>()
+        rows6.push(["Frequency deviation delta_f (Hz)", er_display(out, "deltaF")].to_vec())
+        rows6.push(["Modulation index beta = delta_f / fm", er_display(out, "beta")].to_vec())
+        rows6.push(["Regime", er_display(out, "regime")].to_vec())
+        rows6.push(["Carson bandwidth 2*(delta_f + fm) (Hz)", er_display(out, "carsonBw")].to_vec())
+        rows6.push(["Average power Pt (W, 1 Ohm)", er_display(out, "pTotal")].to_vec())
+        page.view.push(eng_data_table("FM modulation metrics", ["Metric", "Value"].to_vec(), rows6))
+        return "FM waveform: beta = ${er_display(out, "beta")} (${er_raw(out, "regime")}), Carson BW = ${er_display(out, "carsonBw")} Hz."
+    }
+    let parts7 = none_yet()
+    for pt in value_list(out, "idealPoints") {
+        parts7.push(er_object([er_field("x", value_at(pt, "i").encode()), er_field("y", value_at(pt, "q").encode()), attr("kind", "cross")].to_vec()))
+    }
+    let ideal_markers = trees(parts7)
+    er_add_plot(mut page, "${std.text.upper(er_raw(out, "mode"))} noisy constellation (cross: ideal, Es = 1)", value_at(out, "receivedPoints").encode(),
+        [attr("xLabel", "In-phase I"), attr("yLabel", "Quadrature Q"), flag("xy", true), flag("scatter", true), flag("zeroLines", true), er_field("markers", ideal_markers.clone())].to_vec())
+    let rows10 = Vec.new<Vec<str>>()
+    rows10.push(["Modulation order M", "${er_raw(out, "m")} (${er_raw(out, "bitsPerSymbol")} bits/symbol)"].to_vec())
+    rows10.push(["Eb/N0 (dB)", er_display(out, "ebN0Db")].to_vec())
+    rows10.push(["Es/N0 (dB)", er_display(out, "esN0Db")].to_vec())
+    rows10.push(["Noise std dev per axis sigma", er_display(out, "sigma")].to_vec())
+    rows10.push(["Simulated symbols / bits", "${er_raw(out, "symbols")} / ${er_raw(out, "totalBits")}"].to_vec())
+    rows10.push(["Symbol errors / bit errors", "${er_raw(out, "symbolErrors")} / ${er_raw(out, "bitErrors")}"].to_vec())
+    rows10.push(["Simulated SER", er_display(out, "serSim")].to_vec())
+    rows10.push(["Theoretical SER", er_display(out, "serTheory")].to_vec())
+    rows10.push(["Simulated BER", er_display(out, "berSim")].to_vec())
+    rows10.push(["Theoretical BER", er_display(out, "berTheory")].to_vec())
+    page.view.push(eng_data_table("${std.text.upper(er_raw(out, "mode"))} AWGN simulation summary", ["Metric", "Value"].to_vec(), rows10))
+    return "${std.text.upper(er_raw(out, "mode"))}: simulated BER = ${er_display(out, "berSim")} (theory ${er_display(out, "berTheory")})."
+}
+
+fn er_show_ber(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_comm_model("ber", fields)?)
+    let parts1 = none_yet()
+    for r in value_list(out, "rows") {
+        let parts3 = none_yet()
+        parts3.push(value_at(r, "ebN0Db").encode())
+        parts3.push(value_at(r, "logBerTheory").encode())
+        parts1.push(trees(parts3))
+    }
+    let theory_pts = trees(parts1)
+    let parts4 = none_yet()
+    for r in value_list(out, "rows") {
+        let parts6 = none_yet()
+        parts6.push(value_at(r, "ebN0Db").encode())
+        parts6.push(value_at(r, "logBerSim").encode())
+        parts4.push(trees(parts6))
+    }
+    let sim_pts = trees(parts4)
+    let parts7 = none_yet()
+    parts7.push(er_object([er_field("points", theory_pts.clone()), flag("dashed", true)].to_vec()))
+    er_add_plot(mut page, "BER comparison (solid: seeded sim, dashed: theory)", sim_pts.clone(),
+        [attr("xLabel", "Eb/N0 (dB)"), attr("yLabel", "log10(BER)"), er_field("extraTraces", trees(parts7))].to_vec())
+    let rows9 = Vec.new<Vec<str>>()
+    for r in value_list(out, "rows") {
+        rows9.push([er_display(r, "ebN0Db"), er_display(r, "berTheory"), er_display(r, "berSim"), er_display(r, "bitErrors"), er_display(r, "simulatedBits")].to_vec())
+    }
+    page.view.push(eng_data_table("BER vs Eb/N0 (${std.text.upper(er_raw(out, "scheme"))}, seed = ${er_raw(out, "seed")})", ["Eb/N0 (dB)", "Theory BER", "Simulated BER", "Bit errors", "Bits"].to_vec(), rows9))
+    return "Simulated ${list_items(value_at(out, "rows")).len()} Eb/N0 points for ${std.text.upper(er_raw(out, "scheme"))} (seed ${er_raw(out, "seed")})."
+}
+
+fn er_show_infotheory(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_comm_model("infoTheory", fields)?)
+    if er_raw(out, "mode") == "source" {
+        let rows1 = Vec.new<Vec<str>>()
+        rows1.push(["Source entropy H(X) (bits/symbol)", er_display(out, "entropy")].to_vec())
+        rows1.push(["Max entropy log2(N) (bits/symbol)", er_display(out, "maxEntropy")].to_vec())
+        rows1.push(["Average Huffman length L_avg (bits/symbol)", er_display(out, "avgLength")].to_vec())
+        rows1.push(["Coding efficiency H(X) / L_avg (%)", er_display(out, "efficiencyPct")].to_vec())
+        rows1.push(["Redundancy L_avg - H(X) (bits/symbol)", er_display(out, "redundancy")].to_vec())
+        rows1.push(["Length variance", er_display(out, "variance")].to_vec())
+        rows1.push(["Kraft sum sum(2^-li)", er_display(out, "kraftSum")].to_vec())
+        page.view.push(eng_data_table("Huffman coding summary", ["Metric", "Value"].to_vec(), rows1))
+        let rows2 = Vec.new<Vec<str>>()
+        for s in value_list(out, "symbols") {
+            rows2.push([er_display(s, "symbol"), er_display(s, "prob"), er_display(s, "code"), er_display(s, "length"), er_display(s, "selfInfo")].to_vec())
+        }
+        page.view.push(eng_data_table("Huffman codebook", ["Symbol", "Probability", "Codeword", "Length (bits)", "Self-info (bits)"].to_vec(), rows2))
+        return "H(X) = ${er_display(out, "entropy")} bits/symbol, L_avg = ${er_display(out, "avgLength")} bits/symbol (${er_display(out, "efficiencyPct")}% efficient)."
+    }
+    if er_raw(out, "mode") == "bsc" {
+        let parts4 = none_yet()
+        parts4.push(er_object([er_field("x", value_at(out, "p").encode()), er_field("y", value_at(out, "capacity").encode()), attr("kind", "dot")].to_vec()))
+        er_add_plot(mut page, "BSC capacity C(p) = 1 - H2(p) (dot: operating point)", value_at(out, "curve").encode(),
+            [attr("xLabel", "Crossover probability p"), attr("yLabel", "Capacity (bits/use)"), flag("xy", true), er_field("markers", trees(parts4))].to_vec())
+        let rows6 = Vec.new<Vec<str>>()
+        rows6.push(["Crossover probability p", er_display(out, "p")].to_vec())
+        rows6.push(["Channel capacity C (bits/use)", er_display(out, "capacity")].to_vec())
+        rows6.push(["Equivocation H(Y|X) = H2(p) (bits/use)", er_display(out, "conditionalEntropy")].to_vec())
+        rows6.push(["Input P(X = 1)", er_display(out, "px1")].to_vec())
+        rows6.push(["Output P(Y = 1)", er_display(out, "py1")].to_vec())
+        rows6.push(["Output entropy H(Y) (bits/use)", er_display(out, "outputEntropy")].to_vec())
+        rows6.push(["Mutual information I(X; Y) (bits/use)", er_display(out, "mutualInfo")].to_vec())
+        page.view.push(eng_data_table("Binary Symmetric Channel metrics", ["Metric", "Value"].to_vec(), rows6))
+        return "BSC capacity C = ${er_display(out, "capacity")} bits/use at p = ${er_display(out, "p")}."
+    }
+    let parts7 = none_yet()
+    parts7.push(er_object([er_field("x", value_at(out, "snrDb").encode()), er_field("y", value_at(out, "capacity").encode()), attr("kind", "dot")].to_vec()))
+    er_add_plot(mut page, "Shannon-Hartley capacity C(SNR) (dot: operating point)", value_at(out, "curve").encode(),
+        [attr("xLabel", "SNR (dB)"), attr("yLabel", "Capacity (bps)"), flag("xy", true), er_field("markers", trees(parts7))].to_vec())
+    let rows9 = Vec.new<Vec<str>>()
+    rows9.push(["Bandwidth B (Hz)", er_display(out, "bandwidth")].to_vec())
+    rows9.push(["SNR (linear / dB)", "${er_display(out, "snrLinear")} / ${er_display(out, "snrDb")} dB"].to_vec())
+    rows9.push(["Channel capacity C (bps)", er_display(out, "capacity")].to_vec())
+    rows9.push(["Spectral efficiency C / B (bps/Hz)", er_display(out, "spectralEfficiency")].to_vec())
+    rows9.push(["Minimum Eb/N0 for this C/B (linear)", er_display(out, "ebN0MinLinear")].to_vec())
+    rows9.push(["Minimum Eb/N0 for this C/B (dB)", er_display(out, "ebN0MinDb")].to_vec())
+    rows9.push(["Ultimate Shannon limit (dB)", er_display(out, "shannonLimitDb")].to_vec())
+    page.view.push(eng_data_table("AWGN Shannon-Hartley capacity", ["Metric", "Value"].to_vec(), rows9))
+    return "Shannon capacity C = ${er_display(out, "capacity")} bps (${er_display(out, "spectralEfficiency")} bps/Hz)."
+}
+
+fn er_show_smith(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_field_model("smithChart", fields)?)
+    page.smith = value_at(out, "zl").encode()
+    let g = value_at(out, "geometry")
+    let parts1 = none_yet()
+    parts1.push(er_object([er_field("x", "0"), er_field("y", "0"), attr("kind", "cross"), flag("muted", true)].to_vec()))
+    parts1.push(er_object([er_field("x", value_at(value_at(out, "gammaL"), "re").encode()), er_field("y", value_at(value_at(out, "gammaL"), "im").encode()), attr("kind", "dot")].to_vec()))
+    parts1.push(er_object([er_field("x", value_at(value_at(out, "gammaIn"), "re").encode()), er_field("y", value_at(value_at(out, "gammaIn"), "im").encode()), attr("kind", "circle")].to_vec()))
+    let markers = trees(parts1)
+    let parts2 = none_yet()
+    parts2.push(er_object([er_field("points", value_at(g, "unitCircle").encode()), flag("dashed", true)].to_vec()))
+    parts2.push(er_object([er_field("points", value_at(g, "r1Circle").encode()), flag("dashed", true)].to_vec()))
+    parts2.push(er_object([er_field("points", value_at(g, "xPosArc").encode()), flag("dashed", true)].to_vec()))
+    parts2.push(er_object([er_field("points", value_at(g, "xNegArc").encode()), flag("dashed", true)].to_vec()))
+    er_add_plot(mut page, "Smith chart (dot: Gamma_L, circle: Gamma_in(d), cross: matched)", value_at(g, "swrCircle").encode(),
+        [attr("xLabel", "Re(Gamma)"), attr("yLabel", "Im(Gamma)"), flag("xy", true), flag("zeroLines", true), er_field("extraTraces", trees(parts2)), er_field("markers", markers.clone())].to_vec())
+    let rows4 = Vec.new<Vec<str>>()
+    rows4.push(["Normalized load zL = ZL / Z0", er_complex_text(amount_at(value_at(out, "zNorm"), "re"), amount_at(value_at(out, "zNorm"), "im"))].to_vec())
+    rows4.push(["Normalized admittance yL = 1 / zL", if er_truth(value_at(out, "yNorm")) { er_complex_text(amount_at(value_at(out, "yNorm"), "re"), amount_at(value_at(out, "yNorm"), "im")) } else { "Infinite (short circuit)" }].to_vec())
+    rows4.push(["Load reflection Gamma_L", "${er_complex_text(amount_at(value_at(out, "gammaL"), "re"), amount_at(value_at(out, "gammaL"), "im"))} (|G| = ${er_cell(value_at(value_at(out, "gammaL"), "mag"))} < ${er_cell(value_at(value_at(out, "gammaL"), "deg"))} deg)"].to_vec())
+    rows4.push(["VSWR", if value_at(out, "vswr").is_null() { "Infinite (|Gamma| = 1)" } else { er_display(out, "vswr") }].to_vec())
+    rows4.push(["Return loss (dB)", if value_at(out, "returnLossDb").is_null() { "Infinite (matched)" } else { er_display(out, "returnLossDb") }].to_vec())
+    rows4.push(["Mismatch loss (dB)", if value_at(out, "mismatchLossDb").is_null() { "Infinite (total reflection)" } else { er_display(out, "mismatchLossDb") }].to_vec())
+    rows4.push(["Input impedance Z_in at d/lambda = ${er_display(out, "distanceLambda")}", if er_truth(value_at(out, "zIn")) { "${er_complex_text(amount_at(value_at(out, "zIn"), "re"), amount_at(value_at(out, "zIn"), "im"))} Ohm" } else { "Infinite (open)" }].to_vec())
+    rows4.push(["First Vmax / Vmin from load (lambda)", "${er_display(out, "dVmaxLambda")} / ${er_display(out, "dVminLambda")}"].to_vec())
+    page.view.push(eng_data_table("Transmission line and reflection metrics", ["Metric", "Value"].to_vec(), rows4))
+    if er_truth(value_at(out, "qwMatch")) {
+        let qw = value_at(out, "qwMatch")
+        let rows5 = Vec.new<Vec<str>>()
+        rows5.push(["Direct real match possible", if er_truth(value_at(qw, "direct")) { "Yes (load is purely real)" } else { "No (insert line section first)" }].to_vec())
+        rows5.push(["Shortest distance to real Z_in (lambda)", er_display(qw, "dToMatchLambda")].to_vec())
+        rows5.push(["Real resistance at match plane (Ohm)", er_display(qw, "rReal")].to_vec())
+        rows5.push(["Quarter-wave Z_qw = sqrt(Z0 * R) (Ohm)", er_display(qw, "zQuarterWave")].to_vec())
+        rows5.push(["At Vmin (d = ${er_display(qw, "dVminLambda")} lambda): R_min / Z_qw (Ohm)", "${er_display(qw, "rMin")} / ${er_display(qw, "zQwMin")}"].to_vec())
+        rows5.push(["At Vmax (d = ${er_display(qw, "dVmaxLambda")} lambda): R_max / Z_qw (Ohm)", "${er_display(qw, "rMax")} / ${er_display(qw, "zQwMax")}"].to_vec())
+        page.view.push(eng_data_table("Quarter-wave transformer match", ["Parameter", "Value"].to_vec(), rows5))
+    }
+    else {
+        page.view.push(eng_p("Quarter-wave matching requires a nonzero real load resistance R_L > 0."))
+    }
+    if !list_items(value_at(out, "stubSolutions")).is_empty() {
+        let rows6 = Vec.new<Vec<str>>()
+        for s in value_list(out, "stubSolutions") {
+            rows6.push(["Sol ${er_raw(s, "index")}", er_display(s, "dLambda"), er_display(s, "lLambda"), er_display(s, "normImagAtStub"), er_display(s, "stubImag")].to_vec())
+        }
+        page.view.push(eng_data_table("Single-stub match (${er_raw(out, "stubType")}, ${er_raw(out, "stubTermination")}-circuited)", ["Solution", "Distance d / lambda", "Stub length l / lambda", "Line imag part", "Required stub imag"].to_vec(), rows6))
+    }
+    else {
+        page.view.push(eng_p("Single-stub matching is not possible when R_L = 0."))
+    }
+    return "|Gamma_L| = ${er_cell(value_at(value_at(out, "gammaL"), "mag"))}, VSWR = ${if value_at(out, "vswr").is_null() { "Infinite" } else { er_display(out, "vswr") }}."
+}
+
+fn er_show_fieldmap(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_field_model("fieldMap", fields)?)
+    let title = if er_raw(out, "mode") == "charge" { "2D electrostatic E-field map (+ / - sources, circle: probe)" } else { "2D magnetostatic B-field map (+ / - z-currents, circle: probe)" }
+    let chart1 = er_diagram(mut page, "fieldmap", title.clone(), out)
+    page.view.push(chart1)
+    if er_raw(out, "mode") == "charge" {
+        let rows2 = Vec.new<Vec<str>>()
+        rows2.push(["Ex (V/m)", er_cell(value_at(value_at(out, "probe"), "ex"))].to_vec())
+        rows2.push(["Ey (V/m)", er_cell(value_at(value_at(out, "probe"), "ey"))].to_vec())
+        rows2.push(["|E| (V/m)", er_cell(value_at(value_at(out, "probe"), "eMag"))].to_vec())
+        rows2.push(["Direction (deg from +x)", er_cell(value_at(value_at(out, "probe"), "angleDeg"))].to_vec())
+        rows2.push(["Electric potential V (V)", er_cell(value_at(value_at(out, "probe"), "potential"))].to_vec())
+        page.view.push(eng_data_table("Electrostatic probe at (${er_cell(value_at(value_at(out, "probe"), "x"))}, ${er_cell(value_at(value_at(out, "probe"), "y"))}) m", ["Quantity", "Value"].to_vec(), rows2))
+        return "|E| = ${er_cell(value_at(value_at(out, "probe"), "eMag"))} V/m, V = ${er_cell(value_at(value_at(out, "probe"), "potential"))} V at probe."
+    }
+    let rows3 = Vec.new<Vec<str>>()
+    rows3.push(["Bx (T)", er_cell(value_at(value_at(out, "probe"), "bx"))].to_vec())
+    rows3.push(["By (T)", er_cell(value_at(value_at(out, "probe"), "by"))].to_vec())
+    rows3.push(["|B| (T)", er_cell(value_at(value_at(out, "probe"), "bMag"))].to_vec())
+    rows3.push(["Hx (A/m)", er_cell(value_at(value_at(out, "probe"), "hx"))].to_vec())
+    rows3.push(["Hy (A/m)", er_cell(value_at(value_at(out, "probe"), "hy"))].to_vec())
+    rows3.push(["|H| (A/m)", er_cell(value_at(value_at(out, "probe"), "hMag"))].to_vec())
+    rows3.push(["Direction (deg from +x)", er_cell(value_at(value_at(out, "probe"), "angleDeg"))].to_vec())
+    rows3.push(["Vector potential Az (Wb/m)", er_cell(value_at(value_at(out, "probe"), "az"))].to_vec())
+    page.view.push(eng_data_table("Magnetostatic probe at (${er_cell(value_at(value_at(out, "probe"), "x"))}, ${er_cell(value_at(value_at(out, "probe"), "y"))}) m", ["Quantity", "Value"].to_vec(), rows3))
+    return "|B| = ${er_cell(value_at(value_at(out, "probe"), "bMag"))} T, |H| = ${er_cell(value_at(value_at(out, "probe"), "hMag"))} A/m at probe."
+}
+
+fn er_show_antenna(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_field_model("antennaPattern", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    rows.push(["Peak direction theta_max (deg)", er_display(out, "peakAngleDeg")].to_vec())
+    rows.push(["Directivity D0 (linear)", er_display(out, "directivity")].to_vec())
+    rows.push(["Directivity D0 (dBi)", er_display(out, "directivityDbi")].to_vec())
+    rows.push(["Half-power beamwidth HPBW (deg)", if value_at(out, "hpbwDeg").is_null() { "N/A" } else { er_display(out, "hpbwDeg") }].to_vec())
+    rows.push(["First-null beamwidth FNBW (deg)", if value_at(out, "fnbwDeg").is_null() { "N/A" } else { er_display(out, "fnbwDeg") }].to_vec())
+    rows.push(["First sidelobe level (dB)", if value_at(out, "sidelobeLevelDb").is_null() { "None" } else { er_display(out, "sidelobeLevelDb") }].to_vec())
+    if er_raw(out, "mode") == "dipole" {
+        rows.push(["Radiation resistance R_rad (current max, Ohm)", er_display(out, "rRad")].to_vec())
+        rows.push(["Input resistance R_in (Ohm)", if value_at(out, "rIn").is_null() { "Very large (near current node)" } else { er_display(out, "rIn") }].to_vec())
+    }
+    else {
+        rows.push(["Elements N / spacing (d/lambda) / beta (deg)", "${er_raw(out, "elements")} / ${er_display(out, "spacingLambda")} / ${er_display(out, "phaseDeg")}"].to_vec())
+        rows.push(["Visible principal maxima", "${er_raw(out, "principalMaximaCount")}${if er_truth(value_at(out, "gratingLobes")) { " (grating lobes present)" } else { " (single main beam)" }}"].to_vec())
+    }
+    let chart1 = er_diagram(mut page, "polar", "Normalized polar radiation pattern (0 to -30 dB)", out)
+    page.view.push(chart1)
+    er_add_plot(mut page, "Normalized pattern vs theta (dB, floored at -40 dB)", value_at(out, "cartesianDbPoints").encode(),
+        [attr("xLabel", "Angle theta from axis (deg)"), attr("yLabel", "Normalized gain (dB)")].to_vec())
+    page.view.push(eng_data_table("Antenna radiation metrics", ["Metric", "Value"].to_vec(), rows.clone()))
+    return "Directivity D0 = ${er_display(out, "directivity")} (${er_display(out, "directivityDbi")} dBi), peak at ${er_display(out, "peakAngleDeg")} deg."
+}

@@ -8,6 +8,8 @@
 (function () {
   "use strict";
   const root = document.documentElement;
+  const { ask, create } = window.PlannerView;
+  const motion = (part, data) => ask("plannerMotion", { part, ...data });
 
   function setDir(list, from, to) {
     const a = list.indexOf(from), b = list.indexOf(to);
@@ -19,9 +21,7 @@
   function initNav() {
     const nav = document.querySelector("nav");
     if (!nav) return;
-    const pill = document.createElement("span");
-    pill.className = "nav-pill";
-    pill.setAttribute("aria-hidden", "true");
+    const pill = create(motion("navPill"));
     nav.prepend(pill);
     root.classList.add("has-nav-pill");
 
@@ -142,7 +142,7 @@
     status.setAttribute("role", "status");
     new MutationObserver(() => {
       clearTimeout(timer);
-      status.classList.toggle("is-new", !!status.textContent.trim() && status.textContent !== "Ready");
+      status.classList.toggle("is-new", motion("statusActive", { text: status.textContent }).active);
       timer = setTimeout(() => status.classList.remove("is-new"), 4000);
     }).observe(status, { childList: true, characterData: true, subtree: true });
   }

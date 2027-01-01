@@ -1,0 +1,93 @@
+namespace planner
+
+// Short sentences the page shows or sends that belong to no single screen's drawing.
+fn page_words(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "noStorage" => "This browser blocked storage for sync.",
+        "badKdf" => "The synced data uses key settings this page doesn't trust.",
+        "badFormat" => "Synced data is in a format this app can't read.",
+        "unreachable" => "Could not reach account sync. Check your connection and try again.",
+        "accountChanged" => "The account changed.",
+        "notSignedIn" => "Not signed in.",
+        "geminiDown" => "Gemini is unavailable.",
+        "otherTab" => "Your account changed in another tab. Reload this page.",
+        "passphraseChanged" => "Your sync passphrase was changed. Enter the new one.",
+        "deletedElsewhere" => "Your synced copy was deleted on another device. Make a passphrase to sync this browser again.",
+        "upToDate" => "Up to date.",
+        "keyNoLongerOpens" => "This browser's saved key no longer opens your synced data. Enter your passphrase again.",
+        "syncedFirst" => "Another device synced first. Checking again…",
+        "humanMissing" => "The human check didn't load.",
+        "humanOffline" => "The human check didn't load. Check your connection.",
+        "useEeeEmail" => "Use your BUET EEE email, like id@eee.buet.ac.bd.",
+        "codeFromWindow" => "Send the code from the verification window, then enter the emailed code here.",
+        "tickHuman" => "Tick the \"I'm human\" box first.",
+        "signedInUnlock" => "Signed in. Enter your sync passphrase to open your synced planner.",
+        "signedInCreate" => "Signed in. Make a sync passphrase to turn on encrypted sync.",
+        "stillRunning" => "Sync is still running. Try again in a moment.",
+        "hasCopy" => "Your account already has a synced copy. Enter its passphrase.",
+        "createLost" => "Another device synced first, so the new passphrase was not saved. Try again.",
+        "syncThenChange" => "Sync first, then change the passphrase.",
+        "passphraseSaved" => "Passphrase changed. Other devices will ask for the new one.",
+        "startedOver" => "Synced data replaced with this browser's planner, under the new passphrase.",
+        "reviewAgain" => "The synced copy changed. Review your choice again.",
+        "signedOutAll" => "Signed out on every device. This browser keeps its planner data.",
+        "signedOut" => "Signed out. This browser keeps its planner data.",
+        "accountDeleted" => "Account and synced data deleted. This browser keeps its planner data.",
+        "syncing" => "Syncing…",
+        "synced" => "Synced.",
+        "wrongPassphrase" => "Wrong passphrase.",
+        "filterObject" => "Deck filter must be an object.",
+        "deckMissing" => "Selected deck was not found.",
+        "importObject" => "Import options must be an object.",
+        "cardMissing" => "Flashcard was not found.",
+        "sheetObject" => "Formula sheet filter must be an object.",
+        "daysUnsafe" => "Could not read the marked days safely.",
+        "tuitionsUnsafe" => "Could not read tuitions safely.",
+        "tuitionsChanged" => "Tuitions have changed. Review them before removing anything.",
+        "classDatesFailed" => "Could not update class dates.",
+        "localFiles" => "Local chat files are unavailable. Open the website online once to cache them.",
+        "localIncomplete" => "Incomplete local model. Reload the site online.",
+        "localNoReply" => "No reply. Try a shorter question.",
+        "noClassDates" => "Class dates are not available here.",
+        "plannerUnreadable" => "The saved planner data could not be read, so nothing was changed.",
+        "sixChanges" => "Please send up to six planner changes at a time.",
+        "badChange" => "I couldn't read the requested change.",
+        "teachGoal" => "Understand these ideas and how they connect.",
+        "practiceGoal" => "Problems that need these ideas.",
+        "chooseTerm" => "Choose a term",
+        "chooseCourse" => "Choose a course",
+        "allYears" => "All exam years",
+        "autoPractice" => "Start practice: pose the first problem.",
+        "autoTeach" => "Start: find out what I already know about this.",
+        "autoGiveUp" => "I'd like to stop here: please conclude and show the solution.",
+        "autoWorking" => "Here is my working.",
+        "autoFile" => "Please look at the attached file.",
+        "autoPlan" => "Thanks. Now make the plan from my starting point to the goal and begin teaching.",
+        "chatgptPlan" => "a ChatGPT plan",
+        "claudePlan" => "a Claude Pro or Max plan",
+        "ollamaModel" => "Ollama Cloud: type a model id…",
+        "unsavedPlace" => if read_text(root, "page") == "" { "an open form" } else { "what you typed in ${read_text(root, "page")}" },
+        "newerData" => "Your account has newer data from another device. It will load once you save or close ${read_text(root, "places")}.",
+        "serverError" => "Server error (${read_text(root, "status")}).",
+        "codeSent" => "Code sent to ${read_text(root, "email")}. Check Inbox and Junk.${if true_flag(root, "handoff") { " Type it in the Windows app." } else { "" }}",
+        "classDatesRemoved" => "Class dates removed. The routine repeats every week again.",
+        "classDates" => "${if true_flag(root, "clear") { "Back to the BUET dates" } else { "Class dates" }} · ${read_text(root, "start")} to ${read_text(root, "end")}${if read_text(root, "breakStart") == "" { " · no break" } else { " · break ${read_text(root, "breakStart")} to ${read_text(root, "breakEnd")}" }}",
+        "noteSource" => "Source: ${read_text(root, "label")}${if read_text(root, "page") == "" { "" } else { " (PDF page ${read_text(root, "page")})" }}",
+        "notesFrom" => "Notes from ${read_text(root, "name")}",
+        _ => ""
+    }
+}
+
+// What one round of sync should do, from what this device and the account last saw.
+fn sync_plan(root: std.json.Value) -> str {
+    let remote = true_flag(root, "remote")
+    let first = true_flag(root, "firstTime")
+    if remote && true_flag(root, "otherSalt") { return "passphraseChanged" }
+    if !remote && true_flag(root, "hadCopy") { return "deletedElsewhere" }
+    let remote_changed = if first { remote } else { true_flag(root, "otherRev") }
+    let local_changed = first || true_flag(root, "edited")
+    if !remote_changed && !local_changed { return "upToDate" }
+    if !remote_changed { return "upload" }
+    if !local_changed || (first && !true_flag(root, "realData")) { return "download" }
+    "conflict"
+}

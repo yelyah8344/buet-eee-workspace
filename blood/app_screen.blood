@@ -1,0 +1,494 @@
+namespace planner
+
+fn app_fixed1(x: f64) -> str {
+    let n = rounded(std.f64.abs(x) * 10.0)
+    "${if x < 0.0 { "-" } else { "" }}${n / 10}.${n % 10}"
+}
+
+fn app_num_or_blank(row: std.json.Value, key: str) -> str {
+    let v = value_at(row, key)
+    if v.as_f64() is .Some(x) { return number_words(x) }
+    v.as_str() ?? ""
+}
+
+fn app_joined(parts: Vec<str>, sep: str) -> str {
+    let kept = none_yet()
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    std.text.join(kept, sep)
+}
+
+fn app_event_badge(kind: str) -> str {
+    match kind { "ct" => "CT", "lab" => "Lab", "assignment" => "Assignment", "exam" => "Exam", "other" => "Other", _ => kind.clone() }
+}
+
+fn app_message(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_u64()
+    let name = read_text(root, "name")
+    let course = read_text(root, "course")
+    match read_text(root, "key") {
+        "switched" => "Switched to $name",
+        "classAdded" => "Class added.",
+        "duplicateClass" => "This class is already in the routine.",
+        "importedRoutine" => "Added $count routine entr${if count == 1 { "y" } else { "ies" }}.",
+        "confirmRemoveRoutine" => "Permanently remove $course from the routine?",
+        "routineRemoved" => "Class removed.",
+        "routineReadError" => "Could not read this class.",
+        "futureError" => "Could not update this weekly class.",
+        "occurrenceCancelled" => "Class occurrence cancelled.",
+        "timetableUpdated" => "Timetable updated.",
+        "invalidDate" => "Invalid date. Use YYYY-MM-DD.",
+        "invalidDateShort" => "Invalid date.",
+        "eventAdded" => "Assessment added.",
+        "confirmRemoveEvent" => "Remove this assessment?",
+        "eventRemoved" => "Assessment removed.",
+        "eventMissing" => "This assessment is no longer in the planner.",
+        "eventSaveError" => "Could not save this date. Check storage or reload the page.",
+        "eventUpdated" => "Assessment updated.",
+        "editEventTitle" => "Edit $course assessment",
+        "markAdded" => "Mark added.",
+        "confirmRemoveMark" => "Remove this mark?",
+        "markRemoved" => "Mark removed.",
+        "markMissing" => "This mark is no longer in the planner.",
+        "markSaveError" => "Could not save this mark. Check storage or reload the page.",
+        "markUpdated" => "Mark updated.",
+        "editMarkTitle" => "Edit $course $name",
+        "asgnAdded" => "Added $name for $course.",
+        "asgnRemoved" => "Assignment removed.",
+        "slotMarkSaved" => "$course $name mark saved.",
+        "slotMarkCleared" => "$course $name mark cleared.",
+        "slotReadError" => "Could not read the saved records.",
+        "exported" => "Data exported.",
+        "exportedMissing" => "Data exported. Missing from this file: $name.",
+        "importFailed" => "The import failed, so your planner was put back as it was.${if true_flag(root, "lost") { " A change made to the imported data while it was saving could not be kept." } else { "" }}${if true_flag(root, "reload") { "" } else { " Close and reopen the app to continue." }}\n\n$name",
+        "importUndoError" => "The import failed and your planner could not be put back: $name",
+        "importSectionError" => "The $name section could not be restored.",
+        "importReadError" => "Could not read this file.",
+        "importConfirm" => "This will replace your current data with what is in the file. Anything the file leaves out stays as it is.$name Continue?",
+        "importUnsaved" => "Save or close $name before you import.",
+        "importReload" => "Reload this page before importing.",
+        "importSaving" => "Saving the imported data...",
+        "importError" => "Import error: $name",
+        "importReadFileError" => "File read error.",
+        "importSuccess" => "Data imported successfully.$name",
+        "assistantSaveError" => "The planner could not save those changes. Check available storage and try again.",
+        "semesterChanged" => "The active semester changed. Return to the original semester and resend the request.",
+        "undoSemester" => "Switch back to the semester where the change was made.",
+        "undoChanged" => "Those records changed again. Review them in Routine or Assessments.",
+        "ready" => "Ready",
+        "header" => "BUET EEE · $name",
+        _ => ""
+    }
+}
+
+fn app_course_options(root: std.json.Value) -> str {
+    let opts = none_yet()
+    for c in value_list(root, "courses") {
+        let code = read_text(c, "code")
+        opts.push(tree("option", [attr("value", code.clone())].to_vec(), [quoted("$code — ${read_text(c, "name")}")].to_vec()))
+    }
+    trees(opts)
+}
+
+fn app_semester_options(root: std.json.Value) -> str {
+    let opts = none_yet()
+    for s in value_list(root, "semesters") {
+        let id = read_text(s, "id")
+        opts.push(tree("option", [attr("value", id)].to_vec(), [quoted("${read_text(s, "label")} — ${read_text(s, "title")}")].to_vec()))
+    }
+    "\u{7b}\"options\":${trees(opts)},${attr("value", read_text(root, "active"))}\u{7d}"
+}
+
+fn app_course_theory(root: std.json.Value, code: str) -> bool {
+    for c in value_list(root, "courses") {
+        if read_text(c, "code") == code { return value_at(c, "theory").as_bool() ?? true }
+    }
+    true
+}
+
+fn app_block_node(root: std.json.Value, r: std.json.Value, idx: u64, date: str, overlaps: Set<str>, next_idx: i64) -> str {
+    let course = read_text(r, "course")
+    let id = read_text(r, "id")
+    let class = "tt-block"
+    class.push(if app_course_theory(root, course) { " is-theory" } else { " is-lab" })
+    if true_flag(r, "extra") { class.push(" is-extra") }
+    if overlaps.contains(id) { class.push(" is-overlap") }
+    if next_idx >= 0 && next_idx.to_u64() == idx { class.push(" is-next") }
+    let kids = [worded("strong", "", course.clone())].to_vec()
+    if true_flag(r, "moved") { kids.push(worded("span", "tt-extra-pill", "Moved")) }
+    if true_flag(r, "extra") { kids.push(worded("span", "tt-extra-pill", "Extra")) }
+    kids.push(worded("span", "tt-time", "${read_text(r, "start")}–${read_text(r, "end")}"))
+    let details = app_joined([read_text(r, "place"), read_text(r, "teacher")].to_vec(), " · ")
+    if !details.is_empty() { kids.push(worded("span", "tt-place", details.clone())) }
+    let tip = app_joined([course.clone(), details.clone(), "Edit class"].to_vec(), " · ")
+    tree("button", [attr("type", "button"), attr("class", class), attr("title", tip),
+        attr("aria-label", "$course, ${date_words(root, date, "label")}, ${read_text(r, "start")}–${read_text(r, "end")}, $details"),
+        does("click", ["edit", "$idx"].to_vec())].to_vec(), kids)
+}
+
+fn app_routine_grid(root: std.json.Value) -> str {
+    let start = read_text(root, "start")
+    let end = read_text(root, "end")
+    let today = read_text(root, "today")
+    let days = value_list(root, "days")
+    let entries = value_list(root, "entries")
+    let span = value_at(root, "span")
+    let min_hour = amount_at(span, "first").to_i64()
+    let max_hour = amount_at(span, "last").to_i64()
+    let overlaps = Set.new<str>()
+    for id in value_list(span, "overlaps") { let _ = overlaps.insert(id.as_str() ?? "") }
+    let blocks = value_list(span, "blocks")
+    let next_idx = if value_at(root, "nextIndex").is_number() { amount_at(root, "nextIndex").to_i64() } else { -1i64 }
+    let heads = [tree("th", none_yet(), [quoted("Day")].to_vec())].to_vec()
+    let h = min_hour
+    while h < max_hour {
+        heads.push(tree("th", none_yet(), [quoted("${two_digits(h.to_i32())}:00")].to_vec()))
+        h += 1
+    }
+    let thead = tree("thead", none_yet(), [tree("tr", none_yet(), heads)].to_vec())
+    let rows = none_yet()
+    for d in days {
+        let date = d.as_str() ?? ""
+        let dlabel = date_words(root, date, "label")
+        let day_btn = tree("button", [attr("type", "button"), attr("class", "tt-day-add"), attr("aria-label", "$dlabel, add a class"),
+            does("click", ["add", date.clone(), ""].to_vec())].to_vec(), [quoted(dlabel.clone())].to_vec())
+        let cells = [boxed("td", "tt-day-label", [day_btn].to_vec())].to_vec()
+        let hour = min_hour
+        while hour < max_hour {
+            let found = std.json.Value.Null
+            for b in blocks {
+                if read_text(b, "date") == date && amount_at(b, "hour").to_i64() == hour {
+                    found = b.clone()
+                    break
+                }
+            }
+            if !is_record(found) {
+                let hh = two_digits(hour.to_i32())
+                let slot = tree("button", [attr("type", "button"), attr("class", "tt-slot"),
+                    attr("aria-label", "Add a class, $dlabel at $hh:00"), does("click", ["add", date.clone(), "$hour"].to_vec())].to_vec(), [quoted("+")].to_vec())
+                cells.push(boxed("td", "tt-empty", [slot].to_vec()))
+                hour += 1
+                continue
+            }
+            let bspan = amount_at(found, "span").to_i64()
+            let bkids = none_yet()
+            for ri in value_list(found, "rows") {
+                let idx = (ri.as_f64() ?? 0.0).to_u64()
+                if idx < entries.len() { bkids.push(app_block_node(root, entries[idx], idx, date, overlaps, next_idx)) }
+            }
+            cells.push(tree("td", [if bspan > 1 { attr("colspan", "$bspan") } else { "" }].to_vec(), bkids))
+            hour += bspan
+        }
+        rows.push(tree("tr", [if date == today { attr("class", "is-today") } else { "" }].to_vec(), cells))
+    }
+    let table = tree("table", [attr("class", "timetable-grid"), attr("style", "--hours:${max_hour - min_hour}")].to_vec(),
+        [thead, tree("tbody", none_yet(), rows)].to_vec())
+    let grid = none_yet()
+    if !true_flag(root, "hasRoutine") { grid.push(worded("p", "empty-msg", "Add a screenshot of your routine below, or press a slot to add one class.")) }
+    grid.push(table)
+    let week = [quoted("${date_words(root, start, "label")} – ${date_words(root, end, "label")}"),
+        tree("small", none_yet(), [quoted(read_text(root, "weekNote"))].to_vec())].to_vec()
+    let fields = ["\"week\":${trees(week)}", "\"grid\":${trees(grid)}", flag("dailyMain", !true_flag(root, "hasRoutine"))].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn app_class_action(op: str, label: str, hint: str) -> str {
+    tree("button", [attr("type", "button"), attr("class", "class-$op"), does("click", [op.clone()].to_vec())].to_vec(),
+        [worded("strong", "", label), worded("small", "", hint)].to_vec())
+}
+
+fn app_occurrence_dialog(root: std.json.Value) -> str {
+    let base = value_at(root, "base")
+    let entry = value_at(root, "entry")
+    let once = !read_text(base, "date").is_empty()
+    let date = read_text(entry, "date")
+    let original = date_words(root, read_text(entry, "originalDate"), "monthDay")
+    let only = if once { "Only ${date_words(root, date, "monthDay")}" } else { "Only $original" }
+    let actions = none_yet()
+    actions.push(app_class_action("move", if once { "Change" } else { "Move this one" }, only.clone()))
+    if !once {
+        actions.push(app_class_action("cancel", "Cancel this one", only.clone()))
+        actions.push(app_class_action("series", "Change every week", "Time, room or teacher, from $original on"))
+        if true_flag(entry, "moved") { actions.push(app_class_action("restore", "Put back", only.clone())) }
+    }
+    actions.push(app_class_action("delete", "Delete", if once { only } else { "Takes it off every week" }))
+    let ids = none_yet()
+    let key = or_text(read_text(base, "seriesId"), read_text(base, "id"))
+    for row in value_list(root, "routine") {
+        if or_text(read_text(row, "seriesId"), read_text(row, "id")) == key { ids.push(quoted(read_text(row, "id"))) }
+    }
+    let series = read_text(root, "operation") == "series"
+    let item = if series { base.clone() } else { entry.clone() }
+    let when = if series { "From $original on" } else { "${date_words(root, date, "long")}, ${date_words(root, date, "monthDay")}" }
+    let detail = app_joined([when, "${read_text(item, "start")}–${read_text(item, "end")}", read_text(item, "place"), read_text(item, "teacher")].to_vec(), ", ")
+    let fields = [attr("title", read_text(entry, "course")), attr("detail", detail), flag("hideDate", series),
+        "\"actions\":${trees(actions)}", "\"ids\":${trees(ids)}"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn app_add_class_dialog(root: std.json.Value) -> str {
+    let date = read_text(root, "date")
+    let start_week = read_text(root, "start")
+    let this_week = read_text(root, "thisWeek")
+    let today = read_text(root, "today")
+    let chosen_date = if !date.is_empty() { date } else if start_week == this_week { today } else { start_week }
+    let has_hour = value_at(root, "hour").is_number()
+    let hh = if has_hour { two_digits(amount_at(root, "hour").to_i32()) } else { "" }
+    let fields = [attr("day", "${day_of_week(chosen_date)}"), attr("date", chosen_date), attr("start", if has_hour { "$hh:00" } else { "" }),
+        attr("end", if has_hour { "$hh:50" } else { "" }), attr("error", "")].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn app_events_view(root: std.json.Value) -> str {
+    let items = value_list(root, "events")
+    if items.is_empty() { return trees([worded("p", "empty-msg", "No assessments yet.")].to_vec()) }
+    let order = Vec.new<u64>()
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by { a, b => read_text(items[a], "date").cmp(read_text(items[b], "date")) }
+    let today = read_text(root, "today")
+    let out = none_yet()
+    for i in order {
+        let ev = items[i].clone()
+        let id = read_text(ev, "id")
+        let kind = read_text(ev, "type")
+        let date = read_text(ev, "date")
+        let time = read_text(ev, "time")
+        let place = read_text(ev, "place")
+        let dclass = if date > today { "upcoming" } else if date < today { "overdue" } else { "" }
+        let dtext = "$date${if time.is_empty() { "" } else { " $time" }}${if place.is_empty() { "" } else { " @ $place" }}"
+        let info = boxed("div", "info", [
+            worded("span", "badge badge-$kind", app_event_badge(kind)),
+            quoted("${read_text(ev, "course")} — ${read_text(ev, "title")}"),
+            tree("br", none_yet(), none_yet()),
+            tree("span", [if dclass.is_empty() { "" } else { attr("class", dclass) }].to_vec(), [quoted(dtext)].to_vec())].to_vec())
+        let actions = boxed("div", "actions", [
+            tree("button", [does("click", ["edit", id.clone()].to_vec())].to_vec(), [quoted("Edit")].to_vec()),
+            tree("button", [attr("class", "del"), does("click", ["remove", id].to_vec())].to_vec(), [quoted("Remove")].to_vec())].to_vec())
+        out.push(tree("div", [attr("class", "list-item"), attr("data-event", read_text(ev, "id"))].to_vec(), [info, actions].to_vec()))
+    }
+    trees(out)
+}
+
+fn app_marks_view(root: std.json.Value) -> str {
+    let items = value_list(root, "marks")
+    if items.is_empty() { return trees([worded("p", "empty-msg", "No marks recorded yet.")].to_vec()) }
+    let order = Vec.new<u64>()
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by { a, b => read_text(items[b], "date").cmp(read_text(items[a], "date")) }
+    let out = none_yet()
+    for i in order {
+        let mk = items[i].clone()
+        let id = read_text(mk, "id")
+        let earned = amount_at(mk, "earned")
+        let total = amount_at(mk, "total")
+        let pct = if total > 0.0 { app_fixed1(earned / total * 100.0) } else { "N/A" }
+        let info = boxed("div", "info", [
+            tree("strong", none_yet(), [quoted("${read_text(mk, "course")} — ${read_text(mk, "title")}")].to_vec()),
+            tree("br", none_yet(), none_yet()),
+            quoted("${read_text(mk, "date")} | ${number_words(earned)}/${number_words(total)} ($pct%)")].to_vec())
+        let actions = boxed("div", "actions", [
+            tree("button", [does("click", ["edit", id.clone()].to_vec())].to_vec(), [quoted("Edit")].to_vec()),
+            tree("button", [attr("class", "del"), does("click", ["remove", id].to_vec())].to_vec(), [quoted("Remove")].to_vec())].to_vec())
+        out.push(boxed("div", "list-item", [info, actions].to_vec()))
+    }
+    trees(out)
+}
+
+fn app_mark_totals(root: std.json.Value) -> str {
+    let out = none_yet()
+    for t in value_list(root, "totals") {
+        let sum = read_text(t, "sum").replace("/", " / ")
+        out.push(tree("div", none_yet(), [quoted("${read_text(t, "course")}: $sum (${read_text(t, "percent")}%)")].to_vec()))
+    }
+    trees(out)
+}
+
+fn app_record_edit(root: std.json.Value) -> str {
+    let kind = read_text(root, "kind")
+    let time = read_text(root, "time")
+    let clock = time.is_empty() || valid_clock(time)
+    let fields = [flag("hideEvent", kind != "event"), flag("hideMark", kind != "mark"),
+        attr("timeType", if clock { "time" } else { "text" }), attr("title", read_text(root, "title")), attr("error", "")].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn app_assess_head(root: std.json.Value) -> str {
+    let head = value_at(root, "head")
+    let lead = value_at(root, "lead")
+    let when = none_yet()
+    if is_record(lead) {
+        let detail = app_joined([date_words(root, read_text(lead, "date"), "label"), read_text(lead, "time"), read_text(lead, "place")].to_vec(), ", ")
+        when.push(tree("span", none_yet(), [quoted(detail)].to_vec()))
+        when.push(press("marks-action", "Open ${read_text(lead, "course")}", ["lead"].to_vec()))
+    } else {
+        when.push(tree("span", none_yet(), [quoted("When a test is announced, open its course below and type the date.")].to_vec()))
+    }
+    let rows = value_list(root, "rows")
+    let queue_all = true_flag(root, "queueAll")
+    let shown = if queue_all { rows.len() } else if rows.len() < 5 { rows.len() } else { 5u64 }
+    let qitems = none_yet()
+    for i in 0..shown {
+        let r = rows[i].clone()
+        let ev = value_at(r, "ev")
+        let info = app_joined([date_words(root, read_text(ev, "date"), "label"), read_text(ev, "time"), read_text(ev, "place")].to_vec(), ", ")
+        let btn = tree("button", [attr("type", "button"), if read_text(r, "list") == "late" { attr("class", "is-late") } else { "" },
+            does("click", ["row", "$i"].to_vec())].to_vec(), [
+            worded("span", "queue-when", read_text(r, "when")),
+            tree("strong", none_yet(), [quoted("${read_text(ev, "course")} ${read_text(ev, "title")}")].to_vec()),
+            worded("span", "queue-info", info)].to_vec())
+        qitems.push(tree("li", none_yet(), [btn].to_vec()))
+    }
+    let marks = value_list(root, "marks")
+    let cards = none_yet()
+    for c in value_list(root, "cards") {
+        let pct = value_at(c, "pct")
+        let att = if pct.as_f64() is .Some(x) { "${rounded(x)}% attended" } else { "" }
+        let pips = none_yet()
+        for pk in value_list(c, "pipKeys") {
+            let mk = app_find_slot(marks, pk.as_str() ?? "")
+            let marked = is_record(mk)
+            let v = if marked { amount_at(mk, "earned") / amount_at(mk, "total") } else { 0.0 }
+            pips.push("\u{7b}${flag("marked", marked)},${attr("v", number_words(v))}\u{7d}")
+        }
+        cards.push("\u{7b}${attr("code", read_text(c, "code"))},${attr("pill", read_text(c, "pill"))},${attr("att", att)},${attr("level", read_text(c, "level"))},\"pips\":${trees(pips)}\u{7d}")
+    }
+    let fields = [attr("fact", read_text(head, "fact")), "\"when\":${trees(when)}", "\"queue\":${trees(qitems)}",
+        flag("hideQueue", rows.is_empty()), flag("hideMore", rows.len() <= 5),
+        attr("moreText", if queue_all { "Show fewer" } else { "Show all ${rows.len()}" }),
+        attr("moreExpanded", "$queue_all"), "\"cards\":${trees(cards)}"].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn app_slot_row(code: str, slot_type: str, idx: u64, label: str, ev: std.json.Value, mk: std.json.Value) -> str {
+    let sk = "$code::$slot_type::$idx"
+    let pair = boxed("div", "assess-marks-pair", [
+        tree("input", [attr("type", "number"), attr("step", "any"), attr("min", "0"), attr("placeholder", "Score"),
+            attr("aria-label", "$label score"), attr("value", app_num_or_blank(mk, "earned")),
+            does("change", ["slotMark", code.clone(), sk.clone(), label.clone()].to_vec())].to_vec(), none_yet()),
+        tree("span", none_yet(), [quoted("/")].to_vec()),
+        tree("input", [attr("type", "number"), attr("step", "any"), attr("min", "0.01"), attr("placeholder", "20"),
+            attr("aria-label", "$label out of"), attr("value", app_num_or_blank(mk, "total")),
+            does("change", ["slotMark", code.clone(), sk.clone(), label.clone()].to_vec())].to_vec(), none_yet())].to_vec())
+    tree("div", [attr("class", "assess-slot-row"), attr("data-slot", sk.clone())].to_vec(), [
+        worded("span", "assess-slot-label", label.clone()),
+        tree("input", [attr("type", "date"), attr("value", read_text(ev, "date")), attr("title", "$label date"),
+            does("change", ["slotEvent", code.clone(), sk.clone(), slot_type.clone(), label.clone()].to_vec())].to_vec(), none_yet()),
+        tree("input", [attr("type", "time"), attr("value", read_text(ev, "time")), attr("title", "$label time"),
+            does("change", ["slotEvent", code.clone(), sk.clone(), slot_type.clone(), label.clone()].to_vec())].to_vec(), none_yet()),
+        tree("input", [attr("type", "text"), attr("placeholder", "Room"), attr("aria-label", "$label room"), attr("value", read_text(ev, "place")),
+            does("change", ["slotEvent", code.clone(), sk, slot_type.clone(), label.clone()].to_vec())].to_vec(), none_yet()),
+        pair].to_vec())
+}
+
+fn app_find_slot(items: Vec<std.json.Value>, sk: str) -> std.json.Value {
+    for item in items { if read_text(item, "slotKey") == sk { return item.clone() } }
+    std.json.Value.Null
+}
+
+fn app_tracker_card(course: std.json.Value, events: Vec<std.json.Value>, marks: Vec<std.json.Value>, asgns: Vec<std.json.Value>) -> str {
+    let code = read_text(course, "code")
+    let cfg = value_at(course, "cfg")
+    let ct = amount_at(cfg, "ctCount").to_u64()
+    let lab = amount_at(cfg, "labCount").to_u64()
+    let pips = none_yet()
+    let p = 1u64
+    while p <= ct + lab {
+        pips.push(tree("i", [attr("data-pip", "$code::${if ct > 0 { "ct" } else { "lab" }}::$p")].to_vec(), none_yet()))
+        p += 1
+    }
+    let pip_title = if ct > 0 { "$ct class tests" } else if lab > 0 { "$lab lab tests" } else { "" }
+    let head = tree("summary", [attr("class", "course-assess-head")].to_vec(), [
+        tree("div", none_yet(), [worded("div", "course-assess-title", code.clone()), worded("div", "course-assess-sub", read_text(course, "name"))].to_vec()),
+        boxed("div", "course-assess-badges", [
+            tree("span", [attr("class", "course-pips${if lab > 0 { " is-lab" } else { "" }}"), attr("title", pip_title)].to_vec(), pips),
+            boxed("span", "course-att", none_yet()),
+            worded("span", "assess-rollup-pill", read_text(course, "pill"))].to_vec())].to_vec())
+    let tests = none_yet()
+    let i = 1u64
+    while i <= ct {
+        let sk = "$code::ct::$i"
+        tests.push(app_slot_row(code.clone(), "ct", i, "CT $i", app_find_slot(events, sk.clone()), app_find_slot(marks, sk)))
+        i += 1
+    }
+    let j = 1u64
+    while j <= lab {
+        let sk = "$code::lab::$j"
+        tests.push(app_slot_row(code.clone(), "lab", j, "Lab Test $j", app_find_slot(events, sk.clone()), app_find_slot(marks, sk)))
+        j += 1
+    }
+    if ct == 0 && lab == 0 {
+        tests.push(worded("div", "scan-hint", if true_flag(cfg, "isHum") { "No lab tests required for Humanities sessional. Track assignments below." } else { "No CTs or lab tests configured; track assignments below." }))
+    }
+    if ct > 0 {
+        tests.push(press("assess-plan", "Best CTs and target", ["plan", code.clone()].to_vec()))
+    }
+    let asgn_kids = [worded("div", "assess-asgn-heading", "Assignments")].to_vec()
+    let count = 0u64
+    for a in asgns {
+        if read_text(a, "course") != code { continue }
+        count += 1
+        let id = read_text(a, "id")
+        let title = read_text(a, "title")
+        let done = true_flag(a, "done")
+        let pair = boxed("div", "assess-marks-pair", [
+            tree("input", [attr("type", "number"), attr("step", "any"), attr("min", "0"), attr("placeholder", "Score"),
+                attr("aria-label", "$title score"), attr("value", app_num_or_blank(a, "earned")),
+                does("change", ["asgnMark", code.clone(), id.clone()].to_vec())].to_vec(), none_yet()),
+            tree("span", none_yet(), [quoted("/")].to_vec()),
+            tree("input", [attr("type", "number"), attr("step", "any"), attr("min", "0.01"), attr("placeholder", "10"),
+                attr("aria-label", "$title out of"), attr("value", app_num_or_blank(a, "total")),
+                does("change", ["asgnMark", code.clone(), id.clone()].to_vec())].to_vec(), none_yet())].to_vec())
+        asgn_kids.push(tree("div", [attr("class", "assess-asgn-row${if done { " is-done" } else { "" }}"), attr("data-slot", "$code::asgn::$id")].to_vec(), [
+            tree("input", [attr("type", "checkbox"), flag("checked", done), attr("title", "Mark completed"),
+                does("change", ["asgnDone", code.clone(), id.clone()].to_vec())].to_vec(), none_yet()),
+            tree("input", [attr("type", "text"), attr("value", title), attr("aria-label", "Assignment title"),
+                does("change", ["asgnMeta", code.clone(), id.clone()].to_vec())].to_vec(), none_yet()),
+            tree("input", [attr("type", "date"), attr("value", read_text(a, "date")), attr("title", "$title due date"),
+                does("change", ["asgnMeta", code.clone(), id.clone()].to_vec())].to_vec(), none_yet()),
+            pair,
+            tree("button", [attr("type", "button"), attr("class", "assess-asgn-del"), attr("title", "Remove assignment"),
+                does("click", ["asgnDel", code.clone(), id].to_vec())].to_vec(), [quoted("×")].to_vec())].to_vec()))
+    }
+    let add_title = tree("input", [attr("type", "text"), attr("placeholder", "Assignment ${count + 1} title (optional)"),
+        does("keydown", ["asgnKey", code.clone()].to_vec())].to_vec(), none_yet())
+    let add_due = tree("input", [attr("type", "date"), attr("title", "Assignment due date")].to_vec(), none_yet())
+    let add_btn = tree("button", [attr("type", "button"), does("click", ["asgnAdd", code.clone()].to_vec())].to_vec(), [quoted("+ Assignment")].to_vec())
+    asgn_kids.push(boxed("div", "assess-asgn-add", [add_title, add_due, add_btn].to_vec()))
+    let body = boxed("div", "course-assess-body", [boxed("div", "assess-tests", tests), boxed("div", "assess-asgn-wrap", asgn_kids)].to_vec())
+    tree("details", [attr("class", "card course-assess-card"), attr("data-course", code), flag("open", true_flag(course, "open"))].to_vec(), [head, body].to_vec())
+}
+
+fn app_assess_tracker(root: std.json.Value) -> str {
+    let events = value_list(root, "events")
+    let marks = value_list(root, "marks")
+    let asgns = value_list(root, "assignments")
+    let cards = none_yet()
+    for c in value_list(root, "courses") { cards.push(app_tracker_card(c, events, marks, asgns)) }
+    trees(cards)
+}
+
+fn app_overview_rollup(root: std.json.Value) -> str {
+    let out = none_yet()
+    for t in value_list(root, "totals") {
+        out.push(tree("li", none_yet(), [quoted("${read_text(t, "course")}: ${amount_at(t, "count").to_i64()} marks, ${read_text(t, "sum")} (${read_text(t, "percent")}%)")].to_vec()))
+    }
+    trees(out)
+}
+
+fn app_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "message" => quoted(app_message(root)),
+        "courseOptions" => app_course_options(root),
+        "semesterOptions" => app_semester_options(root),
+        "routineGrid" => app_routine_grid(root),
+        "occurrenceDialog" => app_occurrence_dialog(root),
+        "addClassDialog" => app_add_class_dialog(root),
+        "events" => app_events_view(root),
+        "marks" => app_marks_view(root),
+        "markTotals" => app_mark_totals(root),
+        "recordEdit" => app_record_edit(root),
+        "assessHead" => app_assess_head(root),
+        "assessTracker" => app_assess_tracker(root),
+        "overviewRollup" => app_overview_rollup(root),
+        _ => "null"
+    }
+}

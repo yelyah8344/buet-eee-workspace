@@ -1,0 +1,40 @@
+namespace planner
+
+// Screens are drawn here as trees that web/scripts/planner-view.js puts on the page.
+// A node is [tag, attributes, children] and a child is a node or plain text.
+// The "do" attribute names the action a click or a key sends back.
+
+fn attr(name: str, value: str) -> str { "${quoted(name)}:${quoted(value)}" }
+fn flag(name: str, on: bool) -> str { "${quoted(name)}:$on" }
+fn does(event: str, action: Vec<str>) -> str { "\"do\":\u{7b}${quoted(event)}:${std.json.encode(action)}\u{7d}" }
+
+fn tree(tag: str, attrs: Vec<str>, kids: Vec<str>) -> str {
+    let kept = Vec.new<str>()
+    for a in attrs { if !a.is_empty() { kept.push(a.clone()) } }
+    "[${quoted(tag)},\u{7b}${std.text.join(kept, ",")}\u{7d},[${std.text.join(kids, ",")}]]"
+}
+
+fn boxed(tag: str, class: str, kids: Vec<str>) -> str { tree(tag, [attr("class", class)].to_vec(), kids) }
+fn worded(tag: str, class: str, words: str) -> str { boxed(tag, class, [quoted(words)].to_vec()) }
+
+fn press(class: str, words: str, action: Vec<str>) -> str {
+    tree("button", [attr("type", "button"), attr("class", class), does("click", action)].to_vec(), [quoted(words)].to_vec())
+}
+
+fn trees(kids: Vec<str>) -> str { "[${std.text.join(kids, ",")}]" }
+
+// The filled parts with a dot between them.
+fn dotted(parts: Vec<str>) -> str {
+    let kept = Vec.new<str>()
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    std.text.join(kept, " · ")
+}
+
+// Dates in the reader's own language, looked up by the page: label, short and long weekday.
+fn date_words(root: std.json.Value, date: str, style: str) -> str {
+    let words = read_text(value_at(value_at(root, "dates"), date), style)
+    if words.is_empty() { date.clone() } else { words }
+}
+
+fn none_yet() -> Vec<str> { Vec.new<str>() }
+fn amount_at(row: std.json.Value, key: str) -> f64 { value_at(row, key).as_f64() ?? 0.0 }

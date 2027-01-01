@@ -5,6 +5,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../web/scripts/planner-updater.js"), "utf8");
+const bloodSource = fs.readFileSync(path.join(__dirname, "../web/scripts/planner-blood.js"), "utf8");
+const viewSource = fs.readFileSync(path.join(__dirname, "../web/scripts/planner-view.js"), "utf8");
 
 const NEW = { version: "9.0.0", current: "1.1.0", notes: "" };
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -19,13 +21,17 @@ function start({ check = async () => NEW, install = async () => {}, onSave = () 
     close() { this.open = false; this.listeners.close?.(); },
   };
   const invoke = async name => { calls.push(name); return name === "update_check" ? check() : install(); };
-  vm.runInNewContext(source, {
-    window: { __TAURI__: { core: { invoke } }, BSDStore: { status: () => ({ pending: pending(), mirrored }) }, addEventListener(type, run) { on[type] = run; } },
+  const win = { __TAURI__: { core: { invoke } }, BSDStore: { status: () => ({ pending: pending(), mirrored }) }, addEventListener(type, run) { on[type] = run; } };
+  const ctx = vm.createContext({
+    window: win, globalThis: win, atob, TextEncoder, TextDecoder,
     document: { getElementById: node, dispatchEvent: event => onSave(event.detail) },
     CustomEvent: class { constructor(type, init) { Object.assign(this, { type, ...init }); } },
-    Date: { now: () => now }, setInterval: run => { every = run; },
+    Date: class extends Date { static now() { return now; } }, setInterval: run => { every = run; },
     setTimeout: (run, ms) => { if (ms === 200) setImmediate(run); else timers.push({ run, ms }); },
   });
+  vm.runInContext(bloodSource, ctx);
+  vm.runInContext(viewSource, ctx);
+  vm.runInContext(source, ctx);
   const click = async id => { node(id).listeners.click(); await settle(); };
   const launch = async () => { timers.shift().run(); await settle(); };
   return { node, timers, on, calls, click, launch, dialog: node("update-dialog"), tick: async () => { every(); await settle(); },

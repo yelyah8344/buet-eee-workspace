@@ -1,0 +1,169 @@
+namespace planner
+
+// Assistant screen: transcript messages, option buttons, undo/retry links, examples, attachment and mic state.
+
+fn ast_message(root: std.json.Value) -> str {
+    let name = read_text(root, "name")
+    match read_text(root, "key") {
+        "working" => "Working on it…",
+        "stopped" => "Stopped.",
+        "listening" => "Listening...",
+        "connected" => "Connected. You can ask study questions now.",
+        "undone" => "Undone. Your planner is back to how it was.",
+        "changedRecord" => "That record has changed. Ask again to delete it.",
+        "readError" => "Could not read the saved records.",
+        "deletedPrefix" => "Deleted · ${read_text(root, "text")}",
+        "nothingChanged" => "Okay, nothing was changed.",
+        "confirmTuition" => "Create ${amount_at(root, "count").to_i64()} tuition record(s) with amount 0 and a 12-day cycle? You can edit these defaults later.",
+        "addPrefix" => "Add ${read_text(root, "text")}",
+        "confirmMean" => "Did you mean this? Nothing has been changed yet.",
+        "unclearPrefix" => "I couldn\u{2019}t work out what to do with that. ${read_text(root, "help")}",
+        "reminderTip" => "It shows on your Dashboard. When it is done, type: delete reminder ${read_text(root, "title")}",
+        "reminderNotifTip" => "To get a notification too, turn on Assignment deadlines under reminders at the bottom of the Dashboard.",
+        "savedLocal" => "Saved in your planner on this device.",
+        "nothingSent" => "Nothing was sent anywhere.",
+        "fromPlanner" => "From your planner, on this device.",
+        "noChangesSaved" => "${read_text(root, "text")} No changes were saved.",
+        "runningLocal" => "Running SmolLM2 on this device…",
+        "tooLong" => "That took too long. Press Ask to try again.",
+        "quota" => "Today\u{2019}s free questions are used up. Try again tomorrow.",
+        "unavailable" => "The study helper is not answering right now. Try again soon.",
+        "onLater" => "No problem. Classes, marks and deadlines still work without it.",
+        "answeredBy" => "Answered by $name over the internet. It can be wrong.",
+        "answeredLocal" => "SmolLM2 on this device. Check important details.",
+        "aiPracticePrefix" => "Made by AI, not past questions.\n\n",
+        "badKey" => "Google did not accept that key. Copy it again and paste the whole key.",
+        "askAboutPages" => "Ask a question about these pages.",
+        "exampleWorking" => "Add the problem and your working.",
+        "exampleTopic" => "Add a topic.",
+        "exampleMark" => "Change it to your own course and mark, then press Ask.",
+        "exampleCheckPrompt" => "Check my solution.\nProblem: ",
+        "examplePracticePrompt" => "Make 3 practice questions on ",
+        "attachLabel" => {
+            match read_text(root, "mode") {
+                "textbook" => {
+                    let first = amount_at(root, "first").to_i64()
+                    let last = amount_at(root, "last").to_i64()
+                    if first == last { "Page $first" } else { "Pages $first to $last" }
+                },
+                "verify" => "Check my working",
+                _ => "Read the equation"
+            }
+        },
+        _ => ""
+    }
+}
+
+fn ast_link(label: str, disabled: bool, action: Vec<str>) -> str {
+    tree("button", [attr("type", "button"), attr("class", "assistant-link"),
+        flag("disabled", disabled), does("click", action)].to_vec(), [quoted(label)].to_vec())
+}
+
+fn ast_entry(m: std.json.Value, i: u64, pending: bool) -> str {
+    let kids = none_yet()
+    if !true_flag(m, "study") {
+        kids.push(tree("p", none_yet(), [quoted(read_text(m, "content"))].to_vec()))
+    }
+    let opts = value_list(m, "options")
+    if !opts.is_empty() {
+        let buttons = none_yet()
+        for j in 0..opts.len() {
+            buttons.push(press("planner-button", read_text(opts[j], "label"), ["option", "$i", "$j"].to_vec()))
+        }
+        kids.push(boxed("div", "assistant-options", buttons))
+    }
+    let from = read_text(m, "from")
+    if !from.is_empty() {
+        let foot = [quoted(from)].to_vec()
+        let content = std.text.ascii_lower_str(read_text(m, "content"))
+        if !true_flag(m, "study") && (content.contains("class dates") || content.contains("term dates") || content.contains("classes run from") || content.contains("buet dates")) {
+            foot.push(ast_link("Term dates", pending, ["dates", "$i"].to_vec()))
+        } else if !true_flag(m, "study") && content.contains("routine") {
+            foot.push(ast_link("Routine", pending, ["routine", "$i"].to_vec()))
+        }
+        if true_flag(m, "canUndo") { foot.push(ast_link("Undo", pending, ["undo", "$i"].to_vec())) }
+        if true_flag(m, "hasRetry") { foot.push(ast_link("Not what you meant? Ask the study helper", pending, ["retry", "$i"].to_vec())) }
+        kids.push(boxed("p", "assistant-from", foot))
+    }
+    boxed("article", "assistant-message is-${read_text(m, "role")}", kids)
+}
+
+fn ast_render(root: std.json.Value) -> str {
+    let pending = true_flag(root, "pending")
+    let has_file = true_flag(root, "hasFile")
+    let is_pdf = true_flag(root, "isPdf")
+    let has_snapshot = true_flag(root, "hasSnapshot")
+    let about = read_text(root, "about")
+    let list = value_list(root, "messages")
+    let entries = none_yet()
+    for i in 0..list.len() { entries.push(ast_entry(list[i], i, pending)) }
+    let has_messages = !list.is_empty()
+    let fields = [
+        "\"messages\":${trees(entries)}",
+        flag("hideTranscript", !has_messages),
+        flag("hideExamples", has_messages || has_file),
+        flag("disableAdd", pending || has_file),
+        flag("disableRemove", pending),
+        flag("disablePages", pending || !is_pdf),
+        flag("disablePhoto", pending),
+        flag("hideStop", !pending),
+        flag("disableEngine", pending),
+        flag("disableSend", pending || !has_snapshot),
+        flag("hideClear", !has_messages && !has_file),
+        flag("disableClear", pending),
+        flag("hideAbout", about.is_empty()),
+        attr("aboutText", if about.is_empty() { "" } else { "About: $about" })
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn ast_examples(root: std.json.Value) -> str {
+    let raw_course = read_text(root, "course")
+    let course = if raw_course.is_empty() { "EEE 205" } else { raw_course }
+    let mark = "I got 17/20 in $course CT 1"
+    let texts = ["When is my next class?", mark.clone(), "Explain how a transformer works",
+        "Check my solution", "Make 3 practice questions on ..."].to_vec()
+    let buttons = none_yet()
+    for i in 0..texts.len() {
+        buttons.push(press("planner-button", texts[i], ["example", "$i"].to_vec()))
+    }
+    "\u{7b}${attr("mark", mark)},\"texts\":${std.json.encode(texts)},\"buttons\":${trees(buttons)}\u{7d}"
+}
+
+fn ast_attachment(root: std.json.Value) -> str {
+    let has_file = true_flag(root, "hasFile")
+    let is_pdf = true_flag(root, "isPdf")
+    let placeholder = if !has_file { "Type here, the way you would text a friend" }
+        else if is_pdf { "Ask about these pages" }
+        else { "Add the problem or a note (optional)" }
+    let fields = [
+        flag("hideAttachment", !has_file),
+        attr("filename", read_text(root, "name")),
+        flag("hidePages", !is_pdf),
+        flag("hidePhoto", !has_file || is_pdf),
+        flag("inputRequired", !has_file || is_pdf),
+        attr("placeholder", placeholder)
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn ast_mic(root: std.json.Value) -> str {
+    let active = true_flag(root, "active")
+    "\u{7b}${attr("label", if active { "Stop" } else { "Speak" })},${attr("pressed", "$active")},${attr("status", if active { "Listening..." } else { "" })}\u{7d}"
+}
+
+fn ast_about(root: std.json.Value) -> str {
+    let about = read_text(root, "about")
+    "\u{7b}${flag("hideAbout", about.is_empty())},${attr("aboutText", if about.is_empty() { "" } else { "About: $about" })}\u{7d}"
+}
+
+fn ast_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "render" => ast_render(root),
+        "examples" => ast_examples(root),
+        "attachment" => ast_attachment(root),
+        "mic" => ast_mic(root),
+        "about" => ast_about(root),
+        _ => quoted(ast_message(root))
+    }
+}

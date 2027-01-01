@@ -8,7 +8,8 @@ const { boot, stub } = require("./harness.js");
 
 const read = file => fs.readFileSync(path.join(__dirname, "..", "web", file), "utf8");
 const html = read("index.html"), tour = read("scripts/welcome-tour.js");
-const helped = new Set([...tour.matchAll(/\{ id: "[^"]+", view: "([^"]+)"/g)].map(match => match[1]));
+const sections = boot({ scripts: ["bsd-store.js", "welcome-tour.js"] }).window.PlannerWelcome.sections;
+const helped = new Set(sections.map(sec => sec.view));
 
 test("every page that can be opened has its own help", () => {
   const pages = [...html.matchAll(/<\w+ [^>]*?id="view-([^"]+)"/g)].map(match => match[1]);
@@ -18,14 +19,16 @@ test("every page that can be opened has its own help", () => {
 
 test("every help step names something that exists in the page or a script", () => {
   const scripts = fs.readdirSync(path.join(__dirname, "..", "web", "scripts")).filter(file => file !== "welcome-tour.js").map(file => read("scripts/" + file)).join("\n");
-  const ids = [...tour.matchAll(/(?:target|fallback): "#([\w-]+)"/g)].map(match => match[1]);
+  const ids = sections.flatMap(sec => sec.steps.flatMap(step => [step.target, step.fallback]
+    .filter(sel => sel && sel.startsWith("#"))
+    .map(sel => sel.match(/^#([\w-]+)/)[1])));
   assert.ok(ids.length > 30);
-  assert.deepEqual(ids.filter(id => !html.includes(`id="${id}"`) && !scripts.includes(id)), []);
+  assert.deepEqual([...ids.filter(id => !html.includes(`id="${id}"`) && !scripts.includes(id))], []);
 });
 
 // Boots the shipped script with a stand-in store and reports what it opened and which term it chose.
 function firstLaunch(saved, notice = "") {
-  const window = boot({ scripts: [] }).window;
+  const window = boot({ scripts: ["planner-blood.js", "planner-view.js"] }).window;
   const chosen = [], store = { ...saved }, timers = [];
   const select = { dispatchEvent() { chosen.push(this.value); } };
   const getElementById = window.document.getElementById;
@@ -69,5 +72,7 @@ test("data that arrives while the card is open wins over the answer", () => {
 });
 
 test("the website names browser reminders, not Windows ones", () => {
-  assert.match(tour, /title: "Windows reminders", web: \{ title: "Browser reminders" \}/);
+  const step = sections.flatMap(sec => sec.steps).find(s => s.title === "Windows reminders");
+  assert.ok(step);
+  assert.equal(step.web?.title, "Browser reminders");
 });

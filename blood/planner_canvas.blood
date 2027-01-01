@@ -1,0 +1,262 @@
+namespace planner
+
+// Each entry is a canvas method and its arguments, or a property and its value.
+// Keep plot coordinates in CSS pixels. The browser applies the device scale.
+struct PlPen {
+    commands: Vec<str>
+    ink: str
+    grid: str
+    trace: str
+    bg: str
+    surface: str
+}
+
+fn pl_pen(root: std.json.Value) -> PlPen {
+    let ink = read_text(root, "ink")
+    let trace = read_text(root, "trace")
+    let bg = read_text(root, "bg")
+    PlPen { commands: none_yet(), ink: ink.clone(), grid: read_text(root, "grid"),
+        trace: if trace.is_empty() { ink } else { trace }, bg: if bg.is_empty() { "#fff" } else { bg }, surface: read_text(root, "surface") }
+}
+fn pl_done(p: PlPen, height: f64, css: bool, domain: str) -> str {
+    er_object([er_field("height", number_words(height)), flag("css", css), er_field("xDrawn", domain), er_field("commands", trees(p.commands))].to_vec())
+}
+fn pl_op(mut p: PlPen, op: str) { p.commands.push("[${quoted(op)}]") }
+fn pl_set(mut p: PlPen, prop: str, value: str) { p.commands.push("[${quoted(prop)},${quoted(value)}]") }
+fn pl_num(mut p: PlPen, prop: str, n: f64) { p.commands.push("[${quoted(prop)},${number_words(n)}]") }
+fn pl_dash(mut p: PlPen, pattern: str) { p.commands.push("[\"setLineDash\",$pattern]") }
+fn pl_xy(mut p: PlPen, op: str, x: f64, y: f64) {
+    p.commands.push("[${quoted(op)},${number_words(x)},${number_words(y)}]")
+}
+fn pl_line(mut p: PlPen, x: f64, y: f64, a: f64, b: f64) {
+    pl_op(mut p, "beginPath")
+    pl_xy(mut p, "moveTo", x, y)
+    pl_xy(mut p, "lineTo", a, b)
+    pl_op(mut p, "stroke")
+}
+fn pl_rect(mut p: PlPen, op: str, x: f64, y: f64, w: f64, h: f64) {
+    p.commands.push("[${quoted(op)},${number_words(x)},${number_words(y)},${number_words(w)},${number_words(h)}]")
+}
+fn pl_circle(mut p: PlPen, x: f64, y: f64, r: f64) {
+    p.commands.push("[\"arc\",${number_words(x)},${number_words(y)},${number_words(r)},0,${number_words(2.0 * std.f64.PI)}]")
+}
+fn pl_text(mut p: PlPen, label: str, x: f64, y: f64) {
+    p.commands.push("[\"fillText\",${quoted(label)},${number_words(x)},${number_words(y)}]")
+}
+fn pl_fit_text(mut p: PlPen, label: str, x: f64, y: f64, width: f64) {
+    p.commands.push("[\"fillText\",${quoted(label)},${number_words(x)},${number_words(y)},${number_words(width)}]")
+}
+
+struct PlAxis { low: f64, high: f64, start: f64, end: f64, step: f64, ticks: Vec<f64> }
+fn pl_axis(a: f64, b: f64, start: f64, end: f64) -> PlAxis {
+    let plan = er_parse(tick_plan(er_parse(er_object([er_field("low", number_words(a)), er_field("high", number_words(b))].to_vec()))))
+    let ticks = Vec.new<f64>()
+    for t in value_list(plan, "ticks") { ticks.push(t.as_f64() ?? 0.0) }
+    PlAxis { low: amount_at(plan, "min"), high: amount_at(plan, "max"), start, end, step: amount_at(plan, "step"), ticks }
+}
+fn pl_pos(axis: PlAxis, x: f64) -> f64 { axis.start + (axis.end - axis.start) * (x - axis.low) / (axis.high - axis.low) }
+fn pl_pair(point: std.json.Value) -> (f64, f64) {
+    if point is .List { items } {
+        if items.len() >= 2 { return (items[0].as_f64() ?? std.f64.NAN, items[1].as_f64() ?? std.f64.NAN) }
+    }
+    (std.f64.NAN, std.f64.NAN)
+}
+fn pl_valid(x: f64, y: f64) -> bool { std.f64.is_finite(x) && std.f64.is_finite(y) }
+struct PlBounds { left: f64, right: f64, low: f64, high: f64, empty: bool }
+fn pl_empty() -> PlBounds { PlBounds { left: 0.0, right: 0.0, low: 0.0, high: 0.0, empty: true } }
+fn pl_include(mut bounds: PlBounds, x: f64, y: f64) {
+    if !pl_valid(x, y) { return }
+    if bounds.empty { bounds = PlBounds { left: x, right: x, low: y, high: y, empty: false }; return }
+    bounds.left = std.f64.min(bounds.left, x)
+    bounds.right = std.f64.max(bounds.right, x)
+    bounds.low = std.f64.min(bounds.low, y)
+    bounds.high = std.f64.max(bounds.high, y)
+}
+fn pl_collect(mut bounds: PlBounds, points: Vec<std.json.Value>, xy: bool) {
+    for point in points {
+        let (x, y) = pl_pair(point)
+        if xy { pl_include(mut bounds, x, y) }
+        else { pl_include(mut bounds, 0.0, if std.f64.is_finite(y) { y } else { 0.0 }) }
+    }
+}
+fn pl_bounds(spec: std.json.Value, points: Vec<std.json.Value>, fit: Vec<std.json.Value>, extra: Vec<std.json.Value>, markers: Vec<std.json.Value>) -> PlBounds {
+    let xy = true_flag(spec, "xy")
+    let bounds = pl_empty()
+    pl_collect(mut bounds, points, xy)
+    pl_collect(mut bounds, fit, xy)
+    if xy {
+        for trace in extra { pl_collect(mut bounds, value_list(trace, "points"), true) }
+        for m in markers { pl_include(mut bounds, axis_number(m, "x"), axis_number(m, "y")) }
+        let dx = if bounds.left == bounds.right { 0.5 } else { (bounds.right - bounds.left) * 0.06 }
+        let dy = if bounds.low == bounds.high { 0.5 } else { (bounds.high - bounds.low) * 0.08 }
+        bounds.left -= dx
+        bounds.right += dx
+        bounds.low -= dy
+        bounds.high += dy
+    } else {
+        if points.is_empty() { return pl_empty() }
+        if !true_flag(spec, "scatter") { pl_include(mut bounds, 0.0, 0.0) }
+        bounds.left = er_at(points[0], 0).as_f64() ?? 0.0
+        bounds.right = er_at(points[points.len() - 1], 0).as_f64() ?? 0.0
+    }
+    if has(spec, "xDomain") { let (a, b) = pl_pair(value_at(spec, "xDomain")); bounds.left = a; bounds.right = b }
+    bounds
+}
+
+fn pl_axes(mut p: PlPen, spec: std.json.Value, x: PlAxis, y: PlAxis) {
+    let (ink, grid) = (p.ink.clone(), p.grid.clone())
+    pl_set(mut p, "font", "11px system-ui")
+    pl_set(mut p, "textAlign", "left")
+    pl_set(mut p, "fillStyle", ink)
+    pl_text(mut p, er_words(value_at(spec, "yLabel")), x.start, 14.0)
+    pl_set(mut p, "textAlign", "center")
+    pl_text(mut p, er_words(value_at(spec, "xLabel")), x.start + (x.end - x.start) / 2.0, y.start + 37.0)
+    pl_set(mut p, "textAlign", "right")
+    for t in y.ticks {
+        let py = pl_pos(y, t)
+        pl_set(mut p, "strokeStyle", grid)
+        pl_line(mut p, x.start, py, x.end, py)
+        pl_text(mut p, plt_tick(t, y.step), x.start - 5.0, py + 4.0)
+    }
+    for i in 0..x.ticks.len() {
+        let t = x.ticks[i]
+        pl_set(mut p, "textAlign", if i == 0 { "left" } else if i + 1 == x.ticks.len() { "right" } else { "center" })
+        if true_flag(spec, "customTick") {
+            p.commands.push("[\"customTick\",${number_words(t)},${number_words(pl_pos(x, t))},${number_words(y.start + 16.0)}]")
+        } else {
+            let label = if read_text(spec, "xTick") == "log" { number_words(significant(std.f64.pow(10.0, t), 3)) } else { plt_tick(t, x.step) }
+            pl_text(mut p, label, pl_pos(x, t), y.start + 16.0)
+        }
+    }
+    if true_flag(spec, "zeroLines") {
+        pl_op(mut p, "save")
+        pl_set(mut p, "strokeStyle", ink)
+        pl_num(mut p, "globalAlpha", 0.25)
+        pl_dash(mut p, "[4,4]")
+        if x.low <= 0.0 && x.high >= 0.0 { pl_line(mut p, pl_pos(x, 0.0), y.end, pl_pos(x, 0.0), y.start) }
+        if y.low <= 0.0 && y.high >= 0.0 { pl_line(mut p, x.start, pl_pos(y, 0.0), x.end, pl_pos(y, 0.0)) }
+        pl_op(mut p, "restore")
+    }
+}
+
+fn pl_trace(mut p: PlPen, x: PlAxis, y: PlAxis, points: Vec<std.json.Value>, spec: std.json.Value, dashed: bool, extra: bool) {
+    let color = if dashed { p.ink.clone() } else { p.trace.clone() }
+    let scatter = true_flag(spec, "scatter")
+    let bars = true_flag(spec, "bars")
+    pl_op(mut p, "save")
+    pl_set(mut p, "strokeStyle", color)
+    pl_num(mut p, "lineWidth", if dashed { 1.5 } else { 2.0 })
+    if extra { pl_num(mut p, "globalAlpha", if dashed { 0.55 } else { 0.85 }) }
+    if dashed { pl_dash(mut p, "[5,4]") }
+    pl_op(mut p, "beginPath")
+    let connected = false
+    for point in points {
+        let (a, b) = pl_pair(point)
+        if !pl_valid(a, b) { connected = false; continue }
+        let (u, v) = (pl_pos(x, a), pl_pos(y, b))
+        if scatter {
+            pl_xy(mut p, "moveTo", u + 3.0, v)
+            pl_circle(mut p, u, v, 3.0)
+        } else if bars {
+            pl_xy(mut p, "moveTo", u, pl_pos(y, 0.0))
+            pl_xy(mut p, "lineTo", u, v)
+        } else {
+            pl_xy(mut p, if connected { "lineTo" } else { "moveTo" }, u, v)
+            connected = true
+        }
+    }
+    pl_op(mut p, "stroke")
+    pl_op(mut p, "restore")
+}
+
+fn pl_marks(mut p: PlPen, x: PlAxis, y: PlAxis, markers: Vec<std.json.Value>) {
+    if markers.is_empty() { return }
+    pl_op(mut p, "save")
+    pl_num(mut p, "lineWidth", 1.75)
+    for m in markers {
+        let (a, b) = (axis_number(m, "x"), axis_number(m, "y"))
+        if !pl_valid(a, b) { continue }
+        let (u, v) = (pl_pos(x, a), pl_pos(y, b))
+        let color = if true_flag(m, "muted") { p.ink.clone() } else { p.trace.clone() }
+        pl_set(mut p, "strokeStyle", color)
+        pl_set(mut p, "fillStyle", color)
+        pl_op(mut p, "beginPath")
+        let kind = read_text(m, "kind")
+        if kind == "cross" {
+            pl_xy(mut p, "moveTo", u - 4.0, v - 4.0)
+            pl_xy(mut p, "lineTo", u + 4.0, v + 4.0)
+            pl_xy(mut p, "moveTo", u - 4.0, v + 4.0)
+            pl_xy(mut p, "lineTo", u + 4.0, v - 4.0)
+            pl_op(mut p, "stroke")
+        } else {
+            pl_circle(mut p, u, v, if kind == "circle" { 4.2 } else { 3.2 })
+            pl_op(mut p, if kind == "circle" { "stroke" } else { "fill" })
+        }
+    }
+    pl_op(mut p, "restore")
+}
+
+fn pl_plot(root: std.json.Value, spec: std.json.Value) -> str {
+    let width = amount_at(root, "width")
+    if width <= 74.0 { return "null" }
+    let height = value_at(spec, "height").as_f64() ?? 216.0
+    let p = pl_pen(root)
+    let (ink, trace) = (p.ink.clone(), p.trace.clone())
+    let points = value_list(spec, "points")
+    let fit = value_list(spec, "fit")
+    let extra = value_list(spec, "extraTraces")
+    let markers = value_list(spec, "markers")
+    let bounds = pl_bounds(spec, points, fit, extra, markers)
+    if bounds.empty { return pl_done(p, height, false, "null") }
+    let x = pl_axis(bounds.left, bounds.right, 60.0, width - 14.0)
+    let y = pl_axis(bounds.low, bounds.high, height - 42.0, 26.0)
+    pl_axes(mut p, spec, x, y)
+    if has(spec, "fit") {
+        pl_set(mut p, "strokeStyle", ink)
+        pl_dash(mut p, "[5,4]")
+        pl_op(mut p, "beginPath")
+        for i in 0..fit.len() {
+            let (a, b) = pl_pair(fit[i])
+            pl_xy(mut p, if i == 0 { "moveTo" } else { "lineTo" }, pl_pos(x, if std.f64.is_finite(a) { a } else { 0.0 }), pl_pos(y, if std.f64.is_finite(b) { b } else { 0.0 }))
+        }
+        pl_op(mut p, "stroke")
+        pl_dash(mut p, "[]")
+    }
+    for t in extra { pl_trace(mut p, x, y, value_list(t, "points"), spec, true_flag(t, "dashed"), true) }
+    if has(spec, "area") {
+        pl_op(mut p, "save")
+        pl_set(mut p, "fillStyle", trace)
+        pl_num(mut p, "globalAlpha", 0.2)
+        let (a, b) = pl_pair(value_at(spec, "area"))
+        let seen = false
+        let last = 0.0
+        for pt in points {
+            let (u, v) = pl_pair(pt)
+            if !pl_valid(u, v) || u < a || u > b { continue }
+            last = pl_pos(x, u)
+            if !seen { pl_op(mut p, "beginPath"); pl_xy(mut p, "moveTo", last, pl_pos(y, 0.0)); seen = true }
+            pl_xy(mut p, "lineTo", last, pl_pos(y, v))
+        }
+        if seen { pl_xy(mut p, "lineTo", last, pl_pos(y, 0.0)); pl_op(mut p, "fill") }
+        pl_op(mut p, "restore")
+    }
+    pl_trace(mut p, x, y, points, spec, false, false)
+    if value_at(spec, "cursor").as_f64() is .Some(cursor) {
+        pl_set(mut p, "strokeStyle", ink)
+        pl_line(mut p, pl_pos(x, cursor), y.end, pl_pos(x, cursor), y.start)
+    }
+    pl_marks(mut p, x, y, markers)
+    pl_done(p, height, false, std.json.encode([x.low, x.high].to_vec()))
+}
+
+fn pl_canvas(root: std.json.Value) -> str {
+    let spec = value_at(root, "spec")
+    if amount_at(root, "width") < 1.0 { return "null" }
+    match read_text(spec, "kind") {
+        "numlab" => nc_figure(root, spec),
+        "timing" => ec_timing(root, value_at(spec, "data")),
+        "fieldmap" => ec_field(root, value_at(spec, "data")),
+        "polar" => ec_polar(root, value_at(spec, "data")),
+        _ => pl_plot(root, spec)
+    }
+}

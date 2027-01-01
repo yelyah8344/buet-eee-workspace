@@ -1,10 +1,11 @@
 (function () {
   "use strict";
+  const say = (key, data) => window.PlannerBlood.ask("screen_tool", "words", { key, ...data });
 
   var core = window.PlannerBlood;
   var STORAGE_KEY = "bsd_tuitions_v1";
   var tuitions = [];
-  var calViews = {}; // per-tuition calendar view month map: id -> { year, month }
+  var calViews = {}; // first day of each displayed month
   var openPanels = {}; // calendars and histories left open, so a re-render keeps them
   var editingId = null; // the tuition in the dialog, or null when adding
   var justLogged = null; // "id date" of the block that should drop in
@@ -38,9 +39,7 @@
     return n < 10 ? "0" + n : String(n);
   }
 
-  function formatMoney(n) {
-    return core.records(core.format_money, String(n));
-  }
+  const message = (message, t, data) => window.PlannerView.ask("tuitionMessage", { message, t, ...data });
 
   function setStatus(msg) {
     var el = document.getElementById("status");
@@ -50,10 +49,6 @@
   function genId() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
-
-  // Indexed by the code tuition_form returns.
-  var FORM_ERRORS = ["", "Please enter a tuition name.", "Please enter a valid non-negative amount.",
-    "Please enter a valid positive integer for cycle days."];
 
   // --- Form handling ---
   function handleFormSubmit(e) {
@@ -66,7 +61,7 @@
 
     var problem = core.tuition_form(!!nameVal, amountVal, cycleDaysVal);
     if (problem) {
-      formError(FORM_ERRORS[problem]);
+      formError(message("error", null, { problem }));
       return;
     }
 
@@ -84,7 +79,7 @@
     renderTuitions();
     renderOverview();
     document.getElementById("tuition-dialog").close();
-    setStatus("Tuition \"" + t.name + "\" " + (added ? "added." : "updated."));
+    setStatus(message("saved", t, { added }));
   }
 
   function formError(msg) {
@@ -102,8 +97,8 @@
       form.elements.amount.value = t.amount;
       form.elements.cycleDays.value = t.cycleDays;
     }
-    document.getElementById("tuition-dialog-title").textContent = t ? "Edit tuition" : "Add a tuition";
-    form.querySelector("button[type=submit]").textContent = t ? "Save" : "Add Tuition";
+    document.getElementById("tuition-dialog-title").textContent = message("title", t);
+    form.querySelector("button[type=submit]").textContent = message("submit", t);
     formError("");
     document.getElementById("tuition-dialog").showModal();
   }
@@ -112,13 +107,13 @@
   function removeTuition(id) {
     var t = tuitions.find(function (x) { return x.id === id; });
     if (!t) return;
-    if (!confirm("Remove tuition \"" + t.name + "\"? This cannot be undone.")) return;
+    if (!confirm(message("remove", t))) return;
     tuitions = tuitions.filter(function (x) { return x.id !== id; });
     delete calViews[id];
     save();
     renderTuitions();
     renderOverview();
-    setStatus("Tuition \"" + t.name + "\" removed.");
+    setStatus(message("removed", t));
   }
 
   // --- Mark or unmark a day ---
@@ -127,7 +122,7 @@
     if (!t) return;
     var marked = core.records(core.toggle_tuition_date, { date: ds, paid: t.paidDates, current: t.currentDates });
     if (!marked) {
-      setStatus("Date already settled in a paid cycle.");
+      setStatus(message("settled", t));
       return;
     }
     t.currentDates = marked.dates;
@@ -137,11 +132,7 @@
     renderOverview();
     justLogged = null;
 
-    if (t.currentDates.length >= t.cycleDays) {
-      setStatus("Payment due for " + t.name + " (" + t.cycleDays + " days reached)!");
-    } else {
-      setStatus(t.currentDates.length + " / " + t.cycleDays + " days marked for " + t.name + ".");
-    }
+    setStatus(message("marked", t));
   }
 
   // --- Mark paid / settle cycle ---
@@ -149,7 +140,7 @@
   // days marked past the cycle (paid late) carry over into the next cycle.
   function settleCycle(t, paidAt) {
     var result = core.records(core.settle_payment, { current: t.currentDates, paid: t.paidDates, cycle: t.cycleDays });
-    if (!result) throw new Error("Could not read the marked days safely.");
+    if (!result) throw new Error(say("daysUnsafe"));
     t.history.push({
       id: genId(),
       paidAt: paidAt,
@@ -166,66 +157,13 @@
     var t = tuitions.find(function (x) { return x.id === id; });
     if (!t || t.currentDates.length === 0) return;
 
-    var days = Math.min(t.currentDates.length, t.cycleDays > 0 ? t.cycleDays : t.currentDates.length);
-    var extra = t.currentDates.length - days;
-    var msg = "Record payment of ৳" + formatMoney(t.amount) + " for " + days + " days and start a new cycle?";
-    if (extra > 0) msg += "\n\nThe " + extra + " extra day" + (extra === 1 ? "" : "s") + " will count toward the next cycle.";
-    if (!confirm(msg)) return;
+    if (!confirm(message("pay", t, { amount: core.records(core.format_money, String(t.amount)) }))) return;
 
     var carried = settleCycle(t, todayStr());
     save();
     renderTuitions();
     renderOverview();
-    setStatus("Payment recorded for \"" + t.name + "\". New cycle started" +
-      (carried > 0 ? " with " + carried + " / " + t.cycleDays + " days already done." : "."));
-  }
-
-  // --- Calendar helpers ---
-  function getCalView(id) {
-    if (!calViews[id]) {
-      var now = new Date();
-      calViews[id] = { year: now.getFullYear(), month: now.getMonth() };
-    }
-    return calViews[id];
-  }
-
-  function setCalView(id, year, month) {
-    calViews[id] = { year: year, month: month };
-  }
-
-  function daysInMonth(year, month) {
-    return new Date(year, month + 1, 0).getDate();
-  }
-
-  function firstDayOfWeek(year, month) {
-    return new Date(year, month, 1).getDay();
-  }
-
-  function dateStr(year, month, day) {
-    return year + "-" + pad(month + 1) + "-" + pad(day);
-  }
-
-  var MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December"];
-  var DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-  function make(tag, className, text) {
-    var node = document.createElement(tag);
-    node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function makeButton(className, text, key, run) {
-    var btn = make("button", className, text);
-    btn.type = "button";
-    btn.setAttribute("data-key", key);
-    btn.addEventListener("click", run);
-    return btn;
-  }
-
-  function plural(n, word) {
-    return n + " " + word + (n === 1 ? "" : "s");
+    setStatus(message("paid", t, { carried }));
   }
 
   // The page's headline: money due first, otherwise the tuition closest to payday.
@@ -235,260 +173,42 @@
     }));
   }
 
-  // --- One block per day of the cycle, filled once the day is done ---
-  function renderBlocks(t) {
-    var box = make("div", "tuition-blocks");
-    var done = t.currentDates.slice().sort();
-    box.setAttribute("role", "img");
-    box.setAttribute("aria-label", done.length + " of " + t.cycleDays + " days done");
-    if (t.cycleDays > 40) { // too many to count at a glance
-      box.className = "tuition-progress";
-      var fill = make("div", "tuition-progress-fill");
-      fill.style.transform = "scaleX(" + Math.min(1, done.length / t.cycleDays) + ")";
-      box.appendChild(fill);
-      return box;
-    }
-    box.style.setProperty("--n", Math.max(8, Math.min(t.cycleDays, 14)));
-    for (var i = 0; i < Math.max(t.cycleDays, done.length); i++) {
-      var ds = done[i];
-      var block = make("span", "tuition-block", ds ? String(Number(ds.slice(8))) : "");
-      if (ds) {
-        block.classList.add("is-done");
-        block.title = ds;
-        if (justLogged === t.id + " " + ds) block.classList.add("is-new");
-      }
-      if (i >= t.cycleDays) block.classList.add("is-extra");
-      box.appendChild(block);
-    }
-    return box;
-  }
-
-  function renderPanel(t, name, summaryText) {
-    var details = make("details", "tuition-" + name);
-    var key = t.id + name;
-    var summary = make("summary", "", summaryText);
-    summary.setAttribute("data-key", key);
-    details.open = !!openPanels[key];
-    details.addEventListener("toggle", function () { openPanels[key] = details.open; });
-    details.appendChild(summary);
-    return details;
-  }
-
-  // --- Render a single tuition ---
-  function renderCard(t) {
-    var card = make("section", "tuition-card");
-    card.setAttribute("data-id", t.id);
-    var done = t.currentDates.length;
-    var left = t.cycleDays - done;
-    var due = left <= 0;
-    var today = todayStr();
-
-    var header = make("div", "tuition-header");
-    var title = make("h3", "tuition-title", t.name);
-    if (t.subject) title.appendChild(make("span", "tuition-subject", " " + t.subject));
-    header.appendChild(title);
-    header.appendChild(make("span", "tuition-count", done + " / " + t.cycleDays));
-    card.appendChild(header);
-
-    card.appendChild(renderBlocks(t));
-
-    card.appendChild(make("p", "tuition-line", due
-      ? "Cycle complete. ৳" + formatMoney(t.amount) + " is due" + (left < 0 ? ", and " + plural(-left, "day") + (left === -1 ? " counts" : " count") + " toward the next cycle." : ".")
-      : plural(left, "day") + " left until ৳" + formatMoney(t.amount) + "."));
-
-    var actions = make("div", "tuition-header-actions");
-    if (due) actions.appendChild(makeButton("tuition-pay-btn is-due", "Mark paid", t.id + "pay", function () { markPaid(t.id); }));
-    var settled = t.paidDates.indexOf(today) !== -1;
-    var logged = t.currentDates.indexOf(today) !== -1;
-    var log = makeButton("tuition-log", settled ? "Today is paid for" : logged ? "Undo today" : "Log today", t.id + "log",
-      function () { toggleDay(t.id, today); });
-    log.disabled = settled;
-    if (!settled && !logged && !due) log.classList.add("daily-main");
-    actions.appendChild(log);
-    if (!due && done > 0) actions.appendChild(makeButton("tuition-pay-btn", "Settle early", t.id + "pay", function () { markPaid(t.id); }));
-    actions.appendChild(makeButton("tuition-edit-btn", "Edit", t.id + "edit", function () { openForm(t); }));
-    actions.appendChild(makeButton("tuition-remove-btn", "Remove", t.id + "remove", function () { removeTuition(t.id); }));
-    [].forEach.call(actions.children, function (btn) { btn.setAttribute("aria-label", btn.textContent + ", " + t.name); });
-    card.appendChild(actions);
-
-    var panels = make("div", "tuition-panels");
-    var calendar = renderPanel(t, "calendar", "Mark other days");
-    var calBox = make("div", "");
-    renderCalendar(calBox, t);
-    calendar.appendChild(calBox);
-    panels.appendChild(calendar);
-
-    var totalPaid = t.history.reduce(function (sum, h) { return sum + h.amount; }, 0);
-    var history = renderPanel(t, "history", "Paid so far: ৳" + formatMoney(totalPaid) + " over " + plural(t.history.length, "cycle"));
-    if (t.history.length) {
-      var histList = make("ul", "tuition-history-list");
-      t.history.slice().reverse().forEach(function (h) { // newest first
-        histList.appendChild(make("li", "", h.paidAt + ": " + plural(h.days, "day") + ", ৳" + formatMoney(h.amount)));
-      });
-      history.appendChild(histList);
-    } else {
-      history.appendChild(make("p", "empty-msg", "No payments recorded yet."));
-    }
-    panels.appendChild(history);
-    card.appendChild(panels);
-    return card;
-  }
-
-  // --- Render calendar for a tuition ---
-  function renderCalendar(container, t) {
-    while (container.firstChild) container.removeChild(container.firstChild);
-
-    var view = getCalView(t.id);
-    var year = view.year;
-    var month = view.month;
-
-    // Controls
-    var controls = document.createElement("div");
-    controls.className = "cal-controls";
-
-    var prevBtn = document.createElement("button");
-    prevBtn.type = "button";
-    prevBtn.className = "btn btn-sm cal-prev";
-    prevBtn.setAttribute("data-key", t.id + "prev");
-    prevBtn.textContent = "\u2039 Prev";
-    prevBtn.addEventListener("click", function () {
-      month--;
-      if (month < 0) { month = 11; year--; }
-      setCalView(t.id, year, month);
+  function run([action, id, arg]) {
+    if (action === "pay") markPaid(id);
+    else if (action === "log") toggleDay(id, arg);
+    else if (action === "edit") openForm(tuitions.find(t => t.id === id));
+    else if (action === "remove") removeTuition(id);
+    else {
+      calViews[id] = arg === "today" ? todayStr().slice(0, 7) + "-01" : arg;
       renderTuitions();
-    });
-    controls.appendChild(prevBtn);
-
-    var label = document.createElement("span");
-    label.className = "cal-label";
-    label.textContent = MONTH_NAMES[month] + " " + year;
-    controls.appendChild(label);
-
-    var nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.className = "btn btn-sm cal-next";
-    nextBtn.setAttribute("data-key", t.id + "next");
-    nextBtn.textContent = "Next \u203A";
-    nextBtn.addEventListener("click", function () {
-      month++;
-      if (month > 11) { month = 0; year++; }
-      setCalView(t.id, year, month);
-      renderTuitions();
-    });
-    controls.appendChild(nextBtn);
-
-    var todayBtn = document.createElement("button");
-    todayBtn.type = "button";
-    todayBtn.className = "btn btn-sm cal-today";
-    todayBtn.setAttribute("data-key", t.id + "today");
-    todayBtn.textContent = "Today";
-    todayBtn.addEventListener("click", function () {
-      var now = new Date();
-      setCalView(t.id, now.getFullYear(), now.getMonth());
-      renderTuitions();
-    });
-    controls.appendChild(todayBtn);
-
-    container.appendChild(controls);
-
-    // Calendar grid
-    var grid = document.createElement("div");
-    grid.className = "cal-grid";
-
-    // Day-of-week headers
-    for (var d = 0; d < 7; d++) {
-      var hdr = document.createElement("span");
-      hdr.className = "cal-header-cell";
-      hdr.textContent = DAY_LABELS[d];
-      grid.appendChild(hdr);
     }
-
-    var totalDays = daysInMonth(year, month);
-    var startDay = firstDayOfWeek(year, month);
-    var today = todayStr();
-
-    // Build lookup sets for performance
-    var currentSet = {};
-    t.currentDates.forEach(function (ds) { currentSet[ds] = true; });
-    var paidSet = {};
-    t.paidDates.forEach(function (ds) { paidSet[ds] = true; });
-
-    // Empty leading cells
-    for (var e = 0; e < startDay; e++) {
-      var emptyCell = document.createElement("span");
-      emptyCell.className = "cal-empty";
-      grid.appendChild(emptyCell);
-    }
-
-    // Day buttons
-    for (var day = 1; day <= totalDays; day++) {
-      var ds = dateStr(year, month, day);
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "cal-day";
-      btn.textContent = String(day);
-
-      if (currentSet[ds]) btn.classList.add("is-attended");
-      if (paidSet[ds]) btn.classList.add("is-paid");
-      if (ds === today) btn.classList.add("is-today");
-
-      btn.setAttribute("data-key", t.id + ds);
-      btn.setAttribute("aria-label", day + " " + MONTH_NAMES[month] + (paidSet[ds] ? ", paid" : ""));
-      btn.setAttribute("aria-pressed", String(!!currentSet[ds]));
-      btn.addEventListener("click", toggleDay.bind(null, t.id, ds));
-
-      grid.appendChild(btn);
-    }
-
-    container.appendChild(grid);
   }
 
-  // --- Render all tuitions ---
   function renderTuitions() {
-    var list = document.getElementById("tuition-list");
+    const list = document.getElementById("tuition-list");
     if (!list) return;
-    var focused = list.contains(document.activeElement) && document.activeElement.getAttribute("data-key");
-    while (list.firstChild) list.removeChild(list.firstChild);
+    const focused = list.contains(document.activeElement) && document.activeElement.getAttribute("data-key");
+    for (const panel of list.querySelectorAll("details")) openPanels[panel.firstElementChild.dataset.key] = panel.open;
+    const today = todayStr();
+    const page = window.PlannerView.ask("tuitions", {
+      today, fresh: justLogged,
+      list: tuitions.map(t => ({ ...t, month: calViews[t.id] ??= today.slice(0, 7) + "-01",
+        panels: { calendar: openPanels[t.id + "calendar"], history: openPanels[t.id + "history"] } })),
+    });
     document.getElementById("tuition-fact").textContent = headline(tuitions);
-    document.getElementById("tuition-add-open").classList.toggle("daily-main", !tuitions.length);
-
-    if (tuitions.length === 0) {
-      list.appendChild(make("p", "empty-msg", "Add the student, the payment and how many days it covers. Then press once after each day you teach."));
-      return;
+    document.getElementById("tuition-add-open").classList.toggle(page.addClass, page.empty);
+    window.PlannerView.draw(list, page.view, run);
+    if (focused) for (const node of list.querySelectorAll("[data-key]")) {
+      if (node.dataset.key === focused) node.focus({ preventScroll: true });
     }
-
-    tuitions.forEach(function (t) {
-      list.appendChild(renderCard(t));
-    });
-    // Rebuilding the list drops keyboard focus, so put it back on the same control.
-    if (focused) [].forEach.call(list.querySelectorAll("[data-key]"), function (node) {
-      if (node.getAttribute("data-key") === focused) node.focus({ preventScroll: true });
-    });
   }
 
-  // --- Render overview ---
   function renderOverview() {
-    var ul = document.getElementById("ov-tuitions");
+    const ul = document.getElementById("ov-tuitions");
     if (!ul) return;
-    while (ul.firstChild) ul.removeChild(ul.firstChild);
-
-    if (window.PlannerDashboard) window.PlannerDashboard.showBox("tuitions", tuitions.length);
-
-    tuitions.forEach(function (t) {
-      var li = document.createElement("li");
-      li.className = "ov-tuition-item";
-      li.textContent = t.name + " \u2014 " + t.currentDates.length + "/" + t.cycleDays + " days (\u09F3" + formatMoney(t.amount) + ")";
-
-      if (t.currentDates.length >= t.cycleDays) {
-        var badge = document.createElement("span");
-        badge.className = "badge badge-exam";
-        badge.textContent = "Payment Due";
-        li.appendChild(document.createTextNode(" "));
-        li.appendChild(badge);
-      }
-
-      ul.appendChild(li);
-    });
+    const page = window.PlannerView.ask("tuitions", { list: tuitions, overview: true });
+    window.PlannerDashboard?.showBox("tuitions", page.show);
+    window.PlannerView.draw(ul, page.view, run);
   }
 
   // --- Public API ---
@@ -512,13 +232,13 @@
     add(names) {
       const before = BSDStore.getItem(STORAGE_KEY);
       const existing = before == null ? [] : JSON.parse(before);
-      if (!Array.isArray(existing)) throw new Error("Could not read tuitions safely.");
+      if (!Array.isArray(existing)) throw new Error(say("tuitionsUnsafe"));
       const keyOf = name => name.trim().toLowerCase();
       const rows = core.records(core.tuition_batch, {
         existing: existing.map(t => keyOf(t.name)),
         requests: names.map(name => ({ id: genId(), name, key: keyOf(name) }))
       });
-      if (!Array.isArray(rows)) throw new Error(rows || "Could not read tuitions safely.");
+      if (!Array.isArray(rows)) throw new Error(rows || say("tuitionsUnsafe"));
       const added = rows.map(({ id, name, subject, amount, cycle }) =>
         ({ id, name, subject, amount, cycleDays: cycle, currentDates: [], paidDates: [], history: [] }));
       function commit(list) {
@@ -531,9 +251,9 @@
       const saved = JSON.stringify(combined);
       commit(combined);
       return {
-        receipt: ["Added " + names.join(", ") + ". Set the payment details in Tuitions."],
+        receipt: [message("batch", null, { names })],
         undo() {
-          if (BSDStore.getItem(STORAGE_KEY) !== saved) throw new Error("Tuitions have changed. Review them before removing anything.");
+          if (BSDStore.getItem(STORAGE_KEY) !== saved) throw new Error(say("tuitionsChanged"));
           commit(existing);
         }
       };

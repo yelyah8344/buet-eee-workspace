@@ -60,8 +60,7 @@ pub fn week_board_json(input: [u8], mut output: [u8]) -> u32 {
 }
 
 // Shared viewport metrics and block geometry in CSS pixels.
-@export("week_layout")
-pub fn week_layout(width: f64, days: f64, hours: f64, mut out: [f64]) -> bool {
+fn week_layout(width: f64, days: f64, hours: f64, mut out: [f64]) -> bool {
     let upright = width < 560.0
     out[0] = if upright { 30.0 } else { 52.0 }
     out[1] = if upright { 36.0 } else { 28.0 }
@@ -72,8 +71,7 @@ pub fn week_layout(width: f64, days: f64, hours: f64, mut out: [f64]) -> bool {
     upright
 }
 
-@export("week_block")
-pub fn week_block(upright: bool, first: f64, day: f64, begin: f64, end: f64, mut metrics: [f64]) {
+fn week_block(upright: bool, first: f64, day: f64, begin: f64, end: f64, mut metrics: [f64]) {
     let start = (begin / 60.0 - first) * metrics[3]
     let length = (end - begin) / 60.0 * metrics[3]
     let offset = day * metrics[2]

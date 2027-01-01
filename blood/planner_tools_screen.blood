@@ -1,0 +1,170 @@
+namespace planner
+
+fn pt_fmt2(x: f64) -> str {
+    let n = rounded(std.f64.abs(x) * 100.0)
+    number_words((if x < 0.0 { -n } else { n }).to_f64() / 100.0)
+}
+
+fn pt_fmt_or(row: std.json.Value, key: str, fallback: str) -> str {
+    let v = read_text(row, key)
+    if v.is_empty() { fallback } else { v }
+}
+
+fn pt_qty(count: f64, singular: str, plural: str) -> str {
+    "${number_words(count)} ${if count == 1.0 { singular } else { plural }}"
+}
+
+fn pt_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "saveError" => "Could not save planner changes.",
+        "noDesktopNotify" => "Windows notifications require the installed app.",
+        "reminderFailed" => "Windows could not show a reminder.",
+        "testReadyWeb" => "Browser reminders are ready.",
+        "testReadyDesktop" => "Windows reminders are ready.",
+        "testSent" => "Test notification sent.",
+        "testFailed" => "Windows could not show a test notification.",
+        _ => ""
+    }
+}
+
+fn pt_changes(root: std.json.Value) -> str {
+    let out = none_yet()
+    for c in value_list(root, "changes") {
+        let orig_date = read_text(c, "originalDate")
+        let orig_label = date_words(root, orig_date, "label")
+        let label = "${read_text(c, "course")} · $orig_label ${read_text(c, "baseStart")}"
+        if true_flag(c, "cancelled") {
+            label.push(" cancelled")
+        } else {
+            let new_label = date_words(root, read_text(c, "date"), "label")
+            let place = read_text(c, "place")
+            label.push(" → $new_label ${read_text(c, "start")}${if place.is_empty() { "" } else { " · $place" }}")
+        }
+        let id = read_text(c, "id")
+        let btn = tree("button", [attr("type", "button"), attr("class", "planner-button"),
+            does("click", ["restore", id, orig_date].to_vec())].to_vec(), [quoted("Put back")].to_vec())
+        out.push(tree("li", none_yet(), [tree("span", none_yet(), [quoted(label)].to_vec()), btn].to_vec()))
+    }
+    "\u{7b}\"items\":${trees(out)},${flag("hidden", out.is_empty())}\u{7d}"
+}
+
+fn pt_grade_inputs(root: std.json.Value) -> str {
+    let best = amount_at(root, "bestCt")
+    let ct_count = amount_at(root, "ctCount")
+    "\u{7b}${attr("bestCt", number_words(best))},${flag("hideSettings", ct_count == 0.0)}\u{7d}"
+}
+
+fn pt_ct_target_text(plan: std.json.Value, formatted: std.json.Value) -> str {
+    if !is_record(plan) { return "" }
+    let target = pt_fmt_or(formatted, "target", pt_fmt2(amount_at(plan, "target")))
+    let counted_n = number_words(amount_at(plan, "counted"))
+    let counted = "best $counted_n CT average of $target%"
+    let remaining = amount_at(plan, "remaining").to_i64()
+    match read_text(plan, "status") {
+        "secured" => if remaining > 0 {
+            "Already on pace: the $counted holds even with 0 on the remaining CTs."
+        } else {
+            "Reached: your $counted is in."
+        },
+        "missed" => {
+            let best = pt_fmt_or(formatted, "best", pt_fmt2(amount_at(plan, "best")))
+            "All CTs are graded; your best $counted_n average is $best%."
+        },
+        "out-of-reach" => {
+            let best = pt_fmt_or(formatted, "best", pt_fmt2(amount_at(plan, "best")))
+            "Out of reach: full marks on the remaining CTs gives $best%."
+        },
+        _ => {
+            let need_marks = pt_fmt_or(formatted, "needMarks", pt_fmt2(amount_at(plan, "needMarks")))
+            let total = pt_fmt_or(formatted, "total", pt_fmt2(amount_at(plan, "total")))
+            let need_pct = pt_fmt_or(formatted, "needPct", pt_fmt2(std.f64.ceil(amount_at(plan, "needPct"))))
+            "Need $need_marks / $total ($need_pct%) on each of the $remaining remaining CT${if remaining == 1 { "" } else { "s" }} for a $counted."
+        }
+    }
+}
+
+fn pt_ct_level_label(pct: i64) -> str {
+    match pct {
+        80 => "A+", 75 => "A", 70 => "A-", 65 => "B+", 60 => "B", 55 => "B-", 50 => "C+", 45 => "C", 40 => "D", _ => ""
+    }
+}
+
+fn pt_ct_target(root: std.json.Value) -> str {
+    let ct_count = amount_at(root, "ctCount")
+    let plan = value_at(root, "plan")
+    if ct_count == 0.0 || !is_record(plan) {
+        return "\u{7b}${flag("hidden", ct_count == 0.0)},${flag("skip", ct_count > 0.0)}\u{7d}"
+    }
+    let target = amount_at(plan, "target")
+    let opts = none_yet()
+    let found = false
+    for pct in [80i64, 75, 70, 65, 60, 55, 50, 45, 40] {
+        let p = "$pct"
+        if pct.to_f64() == target { found = true }
+        opts.push(tree("option", [attr("value", p)].to_vec(), [quoted("${pt_ct_level_label(pct)} pace · $pct%")].to_vec()))
+    }
+    let t_str = number_words(target)
+    if !found {
+        opts.push(tree("option", [attr("value", t_str.clone())].to_vec(), [quoted("Custom · $t_str%")].to_vec()))
+    }
+    let formatted = value_at(root, "formatted")
+    let text = pt_ct_target_text(plan, formatted)
+    let fields = [flag("hidden", false), flag("skip", false), "\"options\":${trees(opts)}",
+        attr("value", t_str), attr("status", read_text(plan, "status")), attr("text", text)].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn pt_grade_courses(root: std.json.Value) -> str {
+    let opts = none_yet()
+    let prev = read_text(root, "previous")
+    let first = ""
+    let has_prev = false
+    for c in value_list(root, "courses") {
+        let code = read_text(c, "code")
+        if first.is_empty() { first = code.clone() }
+        if code == prev { has_prev = true }
+        opts.push(tree("option", [attr("value", code.clone())].to_vec(), [quoted("$code · ${read_text(c, "name")}")].to_vec()))
+    }
+    let selected = if has_prev { prev } else { first }
+    "\u{7b}\"options\":${trees(opts)},${attr("value", selected)}\u{7d}"
+}
+
+fn pt_grade_summary(root: std.json.Value) -> str {
+    let res = value_at(root, "result")
+    let fmt = value_at(root, "formatted")
+    let rows = none_yet()
+    let earned = pt_fmt_or(fmt, "earned", pt_fmt2(amount_at(res, "earned")))
+    let total = pt_fmt_or(fmt, "total", pt_fmt2(amount_at(res, "total")))
+    rows.push(tree("li", none_yet(), [tree("span", none_yet(), [quoted("Recorded total · $earned / $total")].to_vec())].to_vec()))
+    let ungraded = "${pt_qty(amount_at(res, "ungradedCt"), "ungraded class test", "ungraded class tests")} · ${pt_qty(amount_at(res, "ungradedLab"), "ungraded lab test", "ungraded lab tests")}"
+    rows.push(tree("li", none_yet(), [tree("span", none_yet(), [quoted(ungraded)].to_vec())].to_vec()))
+    if amount_at(root, "bestCt") > 0.0 {
+        let ae = pt_fmt_or(fmt, "adjustedEarned", pt_fmt2(amount_at(res, "adjustedEarned")))
+        let at = pt_fmt_or(fmt, "adjustedTotal", pt_fmt2(amount_at(res, "adjustedTotal")))
+        let counted = pt_qty(amount_at(res, "countedCt"), "CT counted", "CTs counted")
+        rows.push(tree("li", none_yet(), [tree("span", none_yet(), [quoted("Adjusted recorded total · $ae / $at · $counted")].to_vec())].to_vec()))
+    }
+    let marks = value_list(root, "marks")
+    let mfmts = value_list(root, "markFormatted")
+    for i in 0..marks.len() {
+        let mk = marks[i].clone()
+        let mf = if i < mfmts.len() { mfmts[i].clone() } else { std.json.Value.Null }
+        let me = pt_fmt_or(mf, "earned", pt_fmt2(amount_at(mk, "earned")))
+        let mt = pt_fmt_or(mf, "total", pt_fmt2(amount_at(mk, "total")))
+        rows.push(tree("li", none_yet(), [tree("span", none_yet(), [quoted("${read_text(mk, "title")} · $me / $mt")].to_vec())].to_vec()))
+    }
+    trees(rows)
+}
+
+fn pt_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "message" => quoted(pt_message(root)),
+        "changes" => pt_changes(root),
+        "gradeInputs" => pt_grade_inputs(root),
+        "ctTargetText" => quoted(pt_ct_target_text(value_at(root, "plan"), value_at(root, "formatted"))),
+        "ctTarget" => pt_ct_target(root),
+        "gradeCourses" => pt_grade_courses(root),
+        "gradeSummary" => pt_grade_summary(root),
+        _ => "null"
+    }
+}

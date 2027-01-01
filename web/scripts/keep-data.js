@@ -8,6 +8,8 @@
   const DAY = 86400000;
   const ASKED = "planner:storage-asked", HIDDEN = "planner:backup-reminder-hidden";
   const EXPORTED = "planner:exported-at"; // written by exportData in app.js
+  const { ask, create, fill, draw } = window.PlannerView;
+  const screen = (part, data) => ask("keepData", { part, ...data });
 
   function within(key, days) {
     try {
@@ -23,10 +25,6 @@
     try { if (!await navigator.storage.persisted()) await navigator.storage.persist(); } catch { /* a refusal changes nothing */ }
   }
 
-  function button(text, onclick) {
-    return Object.assign(document.createElement("button"), { type: "button", className: "planner-button", textContent: text, onclick });
-  }
-
   function update() {
     const account = window.PlannerAccount;
     if (!account?.ready()) return;
@@ -34,50 +32,41 @@
     if (hasData) void askToKeep();
     const due = hasData && !account.syncing() && !within(EXPORTED, 14) && !within(HIDDEN, 30);
     const shown = document.getElementById("backup-reminder");
-    if (!due) { shown?.remove(); return; }
+    const view = screen("reminder", { due, signedIn: account.signedIn() });
+    if (!view.show) { shown?.remove(); return; }
     if (shown) return;
 
     const done = () => window.PlannerNav.go("overview"); // checks again and gives the keyboard a place to go
-    const signIn = account.signedIn() ? "Turn on sync" : "Sign in";
-    const box = document.createElement("section");
-    box.id = "backup-reminder";
-    box.className = "card";
-    box.setAttribute("aria-label", "Keep a copy of your planner");
-    const text = document.createElement("p");
-    text.textContent = "Your planner is saved only in this browser, and some browsers clear old site data. " +
-      (account.signedIn() ? "Turn on sync" : "Sign in to sync it") + ", or export a backup.";
-    const actions = document.createElement("div");
-    actions.className = "planner-actions";
-    actions.append(
-      button(signIn, () => {
+    const box = create(view.node);
+    draw(box, view.node[2], ([action]) => {
+      if (action === "settings") {
         window.PlannerNav.go("settings");
         document.querySelector("#sync-card input, #sync-card button")?.focus();
-      }),
-      button("Export a backup", () => { document.getElementById("export-btn").click(); done(); }),
-      button("Not now", () => { stamp(HIDDEN); done(); }));
-    box.append(text, actions);
+      } else if (action === "export") {
+        document.getElementById("export-btn").click();
+        done();
+      } else if (action === "later") {
+        stamp(HIDDEN);
+        done();
+      }
+    });
     document.getElementById("view-overview").prepend(box);
   }
 
   // Stays until the page is reloaded: this tab cannot save, or shows older records than another tab.
-  const PROBLEMS = {
-    blocked: "This browser is blocking storage for this site, so nothing you add or change here can be saved. " +
-      "Allow site data for this page, or leave private browsing, then reload.",
-    outdated: "Your planner changed in another tab, so this one is out of date and cannot save over it. " +
-      "Copy anything you are still typing, then reload.",
-  };
   function warn() {
-    const text = PROBLEMS[window.BSDStore?.status().problem];
-    if (!text) return;
+    const view = screen("warning", { problem: window.BSDStore?.status().problem || "" });
+    if (!view.show) return;
     let bar = document.getElementById("storage-warning");
     if (!bar) {
-      bar = document.createElement("div");
-      bar.id = "storage-warning";
-      bar.setAttribute("role", "alert");
-      bar.append(document.createElement("p"), button("Reload", () => location.reload()));
+      bar = create(view.node);
       document.body.append(bar);
+    } else {
+      fill(bar, view.node);
     }
-    bar.firstChild.textContent = text;
+    draw(bar, view.node[2], ([action]) => {
+      if (action === "reload") location.reload();
+    });
   }
   document.addEventListener("planner:storage-state", warn);
   warn();

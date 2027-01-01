@@ -42,6 +42,9 @@
 
   const numeric = makeStore("numeric", BSDStore, document);
   const cpp = makeStore("cpp", BSDStore, document);
+  const { ask, draw, create } = root.PlannerView;
+  const page = (part, data) => ask("programming", { part, ...data });
+  const msg = (key, data) => page("message", { key, ...data });
   const byId = id => document.getElementById(id);
   const el = (tag, text, className) => {
     const node = document.createElement(tag);
@@ -106,15 +109,14 @@
       baseline = snapshot();
     }
     function discard() {
-      return snapshot() === baseline || confirm("Discard edits to the current file?");
+      return snapshot() === baseline || confirm(msg("discardConfirm"));
     }
     function read() {
       try { return store.getBackup(); }
       catch (error) { status(error.message); return null; }
     }
     function list(state) {
-      saved.replaceChildren(new Option("Open saved file", ""));
-      for (const item of state[store.list]) saved.append(new Option(item.name, item.name));
+      draw(saved, page("savedOptions", { names: state[store.list].map(item => item.name) }), () => {});
       saved.value = active ?? "";
     }
     function load(state, name) {
@@ -128,18 +130,18 @@
       const state = read();
       if (!state) return;
       try { action(state); }
-      catch (error) { status(error.name === "QuotaExceededError" ? "Browser storage is full. Export the file to keep a copy." : error.message); }
+      catch (error) { status(error.name === "QuotaExceededError" ? msg("quotaError") : error.message); }
     }
     function nameFor(question, value) {
       const input = prompt(question, value ?? "");
       return input?.trim();
     }
     function save(state, rename = false) {
-      if (rename && !active) { status("Save the file before renaming it."); return; }
-      const name = rename || !active ? nameFor(rename ? "Rename file" : "Save file as", active) : active;
+      if (rename && !active) { status(msg("renameNeedsSave")); return; }
+      const name = rename || !active ? nameFor(msg(rename ? "renamePrompt" : "saveAsPrompt"), active) : active;
       if (!name) return;
       if (state[store.list].some(item => item.name === name && item.name !== active)) {
-        status("A saved file already uses that name."); return;
+        status(msg("duplicateName")); return;
       }
       writeFile(state, name);
     }
@@ -153,22 +155,24 @@
       active = name;
       baseline = snapshot();
       list(state);
-      status("Saved " + name);
+      status(msg("saved", { name }));
     }
     panel.querySelector("[data-code-new]").onclick = () => update(state => { if (discard()) load(state, null); });
     panel.querySelector("[data-code-save]").onclick = () => update(state => save(state));
     panel.querySelector("[data-code-rename]").onclick = () => update(state => save(state, true));
     panel.querySelector("[data-code-delete]").onclick = () => update(state => {
-      if (!active || !confirm("Delete " + active + "?")) return;
+      if (!active || !confirm(msg("deleteConfirm", { name: active }))) return;
       state[store.list] = state[store.list].filter(item => item.name !== active);
       load(state, null);
-      status("Saved file deleted.");
+      status(msg("deleted"));
     });
     saved.onchange = () => update(state => {
       if (discard() && saved.value) load(state, saved.value);
       else saved.value = active ?? "";
     });
-    for (const label of Object.keys(examples)) examplePicker.append(new Option(label, label));
+    const placeholder = examplePicker.options?.[0]?.value === "" ? examplePicker.options[0].textContent : "";
+    draw(examplePicker, page("exampleOptions", { placeholder, labels: Object.keys(examples) }), () => {});
+    examplePicker.value = "";
     examplePicker.onchange = () => update(state => {
       const example = examples[examplePicker.value];
       examplePicker.value = "";
@@ -185,7 +189,7 @@
     }
     // Before the page restarts: a program without a name gets a free one.
     const unsaved = () => snapshot() !== baseline && Boolean(current().code.trim() || current().stdin?.trim());
-    const label = () => "your C/C++ program" + (active ? " " + active : "");
+    const label = () => msg("unsavedLabel", { name: active || "" });
     document.addEventListener("planner:unsaved-work", event => { if (unsaved()) event.detail.unsaved.push(label()); });
     document.addEventListener("planner:save-work", event => {
       if (!unsaved()) return;
@@ -193,7 +197,7 @@
         const state = store.getBackup();
         let name = active;
         for (let n = 1; !name; n++) {
-          const free = "Untitled" + (n > 1 ? " " + n : "");
+          const free = msg("untitled", { n });
           if (!state[store.list].some(item => item.name === free)) name = free;
         }
         writeFile(state, name);
@@ -222,18 +226,8 @@
     // Numeric Lab is for signed-in BUET EEE accounts; C/C++ Lab is open to everyone. Saved scripts stay
     // in the planner data and its backups while the lab is locked.
     const numPanel = byId("num-panel");
-    const gate = document.createElement("div"), gateText = document.createElement("p"), signIn = document.createElement("button");
+    const gate = create(["div", { class: "cl-gate" }, []]);
     let locked = true;
-    gate.className = "cl-gate";
-    gateText.setAttribute("role", "status");
-    signIn.type = "button";
-    signIn.className = "planner-button";
-    signIn.textContent = "Sign in";
-    signIn.addEventListener("click", () => {
-      document.querySelector('[data-view="settings"]')?.click();
-      byId("sync-card")?.scrollIntoView({ block: "start" });
-    });
-    gate.append(gateText, signIn);
     function updateGate() {
       const account = window.PlannerAccount, known = !account || account.ready(), was = locked;
       locked = !account?.signedIn();
@@ -243,8 +237,12 @@
         if (was && selected === "numeric" && section.classList.contains("active")) window.NumericCodeLab.open();
         return;
       }
-      gateText.textContent = known ? "Numeric Lab is for BUET EEE students. Sign in with your BUET EEE email to open it." : "Checking your sign-in…";
-      signIn.hidden = !known;
+      draw(gate, page("gate", { known }), ([action]) => {
+        if (action === "signIn") {
+          document.querySelector('[data-view="settings"]')?.click();
+          byId("sync-card")?.scrollIntoView({ block: "start" });
+        }
+      });
       numPanel.setAttribute("data-locked", "");
       if (gate.parentNode !== numPanel) numPanel.prepend(gate);
     }
@@ -252,11 +250,12 @@
 
     function select(kind, activate = true) {
       selected = kind;
-      tabs.forEach(tab => {
-        const on = tab.dataset.codeTab === kind;
-        tab.setAttribute("aria-selected", String(on));
-        tab.tabIndex = on ? 0 : -1;
-        byId(tab.getAttribute("aria-controls")).hidden = !on;
+      const states = page("tabs", { selected: kind, tabs: tabs.map(t => t.dataset.codeTab) });
+      tabs.forEach((tab, i) => {
+        const s = states[i];
+        tab.setAttribute("aria-selected", s.ariaSelected);
+        tab.tabIndex = s.tabIndex;
+        byId(tab.getAttribute("aria-controls")).hidden = s.hidePanel;
       });
       if (activate && section.classList.contains("active")) {
         if (kind === "numeric") { if (!locked) window.NumericCodeLab.open(); }

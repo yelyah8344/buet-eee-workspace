@@ -569,8 +569,11 @@ fn doping(params: std.json.Value) -> Doping fails { ExportProblem } {
 
 fn field_result(input: [u8]) -> str fails { std.json.Bad, ExportProblem } {
     let root = std.json.Value.parse_bytes(input)?
-    let params = value_at(root, "params")
-    match read_text(root, "op") {
+    er_field_model(read_text(root, "op"), value_at(root, "params"))?
+}
+
+fn er_field_model(op: str, params: std.json.Value) -> str fails { ExportProblem } {
+    match op {
         "smithChart" => std.json.encode(smith_chart(params)?),
         "fieldMap" => std.json.encode(field_map(params)?),
         "antennaPattern" => antenna_pattern(params)?,

@@ -10,6 +10,7 @@
   if (!invoke || !dialog || !dialog.showModal) return;
 
   const EVERY = 30 * 60 * 1000, BREAK = 10 * 60 * 1000;
+  const msg = (key, data) => window.PlannerView.ask('connector', { part: 'updateMessage', key, ...data });
   const $ = id => document.getElementById(id);
   const heading = $('update-heading');
   const notes = $('update-notes');
@@ -29,13 +30,13 @@
     if (blocking) return;
     blocking = true;
     failed = false;
-    heading.textContent = 'Update to version ' + info.version;
-    notes.textContent = (info.notes || '').trim() || 'A new version of BUET EEE Workspace is available.';
-    status.textContent = 'You have ' + info.current + '. The planner needs this update before you carry on. Your data stays as it is.';
+    heading.textContent = msg('heading', { version: info.version });
+    notes.textContent = (info.notes || '').trim() || msg('defaultNotes');
+    status.textContent = msg('status', { current: info.current });
     bar.hidden = true;
     installBtn.disabled = laterBtn.disabled = false;
-    installBtn.textContent = 'Update now';
-    laterBtn.textContent = 'Finish my work first (10 minutes)';
+    installBtn.textContent = msg('updateNow');
+    laterBtn.textContent = msg('finishFirst');
     laterBtn.hidden = atLaunch || hadBreak;
     if (!dialog.open) dialog.showModal();
   }
@@ -50,8 +51,8 @@
     status.textContent = message;
     bar.hidden = true;
     installBtn.disabled = laterBtn.disabled = false;
-    installBtn.textContent = 'Try again';
-    laterBtn.textContent = 'Carry on for now';
+    installBtn.textContent = msg('tryAgain');
+    laterBtn.textContent = msg('carryOn');
     laterBtn.hidden = false;
   }
 
@@ -59,10 +60,10 @@
   async function saveWork() {
     const unsaved = [];
     document.dispatchEvent(new CustomEvent('planner:save-work', { detail: { unsaved } }));
-    if (unsaved.length) return 'Could not save ' + unsaved.join(' or ') + '. Carry on, save it yourself, then update.';
+    if (unsaved.length) return msg('couldNotSave', { names: unsaved.join(' or ') });
     for (let tries = 0; window.BSDStore?.status().pending; tries++) {
       if (tries === 50 && window.BSDStore.status().mirrored) break; // the data file is failing, but nothing is lost
-      if (tries === 50) return 'Your latest changes are not saved yet, so the update has not started.';
+      if (tries === 50) return msg('notSavedYet');
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     return '';
@@ -72,7 +73,7 @@
     if (busy) return;
     busy = true;
     installBtn.disabled = laterBtn.disabled = true;
-    status.textContent = 'Saving your work…';
+    status.textContent = msg('saving');
     let unlisten = null;
     try {
       const problem = await saveWork();
@@ -82,24 +83,24 @@
       failed = false;
       bar.hidden = false;
       bar.removeAttribute('value');
-      status.textContent = 'Downloading…';
+      status.textContent = msg('downloading');
       if (tauri.event?.listen) {
         unlisten = await tauri.event.listen('planner-update-progress', e => {
           const { downloaded, total } = e.payload || {};
           if (total) {
             bar.max = total;
             bar.value = downloaded;
-            status.textContent = 'Downloading ' + mb(downloaded) + ' of ' + mb(total);
+            status.textContent = msg('downloadingOf', { done: mb(downloaded), total: mb(total) });
           } else {
-            status.textContent = 'Downloading ' + mb(downloaded);
+            status.textContent = msg('downloadingSome', { done: mb(downloaded) });
           }
         });
       }
       await invoke('update_install');
-      status.textContent = 'Installing. The planner will restart by itself.';
+      status.textContent = msg('installing');
       return;
     } catch (err) {
-      fail('Update failed: ' + err + '. Check your connection and try again.');
+      fail(msg('updateFailed', { error: String(err) }));
     } finally {
       if (failed || !blocking) busy = false;
       if (unlisten) unlisten();
@@ -138,13 +139,13 @@
   const checkStatus = $('update-check-status');
   checkBtn.addEventListener('click', async () => {
     checkBtn.disabled = true;
-    checkStatus.textContent = 'Checking…';
+    checkStatus.textContent = msg('checking');
     try {
       const info = await invoke('update_check');
-      checkStatus.textContent = info ? 'Version ' + info.version + ' is available.' : 'You have the latest version.';
+      checkStatus.textContent = info ? msg('available', { version: info.version }) : msg('latest');
       if (info) show(info);
     } catch {
-      checkStatus.textContent = 'Could not check for updates. Check your connection and try again.';
+      checkStatus.textContent = msg('checkFailed');
     }
     checkBtn.disabled = false;
   });

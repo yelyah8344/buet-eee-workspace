@@ -1,0 +1,222 @@
+namespace planner
+
+fn er_show_pnjunction(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_field_model("pnJunction", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    rows.push(["Material (300 K)", er_display(out, "materialName")].to_vec())
+    rows.push(["Thermal voltage Vt (V)", er_display(out, "vt")].to_vec())
+    rows.push(["Built-in potential Vbi (V)", er_display(out, "vbi")].to_vec())
+    rows.push(["Total depletion width W (um)", if value_at(out, "wUm").is_null() { "N/A (Va >= Vbi)" } else { er_display(out, "wUm") }].to_vec())
+    rows.push(["Total depletion width W (cm)", if value_at(out, "wCm").is_null() { "N/A (Va >= Vbi)" } else { er_display(out, "wCm") }].to_vec())
+    rows.push(["P-side width xp (um)", if value_at(out, "xpUm").is_null() { "N/A" } else { er_display(out, "xpUm") }].to_vec())
+    rows.push(["N-side width xn (um)", if value_at(out, "xnUm").is_null() { "N/A" } else { er_display(out, "xnUm") }].to_vec())
+    rows.push(["Peak electric field |E_max| (V/cm)", if value_at(out, "eMax").is_null() { "N/A" } else { er_display(out, "eMax") }].to_vec())
+    rows.push(["Junction capacitance Cj (pF)", if value_at(out, "cjPf").is_null() { "N/A" } else { er_display(out, "cjPf") }].to_vec())
+    rows.push(["Diode current I at Va (A)", er_display(out, "current")].to_vec())
+    rows.push(["Diode current I at Va (mA)", er_display(out, "currentMa")].to_vec())
+    rows.push(["Dynamic resistance rd (Ohm)", er_display(out, "rd")].to_vec())
+    er_add_plot(mut page, "Shockley I-V curve", value_at(out, "ivCurve").encode(),
+        [attr("xLabel", "Applied voltage Va (V)"), attr("yLabel", "Current I (mA)"), flag("xy", true), flag("zeroLines", true)].to_vec())
+    page.view.push(eng_data_table("PN junction parameters at 300 K", ["Parameter", "Value"].to_vec(), rows.clone()))
+    return "${er_raw(out, "material")} PN junction: Vbi = ${er_display(out, "vbi")} V, ${if value_at(out, "wUm").is_null() { "Va >= Vbi" } else { "W = ${er_display(out, "wUm")} um" }}, I = ${er_display(out, "currentMa")} mA."
+}
+
+fn er_show_semiconductor(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_field_model("semiconductor", fields)?)
+    let rows = Vec.new<Vec<str>>()
+    rows.push(["Material (300 K)", er_display(out, "materialName")].to_vec())
+    rows.push(["Classification", "${er_raw(out, "type")}${if er_truth(value_at(out, "degenerate")) { " (degenerate doping warning)" } else { "" }}"].to_vec())
+    rows.push(["Bandgap Eg (eV)", er_display(out, "eg")].to_vec())
+    rows.push(["Intrinsic concentration ni (cm^-3)", er_display(out, "ni")].to_vec())
+    rows.push(["Effective density Nc / Nv (cm^-3)", "${er_display(out, "nc")} / ${er_display(out, "nv")}"].to_vec())
+    rows.push(["Net doping Nd - Na (cm^-3)", er_display(out, "netDoping")].to_vec())
+    rows.push(["Electron concentration n0 (cm^-3)", er_display(out, "n0")].to_vec())
+    rows.push(["Hole concentration p0 (cm^-3)", er_display(out, "p0")].to_vec())
+    rows.push(["Mass-action check n0 * p0 (cm^-6)", er_display(out, "massActionProduct")].to_vec())
+    rows.push(["Fermi shift Ef - Ei (eV)", er_display(out, "efMinusEi")].to_vec())
+    rows.push(["Conduction margin Ec - Ef (eV)", er_display(out, "ecMinusEf")].to_vec())
+    rows.push(["Valence margin Ef - Ev (eV)", er_display(out, "efMinusEv")].to_vec())
+    let parts1 = none_yet()
+    parts1.push(er_object([er_field("x", number_words(std.f64.log10(std.f64.abs(amount_at(out, "netDoping"))))), er_field("y", value_at(out, "efMinusEi").encode()), attr("kind", "dot")].to_vec()))
+    let parts2 = none_yet()
+    let marker_doping = if std.f64.abs(amount_at(out, "netDoping")) >= 10000000000.0 { trees(parts1) } else { trees(parts2) }
+    let parts3 = none_yet()
+    parts3.push(er_object([er_field("points", value_at(out, "sweepP").encode()), flag("dashed", true)].to_vec()))
+    er_add_plot(mut page, "Fermi level shift Ef - Ei vs doping (solid: n-type, dashed: p-type)", value_at(out, "sweepN").encode(),
+        [attr("xLabel", "log10(|Nd - Na| in cm^-3)"), attr("yLabel", "Ef - Ei (eV)"), flag("xy", true), flag("zeroLines", true), er_field("extraTraces", trees(parts3)), er_field("markers", marker_doping.clone())].to_vec())
+    page.view.push(eng_data_table("Equilibrium carrier and Fermi level summary (300 K)", ["Parameter", "Value"].to_vec(), rows.clone()))
+    return "${er_raw(out, "material")} (${er_raw(out, "type")}): n0 = ${er_display(out, "n0")} cm^-3, Ef - Ei = ${er_display(out, "efMinusEi")} eV."
+}
+
+fn er_show_convolution(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_signal_model("convolve", fields)?)
+    er_add_plot(mut page, "Input sequence x[n]", value_at(out, "xPoints").encode(),
+        [attr("xLabel", "Sample index n"), attr("yLabel", "x[n]"), flag("bars", true)].to_vec())
+    er_add_plot(mut page, "Impulse response h[n]", value_at(out, "hPoints").encode(),
+        [attr("xLabel", "Sample index n"), attr("yLabel", "h[n]"), flag("bars", true)].to_vec())
+    er_add_plot(mut page, "Output sequence y[n] (${er_raw(out, "mode")} convolution)", value_at(out, "yPoints").encode(),
+        [attr("xLabel", "Sample index n"), attr("yLabel", "y[n]"), flag("bars", true)].to_vec())
+    let rows4 = Vec.new<Vec<str>>()
+    rows4.push(["Mode", if er_raw(out, "mode") == "linear" { "Linear convolution" } else { "Circular convolution (N = ${list_items(value_at(out, "y")).len()})" }].to_vec())
+    rows4.push(["Input length Lx / start n_x0", "${list_items(value_at(out, "x")).len()} / ${er_raw(out, "nx0")}"].to_vec())
+    rows4.push(["Impulse length Lh / start n_h0", "${list_items(value_at(out, "h")).len()} / ${er_raw(out, "nh0")}"].to_vec())
+    rows4.push(["Output length Ly / start n_y0", "${list_items(value_at(out, "y")).len()} / ${er_raw(out, "ny0")}"].to_vec())
+    rows4.push(["Sum check sum(x) * sum(h) / sum(y)", "${er_fmt((amount_at(out, "sumX") * amount_at(out, "sumH")))} / ${er_display(out, "sumY")}"].to_vec())
+    rows4.push(["Energy sum(y[n]^2)", er_display(out, "energyY")].to_vec())
+    rows4.push(["Peak sample", "y[${er_words(value_at(value_at(out, "peak"), "n"))}] = ${er_cell(value_at(value_at(out, "peak"), "value"))}"].to_vec())
+    page.view.push(eng_data_table("Convolution summary", ["Metric", "Value"].to_vec(), rows4))
+    let rows5 = Vec.new<Vec<str>>()
+    for r in value_list(out, "rows") {
+        rows5.push([er_display(r, "n"), er_display(r, "y")].to_vec())
+    }
+    page.view.push(eng_data_table("Output values y[n]", ["Index n", "y[n]"].to_vec(), rows5))
+    return "${er_raw(out, "mode")} convolution computed (${list_items(value_at(out, "y")).len()} samples, starting at n = ${er_raw(out, "ny0")})."
+}
+
+fn er_show_sampling(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_signal_model("sampling", fields)?)
+    let parts1 = none_yet()
+    parts1.push(er_object([er_field("points", value_at(out, "originalPoints").encode()), flag("dashed", true)].to_vec()))
+    let parts2 = none_yet()
+    let extra_traces = if er_truth(value_at(out, "originalPoints")) { trees(parts1) } else { trees(parts2) }
+    let parts3 = none_yet()
+    let items4 = list_items(value_at(out, "samplePoints"))
+    for i in 0..items4.len() {
+        let t = er_at(items4[i], 0)
+        let y = er_at(items4[i], 1)
+        parts3.push(er_object([er_field("x", t.encode()), er_field("y", y.encode()), attr("kind", "dot")].to_vec()))
+    }
+    er_add_plot(mut page, "Sampled waveform (solid: reconstructed x_rec(t)${if er_truth(value_at(out, "originalPoints")) { ", dashed: original x(t)" } else { "" }}, dots: samples)", value_at(out, "reconstructedPoints").encode(),
+        [attr("xLabel", "Time (s)"), attr("yLabel", "Amplitude"), flag("xy", true), flag("zeroLines", true), er_field("extraTraces", extra_traces.clone()), er_field("markers", trees(parts3))].to_vec())
+    if !(er_truth(value_at(out, "originalPoints"))) {
+        let note = eng_hint("Original waveform omitted because more than 30 cycles fall in the sampled window (${er_display(out, "cyclesInWindow")} cycles).")
+        page.view.push(note.clone())
+    }
+    let rows6 = Vec.new<Vec<str>>()
+    rows6.push(["Status", er_display(out, "status")].to_vec())
+    rows6.push(["Signal frequency f0 (Hz)", er_display(out, "f0")].to_vec())
+    rows6.push(["Sample rate fs (Hz)", er_display(out, "fs")].to_vec())
+    rows6.push(["Nyquist frequency fs / 2 (Hz)", er_display(out, "fNyquist")].to_vec())
+    rows6.push(["Nyquist zone", er_display(out, "nyquistZone")].to_vec())
+    rows6.push(["Aliased frequency f_alias (Hz)", er_display(out, "fAlias")].to_vec())
+    rows6.push(["Aliased phase (deg)", er_display(out, "aliasPhaseDeg")].to_vec())
+    rows6.push(["Spectral inversion (phase flipped)", if er_truth(value_at(out, "inverted")) { "Yes" } else { "No" }].to_vec())
+    rows6.push(["Normalized omega0 = 2*pi*f0/fs (rad/sample)", er_display(out, "omegaNorm")].to_vec())
+    rows6.push(["Folded omega_alias (rad/sample)", er_display(out, "omegaAlias")].to_vec())
+    rows6.push(["Sample period Ts (s)", er_display(out, "ts")].to_vec())
+    page.view.push(eng_data_table("Sampling and aliasing summary", ["Metric", "Value"].to_vec(), rows6))
+    let rows7 = Vec.new<Vec<str>>()
+    for r in value_list(out, "sampleRows") {
+        rows7.push([er_display(r, "n"), er_display(r, "t"), er_display(r, "value")].to_vec())
+    }
+    page.view.push(eng_data_table("Discrete samples x[n] = x(n*Ts)", ["n", "t (s)", "x[n]"].to_vec(), rows7))
+    return "${er_raw(out, "status")}: f_alias = ${er_display(out, "fAlias")} Hz (phase ${er_display(out, "aliasPhaseDeg")} deg)."
+}
+
+fn er_show_fir(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_signal_model("firDesign", fields)?)
+    let summary_rows = Vec.new<Vec<str>>()
+    summary_rows.push(["Filter type", er_display(out, "type")].to_vec())
+    summary_rows.push(["Window function", er_cell(value_at(value_at(out, "windowSpec"), "label"))].to_vec())
+    summary_rows.push(["Tap count N / Order M", "${er_raw(out, "taps")} / ${er_raw(out, "order")}"].to_vec())
+    summary_rows.push(["Group delay (samples / s)", "${er_display(out, "groupDelaySamples")} / ${er_display(out, "groupDelaySeconds")}"].to_vec())
+    summary_rows.push(["Sample rate fs / Nyquist (Hz)", "${er_display(out, "fs")} / ${er_display(out, "nyquist")}"].to_vec())
+    summary_rows.push(["Cutoff fc (Hz)", er_display(out, "fc")].to_vec())
+    summary_rows.push(["DC gain |H(0)| (linear / dB)", "${er_display(out, "dcGain")} / ${er_display(out, "dcGainDb")} dB"].to_vec())
+    summary_rows.push(["Nyquist gain |H(fs/2)| (linear / dB)", "${er_display(out, "nyquistGain")} / ${er_display(out, "nyquistGainDb")} dB"].to_vec())
+    summary_rows.push(["Gain at fc (dB)", er_display(out, "fcGainDb")].to_vec())
+    summary_rows.push(["Noise gain sum(h[n]^2)", er_display(out, "energySum")].to_vec())
+    summary_rows.push(["Window theoretical stopband attenuation (dB)", er_cell(value_at(value_at(out, "windowSpec"), "stopbandAttenDb"))].to_vec())
+    if !value_at(out, "fc2").is_null() {
+        er_insert(mut summary_rows, 6, ["Upper cutoff fc2 (Hz)", er_display(out, "fc2")].to_vec())
+        er_insert(mut summary_rows, 10, ["Gain at fc2 (dB)", er_display(out, "fc2GainDb")].to_vec())
+    }
+    er_add_plot(mut page, "FIR magnitude response |H(f)| (dB, floored at -100 dB)", value_at(out, "magnitudeDbPoints").encode(),
+        [attr("xLabel", "Frequency (Hz)"), attr("yLabel", "Magnitude (dB)"), flag("zeroLines", true)].to_vec())
+    er_add_plot(mut page, "FIR linear magnitude |H(f)|", value_at(out, "magnitudePoints").encode(),
+        [attr("xLabel", "Frequency (Hz)"), attr("yLabel", "|H(f)|")].to_vec())
+    er_add_plot(mut page, "Windowed impulse response h[n]", value_at(out, "impulsePoints").encode(),
+        [attr("xLabel", "Sample index n"), attr("yLabel", "h[n]"), flag("bars", true)].to_vec())
+    page.view.push(eng_data_table("FIR filter summary", ["Metric", "Value"].to_vec(), summary_rows.clone()))
+    let rows4 = Vec.new<Vec<str>>()
+    let items5 = value_list(out, "coefficients")
+    let ideal = value_at(out, "ideal")
+    let weights = value_at(out, "windowWeights")
+    for i in 0..items5.len() {
+        let h = items5[i].clone()
+        rows4.push(["$i", er_cell(er_at(ideal, i)), er_cell(er_at(weights, i)), er_cell(h)].to_vec())
+    }
+    page.view.push(eng_data_table("FIR impulse response coefficients", ["n", "Ideal hd[n]", "Window w[n]", "Coefficient h[n]"].to_vec(), rows4))
+    return "${er_raw(out, "taps")}-tap ${er_words(value_at(value_at(out, "windowSpec"), "label"))} ${er_raw(out, "type")} FIR filter designed (fc = ${er_display(out, "fc")} Hz)."
+}
+
+fn er_show_unitconv(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_utility_model("convertUnit", fields)?)
+    page.view.push(eng_p("${er_display(out, "inputValue")} ${er_raw(out, "fromUnit")} = ${er_display(out, "result")} ${er_raw(out, "toUnit")}"))
+    let rows1 = Vec.new<Vec<str>>()
+    for c in value_list(out, "allConversions") {
+        rows1.push([er_display(c, "unit"), er_display(c, "name"), if value_at(c, "value").is_null() { "Undefined (requires positive power)" } else { er_display(c, "value") }].to_vec())
+    }
+    page.view.push(eng_data_table("${er_raw(out, "categoryLabel")} equivalents", ["Unit", "Name", "Value"].to_vec(), rows1))
+    return "${er_display(out, "inputValue")} ${er_raw(out, "fromUnit")} = ${er_display(out, "result")} ${er_raw(out, "toUnit")}."
+}
+
+fn er_show_constants(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_utility_model("searchConstants", fields)?)
+    if !(!list_items(value_at(out, "items")).is_empty()) {
+        page.view.push(eng_p("No CODATA 2022 constants matched your search."))
+        return "0 of ${er_raw(out, "totalCount")} constants matched."
+    }
+    let rows1 = Vec.new<Vec<str>>()
+    for c in value_list(out, "items") {
+        rows1.push([er_display(c, "symbol"), er_display(c, "name"), er_display(c, "value"), er_display(c, "unit"), er_display(c, "category"), er_display(c, "note")].to_vec())
+    }
+    page.view.push(eng_data_table("CODATA 2022 physical constants (${er_raw(out, "matchCount")} of ${er_raw(out, "totalCount")})", ["Symbol", "Name", "Value", "Unit", "Category", "Note"].to_vec(), rows1))
+    return "Showing ${er_raw(out, "matchCount")} of ${er_raw(out, "totalCount")} CODATA 2022 constants."
+}
+
+fn er_show_resistor(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    let out = er_parse(er_utility_model(if read_text(fields, "direction") == "encode" { "encodeResistor" } else { "decodeResistor" }, fields)?)
+    let summary_rows = Vec.new<Vec<str>>()
+    summary_rows.push(["Band count", "${er_raw(out, "bands")}-band"].to_vec())
+    summary_rows.push(["Nominal resistance", "${er_raw(out, "formattedResistance")} (${if value_at(out, "resistanceOhms").is_null() { er_display(out, "encodedOhms") } else { er_display(out, "resistanceOhms") }} Ohm)"].to_vec())
+    summary_rows.push(["Tolerance", "+/- ${er_raw(out, "tolerancePct")}%"].to_vec())
+    if er_raw(out, "direction") == "decode" {
+        summary_rows.push(["Tolerance range (Ohm)", "${er_display(out, "minOhms")} to ${er_display(out, "maxOhms")}"].to_vec())
+    }
+    else {
+        summary_rows.push(["Requested resistance (Ohm)", er_display(out, "exactInputOhms")].to_vec())
+        summary_rows.push(["Rounding error (%)", er_display(out, "quantizationErrorPct")].to_vec())
+    }
+    if !value_at(out, "tempcoPpm").is_null() {
+        summary_rows.push(["Temperature coefficient (TCR)", "${er_raw(out, "tempcoPpm")} ppm/K"].to_vec())
+    }
+    let band_wrapper = eng_resistor_bands(er_parse(er_object([er_field("bands", value_at(out, "bandEntries").encode())].to_vec())))
+    page.view.push(eng_data_table("Resistor summary", ["Metric", "Value"].to_vec(), summary_rows.clone()))
+    page.view.push(band_wrapper.clone())
+    return "${er_raw(out, "formattedResistance")} +/- ${er_raw(out, "tolerancePct")}%${if !value_at(out, "tempcoPpm").is_null() { ", ${er_raw(out, "tempcoPpm")} ppm/K" } else { "" }}."
+}
+
+fn er_show_eseries(fields: std.json.Value, mut page: ErPage) -> str fails { ExportProblem } {
+    if er_raw(fields, "mode") == "divider" {
+        let out = er_parse(er_utility_model("dividerPairs", fields)?)
+        let rows1 = Vec.new<Vec<str>>()
+        for p in value_list(out, "pairs") {
+            rows1.push([er_display(p, "formattedR1"), er_display(p, "formattedR2"), er_display(p, "vout"), er_display(p, "errorV"), er_display(p, "errorPct"), er_display(p, "currentMa"), er_display(p, "powerMw")].to_vec())
+        }
+        page.view.push(eng_data_table("Top ${list_items(value_at(out, "pairs")).len()} ${er_raw(out, "series")} voltage divider pairs (Vin = ${er_display(out, "vin")} V, target = ${er_display(out, "targetVout")} V)", ["Top R1", "Bottom R2", "Vout (V)", "Error (V)", "Error (%)", "Current (mA)", "Power (mW)"].to_vec(), rows1))
+        let best = er_at(value_at(out, "pairs"), 0)
+        return "Best ${er_raw(out, "series")} pair: R1 = ${er_raw(best, "formattedR1")}, R2 = ${er_raw(best, "formattedR2")} -> Vout = ${er_display(best, "vout")} V (${er_display(best, "errorPct")}%)."
+    }
+    let out = er_parse(er_utility_model("nearestEValue", fields)?)
+    let rows3 = Vec.new<Vec<str>>()
+    rows3.push(["Series", er_display(out, "series")].to_vec())
+    rows3.push(["Target resistance (Ohm)", er_display(out, "target")].to_vec())
+    rows3.push(["Nearest standard value", "${er_raw(out, "formattedNearest")} (${er_display(out, "nearest")} Ohm)"].to_vec())
+    rows3.push(["Signed error (Ohm)", er_display(out, "errorOhms")].to_vec())
+    rows3.push(["Relative error (%)", er_display(out, "errorPct")].to_vec())
+    rows3.push(["Lower standard neighbor (Ohm)", if value_at(out, "lowerNeighbor").is_null() { "N/A" } else { er_display(out, "lowerNeighbor") }].to_vec())
+    rows3.push(["Upper standard neighbor (Ohm)", if value_at(out, "upperNeighbor").is_null() { "N/A" } else { er_display(out, "upperNeighbor") }].to_vec())
+    page.view.push(eng_data_table("Nearest ${er_raw(out, "series")} standard value", ["Metric", "Value"].to_vec(), rows3))
+    return "Nearest ${er_raw(out, "series")} value: ${er_raw(out, "formattedNearest")} (${er_display(out, "errorPct")}% error)."
+}

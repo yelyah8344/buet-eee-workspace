@@ -1,0 +1,13 @@
+namespace planner
+
+fn alib_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "missing" => "This PDF is no longer in the library.",
+        "unavailable" => "This saved PDF is unavailable on this device.",
+        _ => ""
+    }
+}
+
+fn alib_page(root: std.json.Value) -> str {
+    quoted(alib_message(root))
+}

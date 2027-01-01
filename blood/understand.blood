@@ -432,7 +432,7 @@ fn term_question(words: str, ctx: std.json.Value) -> Option<std.json.Value> fail
 
     let saved = value_at(ctx, "classDates")
     let today = today_of(ctx)
-    if saved.is_null() { return .Some(reply_with("No class dates are saved. Set them on the Routine page or type: classes start on 2 January and end on 30 April.")) }
+    if saved.is_null() { return .Some(reply_with("No class dates are saved. Set them in Routine under Term dates or type: classes start on 2 January and end on 30 April.")) }
     let (break_start, break_end) = (read_text(saved, "breakStart"), read_text(saved, "breakEnd"))
     if pause || resume {
         if break_start.is_empty() || break_end.is_empty() { return .Some(reply_with("No break is saved for this term.")) }
@@ -767,7 +767,7 @@ fn read_clause(words: str, ctx: std.json.Value, quoted: str, supplied: std.json.
         if if deletes { noun || !class_noun } else { noun && !class_noun } {
             return if trouble.is_empty() { delete_record(line, quoted, slot, course, dates, ctx) } else { ask_for(trouble) }
         }
-        if deletes && dates.is_empty() { return refuse("To cancel one class, say its day, for example: cancel EEE 205 class tomorrow. To remove a weekly class, use the Routine page.") }
+        if deletes && dates.is_empty() { return refuse("To cancel one class, say its day, for example: cancel EEE 205 class tomorrow. To remove a weekly class, open the Routine page, press the class and choose Delete.") }
         cancels = true
     }
     let looks_like_edit = edits || score.found || !times.is_empty() || moves || cancels || (work && !dates.is_empty() && !question) ||

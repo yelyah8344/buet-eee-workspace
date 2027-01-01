@@ -1,0 +1,189 @@
+namespace planner
+
+// Command palette (Ctrl+K): dialog structure, search results list, status text, and catalog item labels.
+
+fn cp_dialog() -> str {
+    let head = boxed("div", "cmd-palette-head", [
+        tree("h2", [attr("id", "cmd-palette-title"), attr("class", "cmd-palette-heading")].to_vec(), [quoted("Quick jump")].to_vec()),
+        tree("button", [attr("type", "button"), attr("id", "cmd-palette-close"), attr("class", "planner-button")].to_vec(), [quoted("Close")].to_vec()),
+    ].to_vec())
+    let input = tree("input", [
+        attr("id", "cmd-palette-input"),
+        attr("type", "search"),
+        attr("maxlength", "200"),
+        attr("autocomplete", "off"),
+        attr("spellcheck", "false"),
+        attr("placeholder", "Type a view, tool, course code, note, or deck"),
+        attr("role", "combobox"),
+        attr("aria-autocomplete", "list"),
+        attr("aria-expanded", "true"),
+        attr("aria-controls", "cmd-palette-results"),
+    ].to_vec(), none_yet())
+    let label = boxed("label", "cmd-palette-search-label", [
+        tree("span", none_yet(), [quoted("Search views, tools, courses, notes, and flashcard decks")].to_vec()),
+        input,
+    ].to_vec())
+    let status = tree("p", [attr("id", "cmd-palette-status"), attr("class", "cgpa-hint"), attr("role", "status")].to_vec(), none_yet())
+    let list = tree("ul", [
+        attr("id", "cmd-palette-results"),
+        attr("class", "cmd-palette-results"),
+        attr("role", "listbox"),
+        attr("aria-label", "Search results"),
+    ].to_vec(), none_yet())
+    trees([head, label, status, list].to_vec())
+}
+
+fn cp_badge(category: str) -> str {
+    match category {
+        "view" => "View",
+        "engineering" => "Engineering Tool",
+        "course" => "Course",
+        "notebook" => "Notes",
+        "deck" => "Flashcard Deck",
+        _ => ""
+    }
+}
+
+fn cp_meta() -> str {
+    let cats = ["\"view\"", "\"engineering\"", "\"course\"", "\"notebook\"", "\"deck\""].to_vec()
+    let labels = [
+        attr("view", "View"),
+        attr("engineering", "Engineering Tool"),
+        attr("course", "Course"),
+        attr("notebook", "Notes"),
+        attr("deck", "Flashcard Deck"),
+    ].to_vec()
+    let fields = [
+        "\"categories\":[${std.text.join(cats, ",")}]",
+        "\"categoryLabels\":\u{7b}${std.text.join(labels, ",")}\u{7d}",
+        attr("searchLabel", "Search views, tools, courses, notes, and flashcard decks"),
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cp_status_text(count: u64) -> str {
+    if count == 0 { "No matching views, tools, courses, or items." }
+    else { "$count ${if count == 1 { "result" } else { "results" }} (Enter to jump, Up/Down to move)" }
+}
+
+fn cp_results(root: std.json.Value) -> str {
+    let items = value_list(root, "items")
+    let active = amount_at(root, "activeIndex").to_i64()
+    let rows = none_yet()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let selected = i.to_i64() == active
+        let copy = boxed("div", "cmd-palette-copy", [
+            worded("span", "cmd-palette-title", read_text(item, "title")),
+            worded("span", "cmd-palette-sub", read_text(item, "subtitle")),
+        ].to_vec())
+        let badge = worded("span", "cmd-palette-badge", read_text(item, "badge"))
+        rows.push(tree("li", [
+            attr("id", "cmd-palette-opt-$i"),
+            attr("class", "cmd-palette-item"),
+            attr("role", "option"),
+            attr("aria-selected", "$selected"),
+            does("click", ["pick", "$i"].to_vec()),
+        ].to_vec(), [copy, badge].to_vec()))
+    }
+    let active_id = if active >= 0 && active < items.len().to_i64() { "cmd-palette-opt-$active" } else { "" }
+    let fields = [
+        attr("status", cp_status_text(items.len())),
+        attr("activeId", active_id),
+        "\"rows\":${trees(rows)}",
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cp_step(root: std.json.Value) -> str {
+    let count = amount_at(root, "count").to_i64()
+    let current = amount_at(root, "activeIndex").to_i64()
+    let key = read_text(root, "key")
+    if count <= 0 { return "-1" }
+    let next = if key == "ArrowDown" { (current + 1) % count }
+        else if key == "ArrowUp" { (current - 1 + count) % count }
+        else { current }
+    "$next"
+}
+
+fn cp_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "badOptions" => "Search options must be an object.",
+        "badResult" => "Choose a valid search result to open.",
+        "badQuery" => "Initial query must be text.",
+        _ => ""
+    }
+}
+
+fn cp_describe_item(item: std.json.Value) -> str {
+    let kind = read_text(item, "category")
+    let badge = cp_badge(kind)
+    let id = read_text(item, "id")
+    let title = read_text(item, "title")
+    let sem = read_text(item, "sem")
+    let sem_lbl = read_text(item, "semLabel")
+    let course = read_text(item, "course")
+    let (final_title, subtitle, keywords) = match kind {
+        "view" => (title.clone(), read_text(item, "subtitle"), read_text(item, "keywords")),
+        "engineering" => (title.clone(), read_text(item, "subtitle"), "$id $title ${read_text(item, "subtitle")} engineering tool ${read_text(item, "keywords")}"),
+        "course" => {
+            let term = if !sem_lbl.is_empty() { sem_lbl.clone() } else { sem.clone() }
+            let kind_word = if true_flag(item, "theory") { "Theory" } else { "Sessional" }
+            let active_word = if true_flag(item, "active") { " (Active term)" } else { "" }
+            let name = read_text(item, "name")
+            let t = "$id - ${if name.is_empty() { id.clone() } else { name.clone() }}"
+            let s = "$term$active_word \u{00b7} $kind_word"
+            let k = cp_words([sem.clone(), term, id.clone(), id.replace(" ", ""), name, kind_word].to_vec())
+            (t, s, k)
+        },
+        "notebook" => {
+            let t = if title.is_empty() { "Untitled page" } else { title.clone() }
+            let s = dotted([if course.is_empty() { "General" } else { course.clone() }, sem_lbl.clone()].to_vec())
+            let k = cp_words([title, course.clone(), sem.clone(), sem_lbl, read_text(item, "snippet")].to_vec())
+            (t, s, k)
+        },
+        "deck" => {
+            let s = dotted([course.clone(), sem_lbl.clone()].to_vec())
+            let k = cp_words([title.clone(), course.clone(), sem.clone(), sem_lbl].to_vec())
+            (title, s, k)
+        },
+        _ => (title, read_text(item, "subtitle"), read_text(item, "keywords"))
+    }
+    let fields = [
+        attr("uid", read_text(item, "uid")),
+        attr("category", kind),
+        attr("badge", badge),
+        attr("id", id),
+        attr("sem", sem),
+        attr("course", course),
+        attr("code", read_text(item, "code")),
+        attr("title", final_title),
+        attr("subtitle", subtitle),
+        attr("keywords", keywords),
+    ].to_vec()
+    "\u{7b}${std.text.join(fields, ",")}\u{7d}"
+}
+
+fn cp_words(parts: Vec<str>) -> str {
+    let kept = Vec.new<str>()
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    std.text.join(kept, " ")
+}
+
+fn cp_items(root: std.json.Value) -> str {
+    let out = none_yet()
+    for item in value_list(root, "items") { out.push(cp_describe_item(item)) }
+    trees(out)
+}
+
+fn cp_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "dialog" => cp_dialog(),
+        "meta" => cp_meta(),
+        "results" => cp_results(root),
+        "step" => cp_step(root),
+        "describe" => cp_describe_item(value_at(root, "item")),
+        "items" => cp_items(root),
+        _ => quoted(cp_message(root))
+    }
+}

@@ -55,9 +55,20 @@ test("lab sheet index ignores invalid rows and files outside the expected term a
 });
 
 test("a course opened from Academics is still the chosen one after signing in", async () => {
+  const make = (localName = "div") => {
+    const attrs = {};
+    return { localName, attrs, hidden: true, dataset: {}, childNodes: [],
+      closest: () => true, focus() {}, addEventListener() {},
+      append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
+      remove() { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) this.parentNode.childNodes.splice(i, 1); },
+      get lastChild() { return this.childNodes.at(-1); },
+      setAttribute(k, v) { attrs[k] = v; }, removeAttribute(k) { delete attrs[k]; },
+      replaceWith(next) { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) { next.parentNode = this.parentNode; this.parentNode.childNodes[i] = next; } },
+      replaceChildren(...kids) { this.childNodes = []; this.append(...kids); } };
+  };
   const elements = new Map();
   const get = id => {
-    if (!elements.has(id)) elements.set(id, { hidden: true, closest: () => true, focus() {}, append() {}, replaceChildren() {} });
+    if (!elements.has(id)) elements.set(id, make());
     return elements.get(id);
   };
   let signedIn = false;
@@ -68,6 +79,8 @@ test("a course opened from Academics is still the chosen one after signing in", 
     PlannerAccount: { fetchLabSheets: async () => signedIn ? entries : null },
   } });
   window.document.getElementById = get;
+  window.document.createElement = make;
+  window.document.createTextNode = data => ({ nodeType: 3, data });
   for (const code of ["EEE 206", "EEE 306", "EEE 310", "EEE 312"]) assert.equal(window.LabSheets.has(code), true);
   assert.equal(window.LabSheets.has("CE 106"), false);
 
@@ -84,9 +97,20 @@ test("a course opened from Academics is still the chosen one after signing in", 
 });
 
 test("a term without sheets stays chosen, and an older term's choice does not replace it", async () => {
+  const make = (localName = "div") => {
+    const attrs = {};
+    return { localName, attrs, hidden: true, dataset: {}, childNodes: [],
+      closest: () => true, focus() {}, addEventListener() {},
+      append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
+      remove() { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) this.parentNode.childNodes.splice(i, 1); },
+      get lastChild() { return this.childNodes.at(-1); },
+      setAttribute(k, v) { attrs[k] = v; }, removeAttribute(k) { delete attrs[k]; },
+      replaceWith(next) { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) { next.parentNode = this.parentNode; this.parentNode.childNodes[i] = next; } },
+      replaceChildren(...kids) { this.childNodes = []; this.append(...kids); } };
+  };
   const elements = new Map();
   const get = id => {
-    if (!elements.has(id)) elements.set(id, { hidden: true, dataset: {}, closest: () => true, focus() {}, append() {}, replaceChildren() {}, addEventListener() {} });
+    if (!elements.has(id)) elements.set(id, make());
     return elements.get(id);
   };
   let active = "L3T1";
@@ -99,6 +123,8 @@ test("a term without sheets stays chosen, and an older term's choice does not re
       PlannerAccount: { fetchLabSheets: async () => entries },
     } });
   window.document.getElementById = get;
+  window.document.createElement = make;
+  window.document.createTextNode = data => ({ nodeType: 3, data });
   await window.LabSheets.focus();
   assert.deepEqual([get("lab-sheets-term").value, get("lab-sheets-open").disabled], ["L-3 T-1", true]);
   assert.match(get("lab-sheets-status").textContent, /no lab sheets for L-3 T-1 yet/);
@@ -113,7 +139,17 @@ test("a term without sheets stays chosen, and an older term's choice does not re
 test("the desktop lab picker reads through the account and aborts a PDF request on sign-out", async () => {
   const calls = [];
   const opened = [];
-  const make = () => ({ hidden: true, closest: () => true, focus() {}, append() {}, replaceChildren() {} });
+  const make = (localName = "div") => {
+    const attrs = {};
+    return { localName, attrs, hidden: true, dataset: {}, childNodes: [],
+      closest: () => true, focus() {}, addEventListener() {},
+      append(...kids) { for (const k of kids) { k.parentNode = this; this.childNodes.push(k); } },
+      remove() { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) this.parentNode.childNodes.splice(i, 1); },
+      get lastChild() { return this.childNodes.at(-1); },
+      setAttribute(k, v) { attrs[k] = v; }, removeAttribute(k) { delete attrs[k]; },
+      replaceWith(next) { const i = this.parentNode?.childNodes.indexOf(this) ?? -1; if (i >= 0) { next.parentNode = this.parentNode; this.parentNode.childNodes[i] = next; } },
+      replaceChildren(...kids) { this.childNodes = []; this.append(...kids); } };
+  };
   const elements = new Map();
   const get = id => {
     if (!elements.has(id)) elements.set(id, make());
@@ -135,6 +171,8 @@ test("the desktop lab picker reads through the account and aborts a PDF request 
     PlannerHandbookReader: { async open(request) { opened.push(request); } },
   } });
   window.document.getElementById = get;
+  window.document.createElement = make;
+  window.document.createTextNode = data => ({ nodeType: 3, data });
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const sessionChanged = () => window.document.dispatchEvent({ type: "planner:account-session" });
   await window.LabSheets.focus();

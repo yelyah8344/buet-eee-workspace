@@ -1,0 +1,48 @@
+namespace planner
+
+// Dashboard chrome not in dashboard.blood: term box, move handle, notes labels and PDF reopen error.
+
+fn dshe_message(root: std.json.Value) -> str {
+    match read_text(root, "key") {
+        "fileOpenFailed" => "Could not reopen this PDF. Open it again from Study or Academics.",
+        _ => ""
+    }
+}
+
+fn dshe_term_box() -> str {
+    let head = boxed("div", "dashboard-card-head", [
+        tree("h3", [attr("id", "dashboard-term-heading")].to_vec(), [quoted("Term calendar")].to_vec()),
+        worded("span", "dashboard-tag", "Tentative"),
+        press("planner-button", "All dates", ["allDates"].to_vec())
+    ].to_vec())
+    let rows = tree("ul", [attr("id", "dashboard-term")].to_vec(), none_yet())
+    tree("section", [
+        attr("class", "card"),
+        attr("data-box", "term"),
+        flag("hidden", true),
+        attr("aria-labelledby", "dashboard-term-heading")
+    ].to_vec(), [head, rows].to_vec())
+}
+
+fn dshe_move_handle(root: std.json.Value) -> str {
+    let heading = read_text(root, "heading")
+    tree("button", [
+        attr("type", "button"),
+        attr("class", "dashboard-move"),
+        attr("aria-label", "Move $heading. Drag it onto another box, or use the arrow keys."),
+        attr("title", "Drag onto another box to swap them")
+    ].to_vec(), [quoted("⠿")].to_vec())
+}
+
+fn dshe_notes_labels() -> str {
+    "\u{7b}${attr("heading", "Recent notes pages")},${attr("cardTitle", "Notes")},${attr("addLabel", "Notes page")}\u{7d}"
+}
+
+fn dshe_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "termBox" => dshe_term_box(),
+        "moveHandle" => dshe_move_handle(root),
+        "notesLabels" => dshe_notes_labels(),
+        _ => quoted(dshe_message(root))
+    }
+}

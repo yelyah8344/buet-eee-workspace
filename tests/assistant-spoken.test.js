@@ -266,24 +266,97 @@ test("a saved date can be found and deleted by subject", () => {
 function ui() {
   const chat = student();
   const elements = new Map(), events = {}, writes = [];
-  const node = tag => ({
-    tag, children: [], handlers: {}, classList: {toggle() {}},
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    addEventListener(type, fn) { this.handlers[type] = fn; },
-    click() { this.handlers.click(); },
+  const node = (tag = "div") => {
+    let _text = "";
+    const el = {
+      tag, localName: tag.toLowerCase(), tagName: tag.toUpperCase(), parentNode: null,
+      children: [], handlers: {}, classList: {toggle() {}}, className: "",
+      get lastChild() { return this.children[this.children.length - 1] ?? null; },
+      get textContent() {
+        if (!this.children.length) return _text;
+        return (_text ? [_text] : []).concat(this.children.map(c => typeof c === "string" ? c : c.nodeType === 3 ? c.data : c.textContent)).join("");
+      },
+      set textContent(val) { _text = String(val ?? ""); this.children = []; },
+      setAttribute(k, v) {
+        const s = String(v);
+        if (k === "class") this.className = s;
+        else if (k === "disabled") this.disabled = true;
+        else if (k === "hidden") this.hidden = true;
+        else this[k] = s;
+      },
+      removeAttribute(k) {
+        if (k === "class") this.className = "";
+        else if (k === "disabled") this.disabled = false;
+        else if (k === "hidden") this.hidden = false;
+        else delete this[k];
+      },
+      append(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.push(...items);
+      },
+      prepend(...items) {
+        for (const item of items) if (item && typeof item === "object") item.parentNode = this;
+        this.children.unshift(...items);
+      },
+      replaceChildren(...items) { _text = ""; this.children = []; this.append(...items); },
+      replaceWith(next) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx < 0) return;
+        if (next && typeof next === "object") next.parentNode = this.parentNode;
+        this.parentNode.children[idx] = next;
+        this.parentNode = null;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) { this.handlers[type] = fn; (this._listeners ||= {})[type] ||= []; this._listeners[type].push(fn); },
+      emit(type, ev = {}) {
+        const path = [];
+        for (let cur = this; cur; cur = cur.parentNode) path.push(cur);
+        const base = { type, target: this, preventDefault() {}, composedPath: () => path, ...ev };
+        for (const cur of path) {
+          const event = { ...base, currentTarget: cur };
+          for (const fn of cur._listeners?.[event.type] || []) fn(event);
+        }
+      },
+      click() { this.emit("click", { preventDefault() {} }); },
+    };
+    return el;
+  };
+  const makeText = text => ({
+    nodeType: 3, data: String(text), parentNode: null,
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx < 0) return;
+      if (next && typeof next === "object") next.parentNode = this.parentNode;
+      this.parentNode.children[idx] = next;
+      this.parentNode = null;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
   });
   const document = {
-    createElement: node, addEventListener(type, fn) { events[type] = fn; },
+    createElement: node, createTextNode: makeText, addEventListener(type, fn) { events[type] = fn; },
     getElementById(id) { if (!elements.has(id)) elements.set(id, node()); return elements.get(id); },
   };
   const get = id => document.getElementById("assistant-" + id);
   const window = {PlannerBlood: chat.window.PlannerBlood, PlannerTools: chat.window.PlannerTools, TermCalendar: chat.window.TermCalendar, AssistantNLU: chat.window.AssistantNLU};
-  vm.runInNewContext(readFileSync(join(ROOT, "scripts", "assistant.js"), "utf8"), {document, window});
+  const ctx = {document, window};
+  vm.runInNewContext(readFileSync(join(ROOT, "scripts", "planner-view.js"), "utf8"), ctx);
+  vm.runInNewContext(readFileSync(join(ROOT, "scripts", "assistant.js"), "utf8"), ctx);
   const refresh = () => events["planner:assistant-data"]({detail: {snapshot: chat.snapshot,
     apply(sem, actions) { writes.push(plain(actions)); return chat.apply(sem, actions); }}});
   refresh();
-  const all = el => typeof el === "string" ? [] : [el, ...el.children.flatMap(all)];
+  const all = el => (!el || typeof el === "string" || el.nodeType === 3) ? [] : [el, ...el.children.flatMap(all)];
   const transcript = () => all(get("transcript"));
   return {get, writes, chat, transcript,
     buttons: () => transcript().filter(el => el.className === "planner-button"),

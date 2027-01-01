@@ -9,16 +9,14 @@
   // earned credits nor GPA; I, X, S, U, W carry no grade point.
   const math = window.PlannerBlood;
   const letters = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "D", "F"];
-  const POINTS = Object.fromEntries(letters.map((grade, i) => [grade, math.grade_points(i)]));
-  const NO_POINT = { I: "Incomplete", X: "Continuation", S: "Satisfactory", U: "Unsatisfactory", W: "Withdrawal" };
-  const GRADES = [...Object.keys(POINTS), ...Object.keys(NO_POINT)];
+  const POINTS = Object.fromEntries(letters.map((grade, i) => [grade, math.display_gpa(math.grade_points(i))]));
+  const GRADES = [...letters, "I", "X", "S", "U", "W"];
   const MIN_CGPA = math.graduation_minimum(); // to graduate, 2023 EEE curriculum 13.5
 
   const text = value => typeof value === "string" && value.trim() !== "";
   const catalog = () => window.BUET_CATALOG?.SEMESTERS || {};
   const order = () => window.BUET_CATALOG?.SEM_ORDER || [];
   const validTarget = value => typeof value === "number" && !!math.valid_target(value);
-  const fmt = x => x === null ? "–" : math.display_gpa(x).toFixed(2);
 
   // 2023 curriculum term tables: theory 3.0, sessional 1.5, thesis (EEE 400) 3.0 per term.
   function credits(course) {
@@ -39,7 +37,7 @@
       return true;
     } catch {
       const status = document.getElementById("status");
-      if (status) status.textContent = "Could not save results.";
+      if (status) status.textContent = ask("cgWords", { key: "save" });
       return false;
     }
   }
@@ -178,7 +176,7 @@
 
   async function ocrImage(file) {
     const invoke = window.__TAURI__?.core?.invoke;
-    if (!invoke) throw new Error("Reading screenshots isn't available here. Copy the table text and paste that instead.");
+    if (!invoke) throw new Error(ask("cgWords", { key: "ocr" }));
     const dataUrl = await prepareImage(file);
     const parsed = JSON.parse(await invoke("ocr_routine_images", { items: [["sheet", dataUrl]] }));
     const first = Array.isArray(parsed) ? parsed[0] : parsed;
@@ -187,64 +185,40 @@
 
   /* ── Rendering (#view-results) ── */
 
-  function make(tag, props, ...kids) {
-    const node = document.createElement(tag);
-    Object.assign(node, props || {});
-    for (const kid of kids) if (kid !== null && kid !== undefined) node.append(kid);
-    return node;
+  const { ask, draw } = window.PlannerView;
+  const byId = id => document.getElementById("cgpa-" + id);
+  let shownTerm = null;
+
+  function resultCourses(sem) {
+    const courses = catalog()[sem].courses;
+    return ask("cgOrder", { sem, courses }).map(i => courses[i]);
   }
 
-  function countBox(num, label) {
-    return make("div", { className: "count-box" }, make("div", { className: "num", textContent: num }), make("div", { className: "lbl", textContent: label }));
+  function courseRows(sem) {
+    return catalog()[sem].courses.map(c => ({
+      code: c.code, name: c.name, credits: credits(c), grade: gradeOf(sem, c.code)
+    }));
   }
 
-  function planText(plan) {
-    if (!plan) return "Set a target CGPA to see the GPA you need next term.";
-    if (!plan.nextSem) return "All eight terms have grades. Final CGPA " + fmt(plan.cgpa) + ".";
-    const label = catalog()[plan.nextSem].label;
-    const base = (plan.cgpa === null ? "With no grades yet, " : "From CGPA " + fmt(plan.cgpa) + ", ") +
-      "reaching " + fmt(plan.target) + " needs GPA " + fmt(Math.max(plan.needed, 0)) + " in " + label + " (" + plan.nextCredits + " credits).";
-    if (plan.status === "out-of-reach") return base + " That is above 4.00, so not possible in one term. A perfect 4.00 would give CGPA " + fmt(plan.best) + ".";
-    if (plan.status === "any-pass") return base + " Passing every course (D or better) is enough.";
-    return base;
-  }
-
-  let shownTerm = null; // the term whose courses are listed; null follows the last graded one
-
-  // One bar per term, 0 to 4.00. The bars stay in the page so a changed GPA moves them.
-  function renderChart(selected, target) {
-    const chart = document.getElementById("cgpa-chart");
-    if (!chart) return;
-    if (!chart.children.length) {
-      chart.append(...order().map((sem, i) => {
-        const bar = make("button", { type: "button", id: "cgpa-tab-" + sem, className: "cgpa-bar" },
-          make("span", { className: "cgpa-bar-gpa" }), make("i"), make("span", null, ...catalog()[sem].label.split(" ").flatMap(part => [make("b", { textContent: part }), " "])));
-        bar.setAttribute("role", "tab");
-        bar.setAttribute("aria-controls", "cgpa-terms");
-        bar.addEventListener("click", () => showTerm(sem));
-        bar.addEventListener("keydown", event => {
-          const n = order().length;
-          const to = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[event.key];
-          if (to === undefined) return;
-          event.preventDefault();
-          showTerm(order()[to % n]);
-          document.getElementById("cgpa-tab-" + order()[to % n]).focus();
-        });
-        return bar;
-      }), make("div", { className: "cgpa-target-line", ariaHidden: "true" }, make("span")));
+  function run([action, sem, code], event) {
+    if (action === "term") showTerm(sem);
+    if (action === "key") {
+      const to = Object.hasOwn(sem, event.key) && sem[event.key];
+      if (!to) return;
+      event.preventDefault();
+      showTerm(to);
+      byId("tab-" + to).focus();
     }
-    order().forEach((sem, i) => {
-      const bar = chart.children[i], sum = termSummary(sem);
-      bar.style.setProperty("--v", (sum.gpa || 0) / 4);
-      bar.firstChild.textContent = sum.gpa === null ? "" : fmt(sum.gpa);
-      bar.setAttribute("aria-label", catalog()[sem].label + ", " + (sum.gpa === null ? "no grades" : "GPA " + fmt(sum.gpa)));
-      bar.setAttribute("aria-selected", String(sem === selected));
-      bar.tabIndex = sem === selected ? 0 : -1;
-    });
-    const line = chart.lastChild;
-    line.hidden = !target;
-    line.style.setProperty("--v", (target || 0) / 4);
-    line.firstChild.textContent = "Target " + fmt(target || 0);
+    if (action === "grade" && setGrade(sem, code, event.target.value)) {
+      shownTerm = sem;
+      render();
+      event.target.focus({ preventScroll: true });
+    }
+    if (action === "undo" && undoGrades && put({ ...state, grades: undoGrades })) {
+      undoGrades = null;
+      showImport("undo");
+      render();
+    }
   }
 
   function showTerm(sem) {
@@ -258,120 +232,60 @@
       { duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220, easing: "cubic-bezier(.16, 1, .3, 1)" });
   }
 
-  function renderPlan(p) {
-    const plan = document.getElementById("cgpa-plan");
-    if (!plan) return;
-    plan.textContent = planText(p);
-    plan.dataset.status = p?.status || "";
-  }
+  function render() { drawResults(state.target, false); }
 
-  // BIIS lists a term's courses by code. The first three terms follow it, to compare side by side.
-  const BIIS_ORDER = ["L1T1", "L1T2", "L2T1"];
-  function resultCourses(sem) {
-    const courses = [...catalog()[sem].courses];
-    return BIIS_ORDER.includes(sem) ? courses.sort((a, b) => a.code < b.code ? -1 : 1) : courses;
-  }
-
-  function renderTerm(sem) {
-    const term = catalog()[sem];
-    const sum = termSummary(sem);
-    const head = make("div", { className: "cgpa-term-head" },
-      make("h3", { className: "cgpa-term-name", textContent: term.label }),
-      make("span", { className: "cgpa-term-gpa", textContent: sum.gpa === null ? "No grades" : "GPA " + fmt(sum.gpa) }),
-      make("span", { className: "cgpa-term-meta", textContent: sum.graded + "/" + sum.courses + " graded · " + sum.earned + " cr earned" }));
-    const body = make("tbody");
-    for (const course of resultCourses(sem)) {
-      const select = make("select", { className: "cgpa-grade", ariaLabel: "Grade for " + course.code });
-      select.append(make("option", { value: "", textContent: "–" }));
-      for (const g of GRADES) select.append(make("option", { value: g, textContent: g in POINTS ? g + " (" + POINTS[g].toFixed(2) + ")" : g + " · " + NO_POINT[g] }));
-      select.value = gradeOf(sem, course.code);
-      select.addEventListener("change", () => {
-        if (!setGrade(sem, course.code, select.value)) return;
-        shownTerm = sem;
-        render();
-        document.querySelector('#cgpa-terms [data-course="' + course.code + '"]')?.focus({ preventScroll: true });
-      });
-      select.dataset.course = course.code;
-      const grade = gradeOf(sem, course.code);
-      const gp = grade in POINTS ? POINTS[grade].toFixed(2) : "–";
-      body.append(make("tr", grade === "F" ? { className: "is-fail" } : null,
-        make("td", { textContent: course.code }), make("td", { textContent: course.name }),
-        make("td", { className: "num", textContent: credits(course).toFixed(2) }),
-        make("td", null, select), make("td", { className: "num", textContent: gp })));
+  function drawResults(target, preview) {
+    if (!preview && !document.getElementById("view-results")?.classList?.contains("active")) return;
+    const page = math.ask("screen_tool", "cgResults", {
+      terms: order().map(sem => ({
+        sem, label: catalog()[sem].label,
+        courses: catalog()[sem].courses.map(({ code, theory, name }) => ({
+          code, theory: !!theory, name: preview ? undefined : name, grade: gradeOf(sem, code),
+        })),
+      })),
+      shown: shownTerm, target, preview, minimum: MIN_CGPA,
+      points: preview ? undefined : POINTS, grades: preview ? undefined : GRADES,
+    });
+    if (byId("plan")) {
+      byId("plan").textContent = page.plan;
+      byId("plan").dataset.status = page.status;
     }
-    const table = make("table", { className: "cgpa-table" },
-      make("thead", null, make("tr", null, ...["Course", "Title", "Credits", "Grade", "Point"].map(h => make("th", { textContent: h })))), body);
-    const panel = make("div", { className: "cgpa-term" }, head, make("div", { className: "cgpa-scroll" }, table));
-    if (sum.failed) panel.append(make("p", { className: "cgpa-note", textContent: "F is not counted in GPA or earned credits. A core course must be repeated (best grade B)." }));
-    return panel;
-  }
-
-  function render() {
-    const view = document.getElementById("view-results");
-    if (!view || !view.classList || !view.classList.contains("active")) return;
-    const all = overall();
-    const fact = document.getElementById("cgpa-headline");
-    if (fact) fact.textContent = all.cgpa === null ? "No grades yet." : "Your CGPA is " + fmt(all.cgpa) + ".";
-    const start = document.getElementById("cgpa-start");
-    if (start) start.hidden = all.terms > 0;
-    const counts = document.getElementById("cgpa-counts");
-    if (counts) {
-      counts.hidden = !all.terms;
-      counts.replaceChildren(countBox(String(all.earned), "Credits earned"),
-        countBox(String(all.terms), "Terms graded"), countBox(fmt(targetPlan()?.needed ?? null), "GPA needed next"));
+    if (byId("chart")) draw(byId("chart"), page.chart, run);
+    if (preview) return;
+    if (byId("headline")) byId("headline").textContent = page.headline;
+    if (byId("start")) byId("start").hidden = page.start;
+    if (byId("min-note")) byId("min-note").hidden = page.hideMinimum;
+    if (byId("counts")) {
+      byId("counts").hidden = page.hideCounts;
+      draw(byId("counts"), page.counts, run);
     }
-    renderPlan(targetPlan());
-    const below = document.getElementById("cgpa-min-note");
-    if (below) below.hidden = !(all.cgpa !== null && all.cgpa < MIN_CGPA);
-    const list = document.getElementById("cgpa-terms");
-    if (list) {
-      const sem = shownTerm || order()[Math.max(all.lastIndex, 0)];
-      renderChart(sem, state.target);
-      list.setAttribute("aria-labelledby", "cgpa-tab-" + sem);
-      list.replaceChildren(renderTerm(sem));
+    if (byId("terms")) {
+      byId("terms").setAttribute("aria-labelledby", page.label);
+      draw(byId("terms"), page.panel, run);
     }
   }
 
   let undoGrades = null;
-
-  function showImport(message, canUndo) {
-    const out = document.getElementById("cgpa-import-status");
+  function showImport(state, result, image, error) {
+    const out = byId("import-status");
     if (!out) return;
-    out.replaceChildren(message);
-    if (!canUndo) return;
-    const undo = make("button", { type: "button", className: "cgpa-undo", textContent: "Undo" });
-    undo.addEventListener("click", () => {
-      if (undoGrades && put({ ...state, grades: undoGrades })) { undoGrades = null; showImport("Import undone."); render(); }
-    });
-    out.append(" ", undo);
-  }
-
-  function missingText(sem) {
-    const left = catalog()[sem].courses.filter(c => !gradeOf(sem, c.code)).map(c => c.code);
-    return left.length ? " Still without a grade: " + left.join(", ") + "." : "";
-  }
-
-  function importMessage(result) {
-    if (!result.applied) return "No grades found. The sheet needs course numbers with letter grades, like \"EEE 101 ... 3.00 A+ 4.00\".";
-    return result.terms.map(t => {
-      const label = catalog()[t.sem].label;
-      return "Saved " + t.applied + " grade" + (t.applied === 1 ? "" : "s") + " to " + label + "." +
-        missingText(t.sem) +
-        (t.unmatched.length ? " Not in " + label + ": " + [...new Set(t.unmatched)].join(", ") + ". Enter those by hand." : "");
-    }).join(" ");
+    const terms = result?.terms.map(t => ({ ...t, label: catalog()[t.sem].label, rows: courseRows(t.sem) }));
+    draw(out, ask("cgImport", { state, result: result && { ...result, terms }, image, error }), run);
   }
 
   // One entry point for pasted or dropped text and images.
   let busy = false;
+  const busyClass = ask("cgWords", { key: "busy" });
+  const dragClass = ask("cgWords", { key: "drag" });
   async function importInput(source) {
     if (busy) return;
     busy = true;
     const zone = document.getElementById("cgpa-import-form");
-    zone?.classList?.add("is-busy");
+    zone?.classList?.add(busyClass);
     try {
       let raw = source;
       if (typeof source !== "string") {
-        showImport("Reading the screenshot…");
+        showImport("reading");
         raw = await ocrImage(source);
       }
       const before = state.grades;
@@ -380,12 +294,12 @@
         undoGrades = before;
         shownTerm = result.terms.at(-1).sem;
       }
-      showImport(importMessage(result) + (result.applied || typeof source === "string" ? "" : " Try a sharper screenshot, or copy the table text and paste that."), result.applied > 0);
+      showImport("result", result, typeof source !== "string");
     } catch (err) {
-      showImport(err.message || "Grade sheet import failed.");
+      showImport("error", null, false, err.message);
     } finally {
       busy = false;
-      zone?.classList?.remove("is-busy");
+      zone?.classList?.remove(busyClass);
       render();
     }
   }
@@ -407,11 +321,11 @@
       file.value = "";
       if (isImage(picked)) importInput(picked);
     });
-    zone.addEventListener("dragover", event => { event.preventDefault(); zone.classList.add("drag-over"); });
-    zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+    zone.addEventListener("dragover", event => { event.preventDefault(); zone.classList.add(dragClass); });
+    zone.addEventListener("dragleave", () => zone.classList.remove(dragClass));
     zone.addEventListener("drop", event => {
       event.preventDefault();
-      zone.classList.remove("drag-over");
+      zone.classList.remove(dragClass);
       const dt = event.dataTransfer;
       const img = [...(dt?.files || [])].find(isImage);
       if (img) return void importInput(img);
@@ -435,7 +349,7 @@
   function init() {
     const target = document.getElementById("cgpa-target");
     const form = document.getElementById("cgpa-target-form");
-    if (target && state.target !== null) target.value = state.target.toFixed(2);
+    if (target && state.target !== null) target.value = ask("cgWords", { key: "target", target: state.target });
     form?.addEventListener("submit", event => {
       event.preventDefault();
       // The input's min/max/step block bad values before submit; empty clears the target.
@@ -444,8 +358,7 @@
     // Show the plan while typing; Plan saves it.
     target?.addEventListener("input", () => {
       const value = target.validity.valid && target.value !== "" ? Number(target.value) : null;
-      renderPlan(targetPlan(value));
-      renderChart(shownTerm || order()[Math.max(overall().lastIndex, 0)], value);
+      drawResults(value, true);
     });
     document.getElementById("cgpa-start-import")?.addEventListener("click", () => {
       const zone = document.getElementById("cgpa-import-form");
@@ -454,7 +367,7 @@
     });
     initImport();
     document.addEventListener("planner:view", event => { if (event.detail === "results") render(); });
-    document.addEventListener("planner:backup-restored", render);
+    document.addEventListener("planner:backup-restored", () => render());
   }
 
   window.CGPA = {

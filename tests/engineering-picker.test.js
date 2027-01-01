@@ -57,12 +57,11 @@ test("matches each word across the tool and group labels, ignoring case and spac
 // Checked against the 2023 BUET EEE curriculum on 2026-12-24. Electives have no code in the catalog, so L-4 T-2 has no list.
 test("each term lists only tools its courses cover", () => {
   const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
-  const app = fs.readFileSync([path.join(ROOT, "scripts", "app.js"), path.join(ROOT, "app.js")].find(fs.existsSync), "utf8");
   const tools = [...html.matchAll(/<option value="(\w+)"[^>]* data-courses="([^"]+)"/g)].map(([, value, codes]) => ({ value, codes: codes.split(",") }));
-  const terms = app.slice(app.indexOf("SEMESTERS={"), app.indexOf("var SEM_ORDER")).split(/^(?=L\dT\d:)/m).slice(1);
-  const lists = Object.fromEntries(terms.map(term => {
-    const codes = [...term.matchAll(/code:"([^"]+)"/g)].map(match => match[1]);
-    return [term.slice(0, 4), tools.filter(tool => tool.codes.some(code => codes.includes(code))).map(tool => tool.value).join(" ")];
+  const terms = require("./harness").boot({ scripts: ["planner-view.js"] }).window.PlannerBlood.ask("screen_tool", "fixed", { name: "semesters" });
+  const lists = Object.fromEntries(Object.entries(terms).map(([id, { courses }]) => {
+    const codes = courses.map(course => course.code);
+    return [id, tools.filter(tool => tool.codes.some(code => codes.includes(code))).map(tool => tool.value).join(" ")];
   }));
   assert.deepEqual(lists, {
     L1T1: "circuitlab resistors math complex",

@@ -1,0 +1,46 @@
+namespace planner
+
+// Voice dictation mode, privacy disclosure note, and error wording.
+
+fn dic_setup(root: std.json.Value) -> str {
+    let desktop = true_flag(root, "desktop")
+    let has_rec = true_flag(root, "hasRecognition")
+    let brave = true_flag(root, "brave")
+    let edge = true_flag(root, "edge")
+    let win_edge = true_flag(root, "windowsEdge")
+    let mode = if desktop { "windows" } else if has_rec && !brave && !edge { "browser" } else { "" }
+    let note = if mode == "windows" {
+        "Opens Windows voice typing. Microsoft may process your voice online. Check the words before you press Ask."
+    } else if mode == "browser" {
+        "Your browser's maker may process your voice online. Check the words before you press Ask."
+    } else if win_edge {
+        "To speak instead of typing, click the box and press Windows key + H. Microsoft may process your voice online."
+    } else {
+        ""
+    }
+    "\u{7b}${attr("mode", mode)},${attr("note", note)}\u{7d}"
+}
+
+fn dic_error(root: std.json.Value) -> str {
+    let code = read_text(root, "code")
+    match code {
+        "service-not-allowed" | "network" | "language-not-supported" =>
+            "\u{7b}${attr("message", "Speech does not work in this browser right now. Your keyboard's own microphone may work.")},${flag("hide", true)}\u{7d}",
+        "not-allowed" =>
+            "\u{7b}${attr("message", "Allow the microphone for this site in your browser, then try again.")},${flag("hide", false)}\u{7d}",
+        "audio-capture" =>
+            "\u{7b}${attr("message", "No microphone was found.")},${flag("hide", false)}\u{7d}",
+        "no-speech" =>
+            "\u{7b}${attr("message", "I didn't hear anything. Try again.")},${flag("hide", false)}\u{7d}",
+        _ =>
+            "\u{7b}${attr("message", "Dictation stopped. Try again.")},${flag("hide", false)}\u{7d}"
+    }
+}
+
+fn dic_page(root: std.json.Value) -> str {
+    match read_text(root, "part") {
+        "setup" => dic_setup(root),
+        "error" => dic_error(root),
+        _ => "null"
+    }
+}

@@ -1,6 +1,7 @@
 /* Course flashcard decks, SM-2 daily review, topic mastery, and printable formula sheet. */
 (function () {
   "use strict";
+  const say = (key, data) => window.PlannerBlood.ask("screen_tool", "words", { key, ...data });
 
   const KEY = "bsd_revision_cards_v1";
   const MAX_NEW_LIMIT = 200;
@@ -19,8 +20,6 @@
     const value = $(id)?.value;
     return typeof value === "string" ? value : "";
   };
-  const el = (tag, content = "", className = "") =>
-    Object.assign(document.createElement(tag), { textContent: content, className });
   const isRecord = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const nowIso = (ms = Date.now()) => new Date(ms).toISOString();
 
@@ -35,6 +34,10 @@
 
   // Checks, imports, spacing and progress are in Blood (blood/flashcards.blood).
   const cardsTool = (op, input) => window.PlannerBlood.ask("cards_tool", op, input);
+  const { ask, draw, replace } = window.PlannerView;
+  const page = (part, data) => ask("revisionCards", { part, ...data });
+  const msg = (key, data) => page("message", { key, ...data });
+  const noop = () => {};
   const normalize = raw => cardsTool("clean", { raw });
   const places = () => state.cards.map(card => card.deckId);
   const pick = (list, found) => found.map(i => structuredClone(list[i]));
@@ -51,7 +54,7 @@
       BSDStore.setItem(KEY, JSON.stringify(next));
       state = next;
     } catch {
-      throw new Error("Could not save revision cards to storage.");
+      throw new Error(msg("saveError"));
     }
   }
 
@@ -76,7 +79,7 @@
   const deleteDeck = id => editDeck("remove", id);
 
   function listDecks(filter = {}) {
-    if (!isRecord(filter)) throw new Error("Deck filter must be an object.");
+    if (!isRecord(filter)) throw new Error(say("filterObject"));
     return pick(state.decks, cardsTool("decks", { decks: state.decks, filter }))
       .sort((a, b) => b.updated.localeCompare(a.updated) || a.name.localeCompare(b.name));
   }
@@ -103,7 +106,7 @@
   const deleteCard = id => editCard("remove", id);
 
   function listCards(deckId = "", filter = {}) {
-    if (deckId && !findDeck(deckId)) throw new Error("Selected deck was not found.");
+    if (deckId && !findDeck(deckId)) throw new Error(say("deckMissing"));
     const list = deckId ? state.cards.filter(card => card.deckId === deckId) : state.cards;
     return pick(list, cardsTool("cards", { cards: list, filter }));
   }
@@ -111,8 +114,8 @@
   const parseBulkLines = text => cardsTool("typed", { text });
 
   function bulkImport(deckId, rawText, options = {}) {
-    if (!findDeck(deckId)) throw new Error("Selected deck was not found.");
-    if (!isRecord(options)) throw new Error("Import options must be an object.");
+    if (!findDeck(deckId)) throw new Error(say("deckMissing"));
+    if (!isRecord(options)) throw new Error(say("importObject"));
     const stamp = nowIso();
     const { cards, skipped } = cardsTool("import", {
       deckId, text: rawText, options, places: places(),
@@ -135,7 +138,7 @@
 
   function reviewCard(cardId, rating, now = Date.now()) {
     const existing = findCard(cardId);
-    if (!existing) throw new Error("Flashcard was not found.");
+    if (!existing) throw new Error(say("cardMissing"));
     const next = sm2Next(existing.sm2, rating, now);
     const updated = { ...existing, sm2: next, updated: nowIso(now) };
     persist({
@@ -146,13 +149,13 @@
   }
 
   function dailyQueue(deckId = "", now = Date.now(), newLimit = 20) {
-    if (deckId && !findDeck(deckId)) throw new Error("Selected deck was not found.");
+    if (deckId && !findDeck(deckId)) throw new Error(say("deckMissing"));
     const pool = deckId ? state.cards.filter(card => card.deckId === deckId) : state.cards;
     return pick(pool, cardsTool("queue", { reviews: pool.map(card => card.sm2), now, newLimit }));
   }
 
   function deckMastery(deckId, now = Date.now()) {
-    if (!findDeck(deckId)) throw new Error("Selected deck was not found.");
+    if (!findDeck(deckId)) throw new Error(say("deckMissing"));
     const cards = state.cards.filter(card => card.deckId === deckId).map(({ topic, sm2 }) => ({ topic, sm2 }));
     const result = cardsTool("progress", { cards, now });
     result.topics.sort((a, b) => a.topic.localeCompare(b.topic));
@@ -160,9 +163,9 @@
   }
 
   function formulaSheet(filter = {}) {
-    if (!isRecord(filter)) throw new Error("Formula sheet filter must be an object.");
+    if (!isRecord(filter)) throw new Error(say("sheetObject"));
     const decks = listDecks({ sem: filter.sem, course: filter.course });
-    if (filter.deckId && !findDeck(filter.deckId)) throw new Error("Selected deck was not found.");
+    if (filter.deckId && !findDeck(filter.deckId)) throw new Error(say("deckMissing"));
     const formulas = listCards("", { tag: "formula" });
     const { total, groups } = cardsTool("formula", { decks, cards: formulas, deckId: filter.deckId });
     groups.sort((a, b) =>
@@ -185,6 +188,7 @@
   let editingDeckId = "";
   let editingCardId = "";
   let reviewSession = null;
+  let flipTimer = null;
 
   function typeset(node) {
     if (typeof window.renderMathInElement !== "function" || !node || node.dataset.typeset) return;
@@ -196,16 +200,15 @@
     }
   }
 
+  function typesetAll(root) {
+    if (!root?.querySelectorAll) return;
+    for (const node of root.querySelectorAll(".tf-q")) typeset(node);
+    for (const node of root.querySelectorAll(".tf-a")) typeset(node);
+  }
+
   function feedback(message) {
     const node = $("rev-feedback");
     if (node) node.textContent = message;
-  }
-
-  function button(label, listener, className = "planner-button") {
-    const node = el("button", label, className);
-    node.type = "button";
-    node.addEventListener("click", listener);
-    return node;
   }
 
   function semList() {
@@ -236,19 +239,11 @@
   function fillSelect(select, entries, blankLabel) {
     if (!select || typeof select.replaceChildren !== "function") return;
     const previous = select.value;
-    const nodes = [];
-    if (blankLabel !== null) nodes.push(new Option(blankLabel, ""));
-    for (const [value, label] of entries) nodes.push(new Option(label, value));
-    select.replaceChildren(...nodes);
+    const view = page("options", { blank: blankLabel, entries: entries.map(([value, label]) => ({ value, label })) });
+    draw(select, view.options, noop);
     if (entries.some(([value]) => value === previous)) select.value = previous;
     else if (blankLabel !== null) select.value = "";
     else if (entries.length) select.value = entries[0][0];
-  }
-
-  function formatInterval(days) {
-    if (days <= 0) return "10 min";
-    if (days === 1) return "1 day";
-    return days + " days";
   }
 
   function syncCourseSelect(semId, courseId, blankLabel) {
@@ -259,13 +254,11 @@
 
   function setMode(nextMode) {
     mode = nextMode;
-    const workspace = $("rev-workspace");
-    const formulas = $("rev-formula-view");
-    if (workspace) workspace.hidden = mode !== "workspace";
-    if (formulas) formulas.hidden = mode !== "formulas";
-    for (const node of document.querySelectorAll("[data-rev-tab]")) {
-      node.setAttribute("aria-pressed", String(node.dataset.revTab === mode));
-    }
+    const tabs = [...document.querySelectorAll("[data-rev-tab]")];
+    const view = page("mode", { mode, tabs: tabs.map(n => n.dataset.revTab) });
+    if ($("rev-workspace")) $("rev-workspace").hidden = view.hideWorkspace;
+    if ($("rev-formula-view")) $("rev-formula-view").hidden = view.hideFormulas;
+    tabs.forEach((node, i) => node.setAttribute("aria-pressed", view.tabs[i]));
     feedback("");
     if (mode === "formulas") renderFormulaSheet();
     else renderWorkspace();
@@ -274,66 +267,43 @@
   function renderDeckList() {
     const list = $("rev-deck-list");
     if (!list) return;
-    const sem = val("rev-filter-sem");
-    const course = val("rev-filter-course");
-    const decks = listDecks({ sem, course });
+    const decks = listDecks({ sem: val("rev-filter-sem"), course: val("rev-filter-course") });
     if (selectedDeckId && !findDeck(selectedDeckId)) selectedDeckId = "";
-
-    const rows = decks.map(deck => {
-      const stats = deckMastery(deck.id);
-      const li = el("li", "", "card rev-deck-row");
-      if (deck.id === selectedDeckId) li.setAttribute("aria-current", "true");
-
-      const head = el("div", "", "course-assess-head");
-      const titleBox = el("div");
-      const openBtn = button(deck.name, () => {
+    const view = page("decks", {
+      hasAny: state.decks.length > 0,
+      selectedDeckId,
+      decks: decks.map(deck => {
+        const stats = deckMastery(deck.id);
+        return { id: deck.id, name: deck.name, semLabel: semLabel(deck.sem), course: deck.course,
+          total: stats.total, due: stats.due, masteryPct: stats.masteryPct };
+      }),
+    });
+    if (view.openAdd && $("rev-deck-add")) $("rev-deck-add").open = true;
+    draw(list, view.list, ([action, id]) => {
+      const deck = findDeck(id);
+      if (!deck) return;
+      if (action === "open") {
         selectedDeckId = deck.id;
         editingCardId = "";
         resetCardForm();
         renderWorkspace();
-      }, "dashboard-link");
-      if (deck.id === selectedDeckId) openBtn.setAttribute("aria-current", "true");
-      titleBox.append(
-        openBtn,
-        el("div", semLabel(deck.sem) + " · " + deck.course, "course-assess-sub")
-      );
-
-      const badges = el("div", "", "course-assess-badges");
-      badges.append(
-        el("span", stats.total + (stats.total === 1 ? " card" : " cards"), "badge badge-assignment"),
-        el("span", stats.due + " due", "badge badge-ct"),
-        el("span", stats.masteryPct + "% mastered", "study-pill" + (stats.masteryPct >= 80 && stats.total ? " is-ready" : ""))
-      );
-      head.append(titleBox, badges);
-
-      const actions = el("div", "", "planner-actions");
-      actions.append(
-        button("Edit", () => startDeckEdit(deck)),
-        button("Delete", () => {
-          const count = state.cards.filter(card => card.deckId === deck.id).length;
-          if (!confirm('Delete deck "' + deck.name + '" and its ' + count + " cards?")) return;
-          try {
-            deleteDeck(deck.id);
-            if (selectedDeckId === deck.id) selectedDeckId = "";
-            if (editingDeckId === deck.id) resetDeckForm();
-            if (reviewSession?.deckId === deck.id) reviewSession = null;
-            renderWorkspace();
-            feedback("Deck deleted.");
-          } catch (error) {
-            feedback(error.message);
-          }
-        })
-      );
-
-      li.append(head, actions);
-      return li;
+      } else if (action === "edit") {
+        startDeckEdit(deck);
+      } else if (action === "delete") {
+        const count = state.cards.filter(card => card.deckId === deck.id).length;
+        if (!confirm(msg("deleteDeckConfirm", { name: deck.name, count }))) return;
+        try {
+          deleteDeck(deck.id);
+          if (selectedDeckId === deck.id) selectedDeckId = "";
+          if (editingDeckId === deck.id) resetDeckForm();
+          if (reviewSession?.deckId === deck.id) reviewSession = null;
+          renderWorkspace();
+          feedback(msg("deckDeleted"));
+        } catch (error) {
+          feedback(error.message);
+        }
+      }
     });
-
-    if (!rows.length) {
-      rows.push(el("li", state.decks.length ? "No decks match this filter." : "Make a deck for a course, then add a card for each thing you want to remember.", "cgpa-hint"));
-      if (!state.decks.length && $("rev-deck-add")) $("rev-deck-add").open = true;
-    }
-    list.replaceChildren(...rows);
   }
 
   function startDeckEdit(deck) {
@@ -349,7 +319,7 @@
       courseSel.value = deck.course;
     }
     if ($("rev-deck-name")) $("rev-deck-name").value = deck.name;
-    if ($("rev-deck-submit")) $("rev-deck-submit").textContent = "Save deck";
+    if ($("rev-deck-submit")) $("rev-deck-submit").textContent = msg("deckSubmit", { editing: true });
     if ($("rev-deck-cancel")) $("rev-deck-cancel").hidden = false;
     if ($("rev-deck-add")) $("rev-deck-add").open = true;
     $("rev-deck-name")?.focus();
@@ -358,7 +328,7 @@
   function resetDeckForm() {
     editingDeckId = "";
     if ($("rev-deck-name")) $("rev-deck-name").value = "";
-    if ($("rev-deck-submit")) $("rev-deck-submit").textContent = "Create deck";
+    if ($("rev-deck-submit")) $("rev-deck-submit").textContent = msg("deckSubmit", { editing: false });
     if ($("rev-deck-cancel")) $("rev-deck-cancel").hidden = true;
   }
 
@@ -369,7 +339,7 @@
     if ($("rev-card-formula")) $("rev-card-formula").checked = card.tags.includes("formula");
     if ($("rev-card-front")) $("rev-card-front").value = card.front;
     if ($("rev-card-back")) $("rev-card-back").value = card.back;
-    if ($("rev-card-submit")) $("rev-card-submit").textContent = "Save card";
+    if ($("rev-card-submit")) $("rev-card-submit").textContent = msg("cardSubmit", { editing: true });
     if ($("rev-card-cancel")) $("rev-card-cancel").hidden = false;
     if ($("rev-card-add")) $("rev-card-add").open = true;
     $("rev-card-front")?.focus();
@@ -382,92 +352,82 @@
     if ($("rev-card-formula")) $("rev-card-formula").checked = false;
     if ($("rev-card-front")) $("rev-card-front").value = "";
     if ($("rev-card-back")) $("rev-card-back").value = "";
-    if ($("rev-card-submit")) $("rev-card-submit").textContent = "Add card";
+    if ($("rev-card-submit")) $("rev-card-submit").textContent = msg("cardSubmit", { editing: false });
     if ($("rev-card-cancel")) $("rev-card-cancel").hidden = true;
   }
 
   const TURN_MS = 460;
   const calm = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
-  // The card is a 3D slab only while it turns. At rest it is flat, so the maths stays sharp.
-  function buildCard(card, startBack) {
-    const node = el("div", "", "rev-card is-flat");
-    const faces = [["rev-front", card.front, "tf-q"], ["rev-back", card.back, "tf-a"]].map(([side, content, className]) => {
-      const face = el("div", "", "rev-face " + side);
-      const body = el("div", content, className);
-      typeset(body);
-      face.append(el("p", card.topic || "General", "tf-exam"), body);
-      if (card.tags.length) face.append(el("p", "Tags: " + card.tags.join(", "), "rev-tags"));
-      return face;
-    });
-    node.append(...faces);
-    let timer = null;
-    function show(back) {
-      node.classList.toggle("is-back", back);
-      faces[0].inert = back;
-      faces[1].inert = !back;
-      for (const [i, face] of faces.entries()) face.setAttribute("aria-hidden", String(back === (i === 0)));
-    }
-    show(startBack);
-    function turn(back) {
-      clearTimeout(timer);
-      if (!calm()) {
-        if (node.classList.contains("is-flat")) {
-          node.style.transition = "none";
-          node.classList.remove("is-flat");
-          void node.offsetWidth;
-          node.style.transition = "";
-        }
-        timer = setTimeout(() => node.classList.add("is-flat"), TURN_MS + 40);
-      }
-      show(back);
-    }
-    return { node, turn };
+  function reviewFactInput() {
+    if (reviewSession) return { active: true, left: reviewSession.queue.length - reviewSession.index };
+    const limit = Number(val("rev-new-limit"));
+    const ready = dailyQueue("", Date.now(), Number.isInteger(limit) && limit >= 0 && limit <= MAX_NEW_LIMIT ? limit : 20).length;
+    return { active: false, ready, hasCards: state.cards.length > 0 };
   }
 
   function renderReviewFact() {
     const fact = $("rev-fact");
-    if (!fact) return;
-    if (reviewSession) {
-      const left = reviewSession.queue.length - reviewSession.index;
-      fact.textContent = left > 0 ? left + (left === 1 ? " card left" : " cards left") : "Done for now";
-      return;
+    if (fact) fact.textContent = page("reviewFact", reviewFactInput());
+  }
+
+  function flipCard(stage) {
+    const node = stage.querySelector(".rev-card");
+    const revealBtn = stage.querySelector(".tf-reveal");
+    const ratings = stage.querySelector(".rev-ratings");
+    if (!node || !reviewSession) return;
+    const back = !reviewSession.revealed;
+    reviewSession.revealed = back;
+    clearTimeout(flipTimer);
+    if (!calm()) {
+      if (node.classList.contains("is-flat")) {
+        node.style.transition = "none";
+        node.classList.remove("is-flat");
+        void node.offsetWidth;
+        node.style.transition = "";
+      }
+      flipTimer = setTimeout(() => node.classList.add("is-flat"), TURN_MS + 40);
     }
-    const limit = Number(val("rev-new-limit"));
-    const ready = dailyQueue("", Date.now(), Number.isInteger(limit) && limit >= 0 && limit <= MAX_NEW_LIMIT ? limit : 20).length;
-    fact.textContent = ready ? ready + (ready === 1 ? " card ready" : " cards ready") + " to review"
-      : state.cards.length ? "Nothing due right now" : "No revision cards yet";
+    node.classList.toggle("is-back", back);
+    const faces = [...node.children];
+    if (faces[0]) { faces[0].inert = back; faces[0].setAttribute("aria-hidden", String(back)); }
+    if (faces[1]) { faces[1].inert = !back; faces[1].setAttribute("aria-hidden", String(!back)); }
+    if (revealBtn) revealBtn.textContent = msg("revealLabel", { revealed: back });
+    if (ratings) {
+      ratings.classList.toggle("is-on", back);
+      ratings.inert = !back;
+    }
   }
 
   function renderReviewStage(leaving = null) {
-    renderReviewFact();
-    if ($("rev-how")) $("rev-how").hidden = Boolean(reviewSession);
     const stage = $("rev-review-stage");
     const setup = $("rev-review-setup");
-    if (!stage || !setup) return;
+    const fact = $("rev-fact");
+    const factData = reviewFactInput();
+    if (!stage || !setup) {
+      if (fact) fact.textContent = page("reviewFact", factData);
+      return;
+    }
+    clearTimeout(flipTimer);
     if (!reviewSession) {
-      stage.hidden = true;
+      const view = page("review", factData);
+      if (fact) fact.textContent = view.fact;
+      if ($("rev-how")) $("rev-how").hidden = view.hideHow;
+      stage.hidden = view.hideStage;
       stage.replaceChildren();
-      setup.hidden = false;
+      setup.hidden = view.hideSetup;
       return;
     }
-    setup.hidden = true;
-    stage.hidden = false;
-
     if (!Array.isArray(reviewSession.queue) || reviewSession.index < 0 || reviewSession.index >= reviewSession.queue.length) {
-      const doneBox = el("div", "", "tf-item");
-      doneBox.append(
-        el("h4", "Daily review complete"),
-        el("p", "Reviewed " + reviewSession.reviewed + " " + (reviewSession.reviewed === 1 ? "card" : "cards") + " in this session.", "cgpa-hint"),
-        button("Done", () => {
-          reviewSession = null;
-          renderWorkspace();
-        })
-      );
-      stage.replaceChildren(doneBox);
+      const view = page("review", { ...factData, complete: true, reviewed: reviewSession.reviewed });
+      if (fact) fact.textContent = view.fact;
+      if ($("rev-how")) $("rev-how").hidden = view.hideHow;
+      setup.hidden = view.hideSetup;
+      stage.hidden = view.hideStage;
+      stage.replaceChildren();
+      draw(stage, view.stage, () => { reviewSession = null; renderWorkspace(); });
       return;
     }
-
     const item = reviewSession.queue[reviewSession.index];
     const card = findCard(item.id);
     if (!card) {
@@ -477,27 +437,56 @@
     }
     const deck = findDeck(card.deckId);
     const now = Date.now();
-
-    const header = el("div", "", "exam-attempt-header");
-    header.append(
-      el("p", "Card " + (reviewSession.index + 1) + " of " + reviewSession.queue.length +
-        (deck ? " · " + deck.course + " - " + deck.name : "")),
-      button("End review", () => {
+    const view = page("review", {
+      ...factData,
+      complete: false,
+      index: reviewSession.index,
+      total: reviewSession.queue.length,
+      deckCourse: deck?.course || "",
+      deckName: deck?.name || "",
+      revealed: reviewSession.revealed,
+      card: { topic: card.topic, front: card.front, back: card.back, tags: card.tags },
+      ratings: [1, 2, 3, 4].map(rating => ({ rating, interval: sm2Next(card.sm2, rating, now).interval })),
+    });
+    if (fact) fact.textContent = view.fact;
+    if ($("rev-how")) $("rev-how").hidden = view.hideHow;
+    setup.hidden = view.hideSetup;
+    stage.hidden = view.hideStage;
+    stage.replaceChildren();
+    draw(stage, view.stage, ([action, arg], event) => {
+      if (action === "end") {
         reviewSession = null;
         renderWorkspace();
-      })
-    );
-
-    const { node, turn } = buildCard(card, reviewSession.revealed);
-    const stack = el("div", "", "rev-stack");
-    // One slab for each card still underneath, up to five.
-    for (let i = Math.min(5, reviewSession.queue.length - reviewSession.index - 1); i > 0; i--) {
-      const under = el("span", "", "rev-under");
-      under.style.setProperty("--n", i);
-      stack.append(under);
-    }
-    stack.append(node);
-    if (leaving && !calm()) {
+        return;
+      }
+      if (action === "flip") {
+        // A press anywhere on the card turns it, unless the reader is selecting text.
+        if (event.target?.closest?.(".rev-card") && String(window.getSelection?.() || "")) return;
+        flipCard(stage);
+        return;
+      }
+      if (action === "rate") {
+        const rating = Number(arg);
+        const oldNode = stage.querySelector(".rev-card");
+        try {
+          reviewCard(card.id, rating, now);
+          reviewSession.reviewed += 1;
+          if (rating === 1) reviewSession.queue.push(structuredClone(findCard(card.id)));
+          reviewSession.index += 1;
+          reviewSession.revealed = false;
+          renderReviewStage(oldNode ? { node: oldNode, back: true, again: rating === 1 } : null);
+          stage.querySelector("button.tf-reveal, .tf-item button")?.focus({ preventScroll: true });
+          renderDeckList();
+          renderDeckDetail();
+        } catch (error) {
+          feedback(error.message);
+        }
+      }
+    });
+    const node = stage.querySelector(".rev-card");
+    const stack = stage.querySelector(".rev-stack");
+    typesetAll(node);
+    if (leaving && stack && node && !calm()) {
       node.classList.add("is-arriving");
       leaving.node.className = "rev-card is-flat is-leaving" + (leaving.back ? " is-back" : "") + (leaving.again ? " is-again" : "");
       leaving.node.inert = true;
@@ -505,56 +494,6 @@
       stack.append(leaving.node);
       setTimeout(() => leaving.node.remove(), 340);
     }
-
-    const revealBtn = button("Show answer", () => flip());
-    revealBtn.classList.add("tf-reveal");
-    const ratings = el("div", "", "planner-actions rev-ratings");
-    ratings.setAttribute("role", "group");
-    ratings.setAttribute("aria-label", "How well did you know it?");
-    function flip(back = !reviewSession.revealed) {
-      reviewSession.revealed = back;
-      turn(back);
-      sync();
-    }
-    function sync() {
-      revealBtn.textContent = reviewSession.revealed ? "Show question" : "Show answer";
-      ratings.classList.toggle("is-on", reviewSession.revealed);
-      ratings.inert = !reviewSession.revealed;
-    }
-    // A press anywhere on the card turns it, unless the reader is selecting text.
-    node.addEventListener("click", () => { if (!String(window.getSelection?.() || "")) flip(); });
-    sync();
-    const labels = [
-      [1, "Again"],
-      [2, "Hard"],
-      [3, "Good"],
-      [4, "Easy"],
-    ];
-    for (const [rating, label] of labels) {
-      const preview = sm2Next(card.sm2, rating, now);
-      const btn = button("", () => {
-        try {
-          reviewCard(card.id, rating, now);
-          reviewSession.reviewed += 1;
-          if (rating === 1) {
-            reviewSession.queue.push(structuredClone(findCard(card.id)));
-          }
-          reviewSession.index += 1;
-          reviewSession.revealed = false;
-          renderReviewStage({ node, back: true, again: rating === 1 });
-          stage.querySelector("button.tf-reveal, .tf-item button")?.focus({ preventScroll: true });
-          renderDeckList();
-          renderDeckDetail();
-        } catch (error) {
-          feedback(error.message);
-        }
-      });
-      btn.append(el("strong", label), " ", el("small", formatInterval(preview.interval)));
-      ratings.append(btn);
-    }
-    const controls = el("div", "", "rev-controls");
-    controls.append(revealBtn, ratings);
-    stage.replaceChildren(header, stack, controls);
   }
 
   function renderDeckDetail() {
@@ -562,79 +501,44 @@
     const detail = $("rev-deck-detail");
     if (!empty || !detail) return;
     const deck = selectedDeckId ? findDeck(selectedDeckId) : null;
-    empty.hidden = Boolean(deck);
-    detail.hidden = !deck;
-    if (!deck) return;
-
-    const mastery = deckMastery(deck.id);
-    if ($("rev-detail-title")) $("rev-detail-title").textContent = deck.name;
-    if ($("rev-detail-meta")) {
-      $("rev-detail-meta").textContent =
-        semLabel(deck.sem) + " · " + deck.course + " · " +
-        mastery.total + " cards · " + mastery.due + " due · " +
-        mastery.mastered + " mastered (" + mastery.masteryPct + "%)" +
-        (mastery.avgEase !== null ? " · Avg ease " + mastery.avgEase.toFixed(2) : "");
-    }
-
-    const masteryList = $("rev-mastery-list");
-    if (masteryList) {
-      if (!mastery.topics.length) {
-        masteryList.replaceChildren(el("li", "Add flashcards to track topic mastery.", "cgpa-hint"));
-      } else {
-        masteryList.replaceChildren(...mastery.topics.map(topic => {
-          const li = el("li", "", "dashboard-course");
-          const copy = el("div", "", "dashboard-course-copy");
-          copy.append(
-            el("strong", topic.topic),
-            el("small", topic.mastered + " / " + topic.total + " mastered (" + topic.masteryPct + "%) · " + topic.due + " due")
-          );
-          const bar = el("progress");
-          bar.max = 100;
-          bar.value = topic.masteryPct;
-          bar.setAttribute("aria-label", topic.topic + " mastery");
-          li.append(copy, bar);
-          return li;
-        }));
-      }
-    }
-
+    const mastery = deck ? deckMastery(deck.id) : null;
     const query = val("rev-card-search");
-    const cards = listCards(deck.id, { query });
+    const cards = deck ? listCards(deck.id, { query }) : [];
+    const view = page("detail", {
+      deck: deck ? {
+        name: deck.name, semLabel: semLabel(deck.sem), course: deck.course,
+        total: mastery.total, due: mastery.due, mastered: mastery.mastered,
+        masteryPct: mastery.masteryPct, avgEase: mastery.avgEase,
+      } : null,
+      topics: mastery ? mastery.topics : [],
+      query,
+      cards: cards.map(({ id, topic, tags, front, back, sm2 }) => ({ id, topic, tags, front, back, sm2 })),
+    });
+    empty.hidden = view.hideEmpty;
+    detail.hidden = view.hideDetail;
+    if (!deck) return;
+    if ($("rev-detail-title")) $("rev-detail-title").textContent = view.title;
+    if ($("rev-detail-meta")) $("rev-detail-meta").textContent = view.meta;
+    if ($("rev-mastery-list")) draw($("rev-mastery-list"), view.mastery, noop);
     const cardsList = $("rev-cards-list");
     if (cardsList) {
-      if (!cards.length) {
-        cardsList.replaceChildren(el("li", query.trim() ? "No cards match this search." : "No cards in this deck yet.", "cgpa-hint"));
-      } else {
-        cardsList.replaceChildren(...cards.map((card, index) => {
-          const li = el("li", "", "tf-item");
-          const sm2Label = card.sm2
-            ? "Interval: " + formatInterval(card.sm2.interval) + " · Ease: " + card.sm2.ease.toFixed(2) + " · Reps: " + card.sm2.reps
-            : "New";
-          const headText = "Card " + (index + 1) + " · " + (card.topic || "General") +
-            (card.tags.length ? " · [" + card.tags.join(", ") + "]" : "") + " · " + sm2Label;
-          const front = el("div", card.front, "tf-q");
-          const back = el("div", card.back, "tf-a");
-          typeset(front);
-          typeset(back);
-          const actions = el("div", "", "planner-actions tf-question-actions");
-          actions.append(
-            button("Edit", () => startCardEdit(card)),
-            button("Delete", () => {
-              if (!confirm("Delete this flashcard?")) return;
-              try {
-                deleteCard(card.id);
-                if (editingCardId === card.id) resetCardForm();
-                renderWorkspace();
-                feedback("Flashcard deleted.");
-              } catch (error) {
-                feedback(error.message);
-              }
-            })
-          );
-          li.append(el("p", headText, "tf-exam"), front, back, actions);
-          return li;
-        }));
-      }
+      replace(cardsList, view.cards, ([action, id]) => {
+        const card = findCard(id);
+        if (!card) return;
+        if (action === "editCard") startCardEdit(card);
+        else if (action === "deleteCard") {
+          if (!confirm(msg("deleteCardConfirm"))) return;
+          try {
+            deleteCard(card.id);
+            if (editingCardId === card.id) resetCardForm();
+            renderWorkspace();
+            feedback(msg("cardDeleted"));
+          } catch (error) {
+            feedback(error.message);
+          }
+        }
+      });
+      typesetAll(cardsList);
     }
   }
 
@@ -672,40 +576,17 @@
       feedback(error.message);
       return;
     }
-
-    const title = el("h3", "Formula sheet");
-    const summaryParts = [sheet.total + (sheet.total === 1 ? " formula" : " formulas")];
-    if (sem) summaryParts.push(semLabel(sem));
-    if (course) summaryParts.push(course);
-    const meta = el("p", summaryParts.join(" · "), "cgpa-hint");
-
-    if (!sheet.groups.length) {
-      container.replaceChildren(
-        title,
-        meta,
-        el("p", 'No cards tagged "formula" match these filters. Tick "Tag as formula" when adding or importing cards.', "cgpa-hint")
-      );
-      return;
-    }
-
-    const groupNodes = sheet.groups.map(group => {
-      const section = el("section", "", "rev-formula-group");
-      section.append(el("h4", group.course + " - " + group.deckName + " (" + semLabel(group.sem) + ")"));
-      const grid = el("ol", "", "tf-list rev-formula-grid");
-      for (const card of group.cards) {
-        const li = el("li", "", "tf-item");
-        const front = el("div", card.front, "tf-q");
-        const back = el("div", card.back, "tf-a");
-        typeset(front);
-        typeset(back);
-        li.append(el("p", card.topic || "General", "tf-exam"), front, back);
-        grid.append(li);
-      }
-      section.append(grid);
-      return section;
+    const view = page("formulas", {
+      total: sheet.total,
+      semLabel: sem ? semLabel(sem) : "",
+      course,
+      groups: sheet.groups.map(group => ({
+        course: group.course, deckName: group.deckName, semLabel: semLabel(group.sem),
+        cards: group.cards.map(({ topic, front, back }) => ({ topic, front, back })),
+      })),
     });
-
-    container.replaceChildren(title, meta, ...groupNodes);
+    replace(container, view.sheet, noop);
+    typesetAll(container);
   }
 
   function printFormulaSheet() {
@@ -769,14 +650,14 @@
           const updated = updateDeck(editingDeckId, payload);
           selectedDeckId = updated.id;
           resetDeckForm();
-          feedback("Deck updated.");
+          feedback(msg("deckUpdated"));
         } else {
           const created = createDeck(payload);
           selectedDeckId = created.id;
           resetDeckForm();
           if ($("rev-deck-add")) $("rev-deck-add").open = false;
           if ($("rev-card-add")) $("rev-card-add").open = true;
-          feedback("Deck created.");
+          feedback(msg("deckCreated"));
         }
         renderWorkspace();
       } catch (error) {
@@ -788,7 +669,7 @@
     $("rev-card-form")?.addEventListener("submit", event => {
       event.preventDefault();
       try {
-        if (!selectedDeckId) throw new Error("Select or create a deck first.");
+        if (!selectedDeckId) throw new Error(msg("deckRequired"));
         const payload = {
           deckId: selectedDeckId,
           topic: val("rev-card-topic"),
@@ -800,11 +681,11 @@
         if (editingCardId) {
           updateCard(editingCardId, payload);
           resetCardForm();
-          feedback("Flashcard updated.");
+          feedback(msg("cardUpdated"));
         } else {
           addCard(payload);
           resetCardForm();
-          feedback("Flashcard added.");
+          feedback(msg("cardAdded"));
         }
         renderWorkspace();
       } catch (error) {
@@ -816,15 +697,14 @@
     $("rev-bulk-form")?.addEventListener("submit", event => {
       event.preventDefault();
       try {
-        if (!selectedDeckId) throw new Error("Select or create a deck first.");
+        if (!selectedDeckId) throw new Error(msg("deckRequired"));
         const result = bulkImport(selectedDeckId, val("rev-bulk-text"), {
           topic: val("rev-bulk-topic"),
           isFormula: Boolean($("rev-bulk-formula")?.checked),
         });
         if ($("rev-bulk-text")) $("rev-bulk-text").value = "";
         renderWorkspace();
-        feedback("Imported " + result.added + (result.added === 1 ? " card" : " cards") +
-          (result.skipped ? " (" + result.skipped + " duplicate skipped)." : "."));
+        feedback(msg("imported", { added: result.added, skipped: result.skipped }));
       } catch (error) {
         feedback(error.message);
       }
@@ -838,15 +718,15 @@
       try {
         const scope = val("rev-review-scope");
         const deckId = scope === "deck" ? selectedDeckId : "";
-        if (scope === "deck" && !deckId) throw new Error("Select a deck first or switch scope to All decks.");
+        if (scope === "deck" && !deckId) throw new Error(msg("scopeDeckRequired"));
         const limitRaw = val("rev-new-limit").trim();
         const limit = Number(limitRaw);
         if (!limitRaw || !Number.isInteger(limit)) {
-          throw new Error("Daily new card limit must be an integer from 0 to " + MAX_NEW_LIMIT + ".");
+          throw new Error(msg("limitInvalid", { max: MAX_NEW_LIMIT }));
         }
         const queue = dailyQueue(deckId, Date.now(), limit);
         if (!queue.length) {
-          feedback("No due or new cards are available in this queue right now.");
+          feedback(msg("noQueue"));
           return;
         }
         reviewSession = { deckId, queue, index: 0, revealed: false, reviewed: 0 };

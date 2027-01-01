@@ -50,8 +50,12 @@ fn routine_form(root: std.json.Value, op: str) -> std.json.Value {
     add_text(mut out, "start", start)
     add_text(mut out, "end", end)
     add_text(mut out, "place", read_text(fields, "place"))
+    if has(fields, "teacher") { add_text(mut out, "teacher", read_text(fields, "teacher")) }
     let date = read_text(fields, "date")
-    if op != "series" { add_text(mut out, "date", date) }
+    if op == "weekly" {
+        add_text(mut out, "course", read_text(fields, "course"))
+        put(mut out, "day", (read_int(fields, "day") ?? -1).to_f64())
+    } else if op != "series" { add_text(mut out, "date", date) }
     if op == "extra" {
         if !valid_day(date) { add_text(mut out, "problem", "Invalid date. Use YYYY-MM-DD."); return out.finish() }
         add_text(mut out, "id", read_text(root, "id"))
@@ -86,6 +90,51 @@ fn linked_record(root: std.json.Value) -> std.json.Value {
     out.finish()
 }
 
+// Split only this recurring slot. Keep historical rows and reattach future
+// exceptions to the new version. The cut date belongs to the new version.
+fn future_slot(root: std.json.Value) -> std.json.Value {
+    let base = value_at(root, "base")
+    let cut = read_text(root, "cut")
+    let sem = read_text(root, "sem")
+    let id = read_text(root, "id")
+    let key = or_text(read_text(base, "seriesId"), read_text(base, "id"))
+    if key.is_empty() || id.is_empty() || !valid_day(cut) || !read_text(base, "date").is_empty() ||
+        day_of_week(cut).to_i64() != (read_int(base, "day") ?? -1) { return std.json.Value.Null }
+    let rows = Vec.new<std.json.Value>()
+    let ids = Vec.new<str>()
+    let changes = Vec.new<std.json.Value>()
+    for row in value_list(root, "routine") {
+        let old = read_text(row, "id")
+        if or_text(read_text(row, "seriesId"), old) != key { rows.push(row.clone()); continue }
+        ids.push(old)
+        if read_text(row, "validFrom") >= cut { continue }
+        let earlier = row.clone()
+        let until = read_text(row, "validUntil")
+        if until.is_empty() || until > cut { put_text(mut earlier, "validUntil", cut) }
+        rows.push(earlier)
+    }
+    let next = base.clone()
+    put_text(mut next, "seriesId", key)
+    put_text(mut next, "id", id)
+    put_text(mut next, "validFrom", cut)
+    put_text(mut next, "validUntil", "")
+    for field in ["start", "end", "place", "teacher"] { put_text(mut next, field, read_text(value_at(root, "fields"), field)) }
+    rows.push(next)
+    for change in value_list(root, "changes") {
+        let copy = change.clone()
+        let date = read_text(change, "originalDate")
+        if read_text(change, "sem") == sem && ids.contains(read_text(change, "id")) && date >= cut {
+            if date == cut { continue }
+            put_text(mut copy, "id", id)
+        }
+        changes.push(copy)
+    }
+    let out = std.json.object()
+    out.push("routine", row_values(rows))
+    out.push("changes", row_values(changes))
+    out.finish()
+}
+
 @export("planner_form")
 pub fn planner_form(input: [u8], mut output: [u8]) -> u32 {
     let root = std.json.Value.parse_bytes(input) catch { _ => { return write_json("null", mut output) } }
@@ -93,6 +142,7 @@ pub fn planner_form(input: [u8], mut output: [u8]) -> u32 {
     let result = match op {
         "date" => std.json.encode(form_date(read_text(root, "date"))),
         "linked" => linked_record(root).encode(),
+        "future" => future_slot(root).encode(),
         _ => routine_form(root, op).encode()
     }
     write_json(result, mut output)
@@ -133,6 +183,7 @@ fn batch_routine(input: [u8]) -> RoutineBatch fails { std.json.Bad } {
         row.push("start", text(read_text(item, "start")))
         row.push("end", text(read_text(item, "end")))
         row.push("place", text(read_text(item, "place")))
+        if has(item, "teacher") { row.push("teacher", text(read_text(item, "teacher"))) }
         next.push(row.finish())
         added += 1
     }
